@@ -417,7 +417,8 @@ def _file_notes(mapping: dict, encoding: str | None, read_as: str | None, found:
 
 
 def _ingest_file(con, case_id: str, path: Path, kind: str, start: int,
-                 report=_noop, expected_bytes: int | None = None) -> tuple[int, bool, dict]:
+                 report=_noop, expected_bytes: int | None = None,
+                 item: str | None = None) -> tuple[int, bool, dict]:
     """Decode one file into raw_events with row ids from `start`.
     `report(fraction, estimated)` gets this file's progress (FR-2.5).
     Returns (rows added, truncated, how its columns were mapped - logsources.py)."""
@@ -433,6 +434,16 @@ def _ingest_file(con, case_id: str, path: Path, kind: str, start: int,
         return 0, False, {"method": found["status"], "profile": None, "name": found["name"],
                           "fields": {}, "heuristic_fields": [], "docs": [], "notes": [],
                           "logsource": found}
+    if found.get("profile") in _WIN_TABLES:
+        # A Windows event table (W5): Event Viewer's CSV / text, PowerShell's
+        # Export-Csv. Its dates follow the exporting machine's culture; an order
+        # the file does not settle is the analyst's to declare (Q53).
+        manifest = storage.load_manifest(case_id) or {}
+        declared = provenance.date_order(manifest, item or manifest.get("original_filename") or "")
+        mapping = _ingest_winevents(con, path, start, report, "csv",
+                                    table=_WIN_TABLES[found["profile"]], declared_order=declared)
+        _file_notes(mapping, parsers.detect_encoding(path), None, found)
+        return _coverage(con, start, mapping["windows"]["rows"], mapping), False, mapping
     if found.get("profile") in _WIN_CONTAINERS:
         # Windows event XML (W1), Splunk's WinEventLog text (W3) or Winlogbeat /
         # NXLog JSON (W4): timeline rows and the native win_events rows.
@@ -539,16 +550,31 @@ _WIN_CONTAINERS = {winevent.PROFILE_ID: "xml", winevent.SPLUNK_PROFILE_ID: "splu
                    winevent.WINLOGBEAT_PROFILE_ID: "winlogbeat", winevent.NXLOG_PROFILE_ID: "nxlog"}
 
 
-def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str = "xml") -> dict:
+_WIN_TABLES = {profile: table for table, (profile, _) in winevent.CSV_TABLES.items()}
+
+
+def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str = "xml",
+                      table: str | None = None, declared_order: str | None = None) -> dict:
     """Windows events into raw_events (the timeline row) and win_events (the
     event as Windows wrote it) - winevent.py. `container`: "xml" (event XML),
     "evtx" (records rendered as event XML), "splunk" (Splunk's WinEventLog
     text, items named from Windows' message templates), "winlogbeat" or
-    "nxlog" (JSON records). Streamed one event at a time through two staging
+    "nxlog" (JSON records), "csv" (a `table` of winevent.CSV_TABLES, its
+    dates read in the file's order or `declared_order`). Streamed one event at a time through two staging
     CSVs and bulk-loaded (gotcha #1). Returns the mapping."""
     evtx, splunk = container == "evtx", container == "splunk"
     as_json = container in ("winlogbeat", "nxlog")
+    as_csv = container == "csv"
     json_stats: dict = {}
+    order = order_note = None
+    if as_csv:
+        order, why = winevent.csv_date_order(path)
+        source = "the file" if order else None
+        if order is None and declared_order:
+            order, source = declared_order, "declared in provenance"
+        elif order and declared_order and declared_order != order and order != "year-first":
+            why += f" - the declared {declared_order} contradicts the file and is not used"
+        order_note = {"order": order, "from": source, "evidence": why}
     stage = []
     for _ in range(2):
         fd, name = tempfile.mkstemp(suffix=".csv", dir=str(_stage_dir()))
@@ -563,6 +589,7 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
     texts = (winevent.iter_evtx(path, progress, errors, scratch=_stage_dir()) if evtx
              else winevent.iter_splunk_records(path, progress=progress) if splunk
              else winevent.iter_json_records(path, progress, json_stats) if as_json
+             else winevent.iter_csv_records(path, progress) if as_csv
              else winevent.iter_event_texts(path, progress=progress))
     try:
         with open(stage[0], "w", encoding="utf-8", newline="") as f_raw, \
@@ -583,6 +610,9 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
                 elif isinstance(text, winevent.SplunkRecord):
                     text, ev = text.text, winevent.parse_splunk(text.text)
                     prefix = "[unreadable Splunk WinEventLog record] "
+                elif isinstance(text, winevent.CsvRecord):
+                    text, ev = text.text, winevent.parse_csv_record(text, table, order)
+                    prefix = "[unreadable Windows event table row] "
                 elif isinstance(text, dict):
                     # A JSON record that is not a Windows event of this file's shape
                     # (or did not parse - `_raw`) is kept as its text.
@@ -596,7 +626,7 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
                     w_raw.writerow(_stage_row(row_id, winevent.damaged_row(text, prefix)))
                 else:
                     events += 1
-                    unmatched += splunk and not ev["template_matched"]
+                    unmatched += (splunk or as_csv) and not ev["template_matched"]
                     outside.update(ev.get("outside_template") or ())
                     channels[ev["channel"] or "-"] += 1
                     timeline = winevent.timeline_row(ev)
@@ -637,8 +667,20 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
                "channels": dict(channels.most_common()), "types": dict(types.most_common())}
     if evtx:
         windows.update(unreadable_chunks=bad_chunks, reader_errors=errors)
-    if splunk:
+    if splunk or as_csv:
         windows["unmatched_messages"] = unmatched
+    if as_csv:
+        windows["date_order"] = order_note
+        notes += ["The table carries only the rendered message: each value is named by matching it "
+                  "against the event's message template that Windows publishes (Security-Auditing, "
+                  "Eventlog); values are as rendered - an account name where Windows stored a SID, "
+                  "the text of a %% parameter (Q46).",
+                  "Dates are in the exporting machine's culture and state no zone: their day / month "
+                  "order is read from the file (a number above 12) or declared in provenance (Q53); "
+                  "a Buddhist-era year is converted; the zone is taken as GMT+7, unconfirmed (Q44)."]
+        if table == winevent.EVENTVIEWER:
+            notes.append("Event Viewer's export names no computer, record id or channel: the "
+                         "timeline's host is empty - name the machine in provenance (Q54).")
     if container == "nxlog":
         windows["keys_outside_template"] = dict(outside.most_common(10))
     if container == "nxlog":
@@ -648,7 +690,8 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
                   "the EventData XML is used instead when a record carries it.",
                   "EventTime states no zone in older NXLog output: it is taken as GMT+7 and flagged "
                   "unconfirmed - declare the source's zone at Ingest and re-process (Q49)."]
-    profile, name, docs = {"evtx": (winevent.EVTX_PROFILE_ID, winevent.EVTX_NAME, winevent.EVTX_DOCS),
+    profile, name, docs = {"csv": (*winevent.CSV_TABLES.get(table, (None, None)), winevent.CSV_DOCS),
+                           "evtx": (winevent.EVTX_PROFILE_ID, winevent.EVTX_NAME, winevent.EVTX_DOCS),
                            "splunk": (winevent.SPLUNK_PROFILE_ID, winevent.SPLUNK_NAME, winevent.SPLUNK_DOCS),
                            "winlogbeat": (winevent.WINLOGBEAT_PROFILE_ID, winevent.WINLOGBEAT_NAME,
                                           winevent.WINLOGBEAT_DOCS),
@@ -661,8 +704,8 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
         "docs": [{"title": t, "url": u} for t, u in docs],
         "notes": notes,
         "fields": {f: {"columns": [c], "source": "documented"} for f, c in (
-            ("ts", {"splunk": "Splunk's time line", "winlogbeat": "@timestamp",
-                    "nxlog": "EventTime"}.get(container, "System/TimeCreated/@SystemTime")),
+            ("ts", {"splunk": "Splunk's time line", "winlogbeat": "@timestamp", "nxlog": "EventTime",
+                    "csv": winevent.TIME_COLUMN.get(table, "")}.get(container, "System/TimeCreated/@SystemTime")),
             ("username", "TargetUserName / SubjectUserName / User"),
             ("srcip", "IpAddress / SourceIp"), ("dstip", "DestinationIp"), ("dstport", "DestinationPort"))},
         "heuristic_fields": [], "missing_fields": [],
@@ -700,7 +743,8 @@ def _ingest_zip(con, case_id: str, path: Path, report=_noop) -> tuple[bool, list
             start = _next_row_id(con)
             added, cut, mapping = _ingest_file(
                 con, case_id, tmp, m.kind, start,
-                report=lambda f, est=False, base=base, width=width: report(base + f * width, est))
+                report=lambda f, est=False, base=base, width=width: report(base + f * width, est),
+                item=m.name)
             truncated = truncated or cut
         finally:
             tmp.unlink(missing_ok=True)
@@ -744,7 +788,9 @@ def _apply_declared_time(con, manifest: dict, extra: dict) -> list[dict]:
                 f"WHERE {where} AND ts IS NOT NULL", [zone_shift, clock_shift, *params])
             shifted = without_offset if not clock else with_offset + without_offset
         p = (manifest.get("provenance") or {}).get(item) or {}
+        # date_order was applied while the file was read (W5), from the same manifest.
         applied.append({"item": item, "zone": p.get("source_timezone"),
+                        "date_order": p.get("date_order"),
                         "clock_offset_seconds": clock, "rows_with_offset": with_offset,
                         "rows_without_offset": without_offset, "rows_shifted": shifted})
     return applied

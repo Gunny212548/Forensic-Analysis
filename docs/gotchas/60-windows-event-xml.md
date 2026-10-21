@@ -135,3 +135,26 @@ flattening drops empty values, which are items here. Identified by the first rec
 - OTRF's later datasets (from 2020-10) are flat JSON with no shipper field (`TimeCreated`, no
   `SourceModuleType`): recognised and kept as no_reader, not guessed at.
 - Speed: ~16k events/s through the whole pipeline (OTRF purplesharp, 25,993 events, 1.6 s).
+
+## W5 - Windows event tables: Event Viewer CSV / text, PowerShell Export-Csv (2026-10-21)
+
+Q52: all three tables, identified by header (`winevent.csv_table`): Event Viewer's export
+(`Level, Date and Time, Source, Event ID, Task Category` + the message in an unnamed sixth column -
+observed), `Get-WinEvent | Export-Csv` (EventLogRecord's properties; PS 5.1 writes a `#TYPE` line
+first) and `Get-EventLog | Export-Csv` (EventLogEntry's). **None carries the items**:
+`Properties` / `ReplacementStrings` are written as a type name. The items come from the message
+through W3's template matcher (`items_from_message`; the event's own version first when the table
+has it).
+
+- **Dates follow the exporting machine's culture and state no zone** (Q53): `2/14/2019 1:02:04 AM`
+  in en-US, `14/2/2562 01:02:04` in th-TH (day first, Buddhist era). The day / month order is read
+  from the whole file (`csv_date_order`: a first number above 12 = day first, a second = month
+  first, both = contradiction); a year past 2400 loses 543. **A file that does not settle it gets no
+  times** and an Ingest warning until the analyst declares `date_order` in provenance (new field,
+  applied on re-process like the zone) - 3/4/2026 is never guessed. Measured: the lab's 1,577
+  Security events give identical times from en-US, th-TH and PS 5.1 tables.
+- Event Viewer's export has no computer, record id or channel (Q54): host empty, said on the page.
+- Measured: items read from the en-US table equal the same events' XML - 18,002 equal, 1,597 SIDs /
+  `%%` rendered, 0 other. Get-EventLog's System table: messages kept whole (no templates exported
+  for those providers).
+- `_ingest_file` now takes the evidence item's name (a zip member's) - provenance is per item.

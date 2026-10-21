@@ -14,6 +14,7 @@ const LABELS = {
   exported_at: 'Exported at',
   source_timezone: "Source's time zone (UTC offset, e.g. +00:00)",
   clock_offset_seconds: 'Source clock ahead by (seconds; negative = behind)',
+  date_order: "Date order (when the export's dates do not settle it)",
   note: 'Note',
 }
 
@@ -57,6 +58,7 @@ function ItemCard({ caseId, item, single, onSaved }) {
           {a.zone && ` - read as ${a.zone}`}
           {a.clock_offset_seconds ? `, clock corrected by ${-a.clock_offset_seconds} s` : ''}
           {a.rows_shifted ? ` - ${fmtNum(a.rows_shifted)} times moved` : ''}
+          {a.date_order ? ` - dates read ${a.date_order}` : ''}
         </div>
       )}
       {editing ? (
@@ -64,7 +66,19 @@ function ItemCard({ caseId, item, single, onSaved }) {
           {Object.entries(LABELS).map(([k, label]) => (
             <div key={k}>
               <label htmlFor={`pv-${item.item}-${k}`}>{label}</label>
-              {k === 'export_method' || k === 'note' ? (
+              {k === 'date_order' ? (
+                // A CSV export writes dates in the exporting machine's culture (W5):
+                // 3/4/2026 is March or April - declared, never guessed.
+                <select
+                  id={`pv-${item.item}-${k}`}
+                  value={draft[k]}
+                  onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
+                >
+                  <option value="">Not stated</option>
+                  <option value="day-first">Day first (31/12/2026)</option>
+                  <option value="month-first">Month first (12/31/2026)</option>
+                </select>
+              ) : k === 'export_method' || k === 'note' ? (
                 <textarea
                   id={`pv-${item.item}-${k}`}
                   value={draft[k]}

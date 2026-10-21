@@ -70,7 +70,7 @@ def identify(path: Path, kind: str) -> dict:
         # Windows event logs first (winevent.py): an .evtx by its file
         # signature (libyal's EVTX format document: "ElfFile\0"), event XML by
         # the Event element in Microsoft's event namespace.
-        windows = _windows(path)
+        windows = _windows(path) or _windows_csv(path)
         if windows:
             return windows
         # The name says nothing reliable: a PAN-OS table saved as .txt
@@ -82,7 +82,8 @@ def identify(path: Path, kind: str) -> dict:
             return {**_json(path), "read_as": "json"}
         return _lines(path)
     if kind == "csv":
-        return _table(path) or _result(UNRECOGNISED, None, None, "the header matches no documented log source")
+        return _windows_csv(path) or _table(path) or \
+            _result(UNRECOGNISED, None, None, "the header matches no documented log source")
     if kind == "json":
         return _json(path)
     return _result(UNRECOGNISED, None, None, f"file kind '{kind}' is not read")
@@ -123,6 +124,31 @@ def _windows(path: Path) -> dict | None:
                       f"Windows event XML (Microsoft Event schema); channels in the first "
                       f"{SAMPLE_BYTES // 1024} KB - {_seen(channels)}", winevent.PROFILE_ID),
             "read_as": "winxml"}
+
+
+def _windows_csv(path: Path) -> dict | None:
+    """A Windows event table (W5) by its header: Event Viewer's export (CSV or
+    tab-delimited text - observed), or PowerShell's Export-Csv of Get-WinEvent /
+    Get-EventLog (their objects' properties)."""
+    table, header, head = winevent.csv_head(path)
+    if table is None:
+        return None
+    profile, name = winevent.CSV_TABLES[table]
+    channels = Counter()
+    if table == winevent.GETWINEVENT:
+        names = [h.strip().lstrip("\ufeff") for h in header]
+        channels = Counter(dict(zip(names, r)).get("LogName") for r in head)
+        channels.pop(None, None)
+    basis = {winevent.EVENTVIEWER: "header Level, Date and Time, Source, Event ID, Task Category and the "
+                                   "message in a sixth column (Event Viewer's export - observed)",
+             winevent.GETWINEVENT: "header of EventLogRecord's properties (Message, Id, ProviderName, "
+                                   "TimeCreated, RecordId ...)",
+             winevent.GETEVENTLOG: "header of EventLogEntry's properties (EventID, MachineName, Index, "
+                                   "Source, Message, TimeGenerated ...)"}[table]
+    return {**_result(SUPPORTED, _channel_source(channels), name,
+                      basis + (f"; channels in the first rows - {_seen(channels)}" if channels else ""),
+                      profile),
+            "read_as": "wincsv"}
 
 
 def _channel_source(channels: Counter) -> dict:

@@ -30,7 +30,10 @@ from . import custody, storage
 from .. import config
 
 FIELDS = ("source_system", "export_method", "exported_by", "exported_at",
-          "source_timezone", "clock_offset_seconds", "note")
+          "source_timezone", "clock_offset_seconds", "date_order", "note")
+# The day / month order of a table whose dates follow the exporting machine's
+# culture and do not settle it themselves (W5, Q53): declared, never guessed.
+DATE_ORDERS = ("day-first", "month-first")
 _TEXT_LIMIT = {"source_system": 200, "export_method": 1000, "exported_by": 200,
                "exported_at": 64, "note": 2000}
 _ZONE = re.compile(r"^([+-])(0\d|1[0-4]):([0-5]\d)$")
@@ -63,6 +66,10 @@ def _clean(fields: dict) -> dict:
             if not _ZONE.match(zone):
                 raise ValueError("source_timezone must be a UTC offset such as +00:00 or -05:00")
             out[name] = zone
+        elif name == "date_order":
+            if value not in DATE_ORDERS:
+                raise ValueError(f"date_order must be one of {', '.join(DATE_ORDERS)}")
+            out[name] = value
         elif name == "clock_offset_seconds":
             try:
                 seconds = int(value)
@@ -120,14 +127,18 @@ def shift(zone: int | None, clock_offset: int) -> timedelta:
     return to_gmt7 - timedelta(seconds=clock_offset)
 
 
+def date_order(manifest: dict, item: str) -> str | None:
+    return ((manifest.get("provenance") or {}).get(item) or {}).get("date_order")
+
+
 def reprocess_needed(manifest: dict) -> bool:
-    """A declared zone or clock offset that the last run did not apply."""
-    applied = {a["item"]: (a.get("zone"), a.get("clock_offset_seconds") or 0)
+    """A declared zone, clock offset or date order that the last run did not apply."""
+    applied = {a["item"]: (a.get("zone"), a.get("clock_offset_seconds") or 0, a.get("date_order"))
                for a in manifest.get("time_applied") or []}
     for item in items(manifest):
         p = (manifest.get("provenance") or {}).get(item) or {}
-        wanted = (p.get("source_timezone"), int(p.get("clock_offset_seconds") or 0))
-        if wanted != applied.get(item, (None, 0)):
+        wanted = (p.get("source_timezone"), int(p.get("clock_offset_seconds") or 0), p.get("date_order"))
+        if wanted != applied.get(item, (None, 0, None)):
             return True
     return False
 

@@ -77,6 +77,16 @@ def ingest_warnings(manifest: dict) -> list[str]:
         if a.get("rows_without_offset") and not a.get("zone"):
             out.append(f"{a['item']}: {a['rows_without_offset']:,} events state no time zone - "
                        "GMT+7 was assumed; record the source's zone in its provenance if known")
+    # A Windows event table whose day / month order neither the file nor the
+    # analyst settled has no times (W5, Q53).
+    members = manifest.get("members") or [{"name": manifest.get("original_filename"),
+                                           "mapping": manifest.get("mapping")}]
+    for m in members:
+        order = ((m.get("mapping") or {}).get("windows") or {}).get("date_order")
+        if order and not order.get("order"):
+            out.append(f"{m.get('name') or 'the file'}: the day / month order of its dates cannot be read "
+                       f"from it ({order.get('evidence')}) - its events have no time until the order is "
+                       "declared in its provenance and the case re-processed")
     for item, gaps in provenance.missing(manifest).items():
         out.append(f"{item}: provenance not recorded - {', '.join(g.replace('_', ' ') for g in gaps)}")
     return out

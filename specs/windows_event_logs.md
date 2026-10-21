@@ -184,6 +184,36 @@ Measured: Winlogbeat's JSON of 97 test `.evtx` = our reading but for what Winlog
 changes (empty items out, `%%` rendered, GUID case, trimming); 42,362 OTRF NXLog events with no
 NXLog field taken for an item.
 
+## W5 design - CSV / TXT - approved 2026-10-21 (Q52-Q55 as proposed)
+
+Three tables of the same event; none carries the items, only the **rendered message** - so the
+items are named by W3's template matcher (Security-Auditing, Eventlog), and any other provider's
+message is kept whole as `Message`:
+
+| table | how it is made | columns | missing |
+|---|---|---|---|
+| **Event Viewer** "Save All Events As" CSV (and "Text (Tab delimited)") | the Event Viewer GUI | `Level`, `Date and Time`, `Source`, `Event ID`, `Task Category`, then the message in an unnamed 6th column | computer, record id, channel, version |
+| PowerShell `Get-WinEvent \| Export-Csv` | measured on this PC (PS 7 and 5.1, 5.1 adds a `#TYPE` line) | `Message`, `Id`, `Version`, `RecordId`, `ProviderName`, `LogName`, `MachineName`, `TimeCreated` ... `Properties` | the items (`Properties` is written as the type name `System.Collections.Generic.List...`) |
+| PowerShell `Get-EventLog \| Export-Csv` (5.1 only) | | `EventID`, `MachineName`, `Index`, `Source`, `Message`, `ReplacementStrings` (again a type name), `TimeGenerated` | channel, version |
+
+- **Q52 - scope.** Proposed: all three (they share the reader: a header that says which, the
+  message through the templates). The Event Viewer layout is not documented by Microsoft -
+  observed, so it needs a real export (Q55).
+- **Q53 - the date is in the exporting machine's culture and states no zone**: `9/9/2020
+  8:18:23 PM` (en-US), `22/9/2563 20:18:23` (th-TH: day first, Buddhist year). Proposed: the
+  culture is read from the file - a year past 2400 is Buddhist (minus 543), a first or second
+  number above 12 settles the day/month order for the whole file; a file where no date settles
+  it gets **no `ts`** and an Ingest warning until the analyst declares the order (a new
+  provenance field `date_order`, beside `source_timezone`) - never a guessed order. The zone as
+  Q44 (GMT+7, unconfirmed).
+- **Q54 - no computer in Event Viewer's CSV.** Proposed: the timeline's host stays empty for
+  those rows and the case page says so; the analyst names the machine in provenance
+  (`source_system`, which exists).
+- **Q55 - samples.** PowerShell tables: made on this PC from the lab `.evtx` (outside the repo,
+  Q43); a small committed one from the synthetic events. Event Viewer: please export one log
+  (System is enough, no administrator needed) as CSV and as Text from Event Viewer on this PC,
+  kept in `D:/logtest/windows/eventviewer/`, outside the repo.
+
 ## Questions
 
 - **Q40 - native fields.** As proposed: a `win_events` table with a `MAP` of the event's own

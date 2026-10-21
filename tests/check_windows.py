@@ -222,6 +222,127 @@ def _winlogbeat(n: int, event_id: int, data: dict, when: str, **extra) -> dict:
                        "event_data": data, **extra}}
 
 
+def _rendered(event_id: int, values: dict, version: int = 0) -> str:
+    """The message Windows renders for a Security event: its exported template
+    with the values put in - synthetic events for the CSV checks."""
+    import json
+    meta = json.loads((REPO / "app" / "data" / "windows" / "Microsoft-Windows-Security-Auditing.json")
+                      .read_text(encoding="utf-8"))
+    t = next(e for e in meta["events"] if e["id"] == event_id and e["version"] == version)
+    text = t["message"]
+    for n in sorted(range(1, len(t["names"]) + 1), reverse=True):  # %12 before %1
+        text = re.sub(rf"%{n}(?:![^!]*!)?", values.get(t["names"][n - 1], "-").replace("\\", "\\\\"), text)
+    return text.replace("\n", "\r\n") + "\r\n\r\nThis event is generated when a logon request fails."
+
+
+def _getwinevent_csv(path: Path, rows: list[tuple[str, int, int, dict]]) -> None:
+    """A Get-WinEvent | Export-Csv table as Windows PowerShell 5.1 writes it."""
+    import csv
+    header = ["Message", "Id", "Version", "RecordId", "ProviderName", "LogName", "MachineName", "UserId",
+              "TimeCreated", "Properties"]
+    with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write("#TYPE System.Diagnostics.Eventing.Reader.EventLogRecord\r\n")
+        w = csv.writer(fh, quoting=csv.QUOTE_ALL)
+        w.writerow(header)
+        for n, (when, event_id, version, values) in enumerate(rows):
+            w.writerow([_rendered(event_id, values, version), event_id, version, 1000 + n,
+                        "Microsoft-Windows-Security-Auditing", "Security", "dc01.example.test", "", when,
+                        "System.Collections.Generic.List`1[System.Diagnostics.Eventing.Reader.EventProperty]"])
+
+
+def check_csv(lab: Path | None, scratch: Path, run, win, query) -> None:
+    """W5: Windows event tables - Event Viewer's export, PowerShell's Export-Csv."""
+    from app.services import case_views, identify, provenance, storage, winevent
+
+    print("CSV - Get-WinEvent | Export-Csv (synthetic, th-TH dates)")
+    fail = {"TargetUserName": "alice", "TargetDomainName": "EXAMPLE", "IpAddress": "203.0.113.7",
+            "LogonType": "3", "Status": "0xC000006D", "SubStatus": "0xC000006A", "SubjectUserSid": "S-1-0-0"}
+    rows = [(f"14/2/2569 20:18:{s:02d}", 4625, 0, fail) for s in range(12)]
+    rows.append(("14/2/2569 20:19:00", 4624, 2, {"TargetUserName": "alice", "IpAddress": "203.0.113.7",
+                                                  "LogonType": "10", "TargetDomainName": "EXAMPLE"}))
+    table = scratch / "getwinevent-th.csv"
+    _getwinevent_csv(table, rows)
+    r = identify.identify(table, "csv")
+    check((r["status"], r["profile"], r["sigma"]) == ("supported", "windows-getwinevent-csv",
+                                                       {"product": "windows", "service": "security"}),
+          f"identified by its header past the #TYPE line, windows/security ({r['status']} {r['profile']})")
+    m = run(table, "csv", "csv")
+    w = win(m)
+    check(m["status"] == "ready" and (w.get("events"), w.get("unmatched_messages")) == (13, 0)
+          and (w.get("date_order") or {}).get("order") == "day-first",
+          f"13 events named from their messages; day first read from the file ({w.get('date_order')})")
+    check(m.get("rules_matched") == {"R2000": 12, "R2008": 1},
+          f"the failures and the sign-in fire R2000 / R2008 ({m.get('rules_matched')})")
+    row = query(m["case_id"], "SELECT e.ts, e.hostname, w.data FROM raw_events e JOIN win_events w USING (row_id) "
+                "WHERE w.event_id = 4625 ORDER BY row_id LIMIT 1")[0]
+    check(str(row[0]) == "2026-02-14 20:18:00" and row[1] == "dc01.example.test"
+          and (row[2]["IpAddress"], row[2]["Status"]) == ("203.0.113.7", "0xc000006d"),
+          f"Buddhist year 2569 -> 2026, host from MachineName, items named ({row[0]}, {row[1]})")
+
+    print("CSV - a date order the file does not settle")
+    amb = scratch / "getwinevent-ambiguous.csv"
+    _getwinevent_csv(amb, [(f"3/4/2026 9:00:{s:02d} AM", 4625, 0, fail) for s in range(3)])
+    m = run(amb, "csv", "csv")
+    times = query(m["case_id"], "SELECT count(*) FILTER (WHERE ts IS NULL), count(*) FROM raw_events")[0]
+    warned = [x for x in case_views.ingest_warnings(m) if "day / month order" in x]
+    check(times == (3, 3) and warned and not (win(m).get("date_order") or {}).get("order"),
+          f"3/4/2026 is not guessed: no time, and the Ingest step asks for the order ({times}, {len(warned)} warning)")
+    provenance.save(m["case_id"], None, {"date_order": "day-first"}, "check")
+    check(provenance.reprocess_needed(storage.load_manifest(m["case_id"])), "a declared order asks for a re-process")
+    from app.services import pipeline
+    pipeline.process_case(m["case_id"], storage.raw_path(m["case_id"], "csv"), "csv")
+    m = storage.load_manifest(m["case_id"])
+    ts = query(m["case_id"], "SELECT min(ts) FROM raw_events")[0][0]
+    check(str(ts) == "2026-04-03 09:00:00" and not provenance.reprocess_needed(m)
+          and not [x for x in case_views.ingest_warnings(m) if "day / month order" in x],
+          f"declared day first and re-processed: 3 April ({ts})")
+
+    if lab is None:
+        return
+    print("CSV - lab (outside the repo, tests/make_windows_csv.ps1)")
+    ps = lab / "powershell-csv"
+    times = {}
+    for name in ("getwinevent-en-US.csv", "getwinevent-th-TH.csv", "getwinevent-ps51.csv"):
+        m = run(ps / name, "csv", "csv")
+        w = win(m)
+        check(m["status"] == "ready" and (w.get("events"), w.get("unmatched_messages")) == (1577, 0),
+              f"{name}: the lab's 1,577 Security events, every message named "
+              f"({w.get('events')}, {w.get('unmatched_messages')}, {(w.get('date_order') or {}).get('order')})")
+        times[name] = query(m["case_id"], "SELECT list(ts ORDER BY ts) FROM raw_events")[0][0]
+    check(times["getwinevent-en-US.csv"] == times["getwinevent-th-TH.csv"] == times["getwinevent-ps51.csv"],
+          "en-US (month first), th-TH (day first, Buddhist era) and PowerShell 5.1 give the same times")
+    m = run(ps / "geteventlog-system.csv", "csv", "csv")
+    w = win(m)
+    check(m["status"] == "ready" and w.get("events") == 500 and w.get("unmatched_messages") == 500,
+          f"Get-EventLog's System table: 500 events, messages kept whole - no template for its "
+          f"providers ({w.get('events')}, {w.get('unmatched_messages')})")
+    # Items read from the table vs the same events' XML (toxml/, made for W2).
+    same = rendered = 0
+    bad = []
+    xml = {}
+    for f in (lab / "toxml").rglob("*.xml"):
+        for t in winevent.iter_event_texts(f):
+            e = winevent.parse_event(t)
+            if e and e["channel"] == "Security":
+                xml[(e["computer"], e["record_id"])] = e
+    table = winevent.csv_head(ps / "getwinevent-en-US.csv")[0]
+    for rec in winevent.iter_csv_records(ps / "getwinevent-en-US.csv"):
+        s = winevent.parse_csv_record(rec, table, "month-first")
+        x = xml.get((s["computer"], s["record_id"]))
+        if s["event_id"] == 5156 or x is None:  # 5156 v1: rendered here with this build's template
+            continue
+        for k, v in s["data"].items():
+            want = x["data"].get(k)
+            if want == v:
+                same += 1
+            elif (want or "").startswith("S-1-") or "%%" in (want or ""):
+                rendered += 1
+            else:
+                bad.append((s["event_id"], k, v[:30], (want or "")[:30]))
+    check(not bad and same > 17000,
+          f"items from the table = the XML: {same} equal, {rendered} SIDs / %% as rendered, other {bad[:3]}")
+
+
 def check_json(lab: Path | None, scratch: Path, run, win, query) -> None:
     """W4: Windows events as Winlogbeat / Elastic JSON and NXLog JSON."""
     import json
@@ -562,6 +683,7 @@ def main() -> int:
         check_evtx(Path(args.evtx), run, win, query)
     check_splunk(Path(args.evtx) if args.evtx else None, scratch, run, win, query)
     check_json(Path(args.evtx) if args.evtx else None, scratch, run, win, query)
+    check_csv(Path(args.evtx) if args.evtx else None, scratch, run, win, query)
 
     print()
     print(f"{len(FAILED)} FAILED" if FAILED else "WINDOWS OK")
