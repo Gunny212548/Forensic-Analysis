@@ -82,7 +82,7 @@ The word Evidence for Case, tabs vs one long page (the steps keep today's step b
 
 ## Where it stands (end of 2026-11-23) - pick up here
 
-Built on branch `task-workspace` (from `main` 47cb5df), **not committed**, not merged, not pushed, 8091 not
+Built on branch `task-workspace` (from `main` 47cb5df), committed there as 1145643, not merged, not pushed, 8091 not
 deployed. Design and traps: gotcha #88.
 
 Done:
