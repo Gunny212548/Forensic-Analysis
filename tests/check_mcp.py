@@ -127,7 +127,8 @@ def main() -> int:
     check(c.send({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None,
           "a notification gets no reply")
     tools = c.request("tools/list")["result"]["tools"]
-    check(len(tools) == 19, f"19 tools listed (got {len(tools)})")
+    check(len(tools) == 18, f"18 tools listed (got {len(tools)})")
+    check("get_analysis" not in {t["name"] for t in tools}, "no get_analysis: the narrative was retired (gotcha #86)")
     check(all(t["annotations"]["readOnlyHint"] and not t["annotations"]["destructiveHint"]
               for t in tools), "every tool is annotated read-only")
     check(c.request("ping")["result"] == {}, "ping")
@@ -183,8 +184,6 @@ def main() -> int:
     check(not err and r.get("id") and r.get("ads"), "get_rule R2000 has Sigma id and ADS")
     err, r = c.call("get_custody", case_id=case_id)
     check(not err and r["status"]["chain_intact"] and len(r["entries"]) >= 2, "get_custody")
-    err, r = c.call("get_analysis", case_id=case_id)
-    check(not err and r["analysis"] is None, "get_analysis: none generated, said so")
 
     print("pivot, timeline, confirmed events")
     attacker = "10.20.30.40"

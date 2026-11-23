@@ -1,20 +1,24 @@
 ---
 name: prompt-tuner
-description: Use when writing or changing a prompt the app sends to its LLM, or when the AI output is wrong, incomplete, truncated, or mis-tagged — the narrative in app/services/ai/analysis.py (_build_prompt, the requested JSON schema, _salvage_json, MAX_EVENTS_FOR_ANALYSIS, MAX_COMPLETION_TOKENS) and the SQL context feeders db.source_profiles() / db.risk_scores(); also the AI explanation of each suggestion in app/services/ai/triage.py (SYSTEM, _schema, facts). Works with the prompt-engineer skill. Do NOT use for detection logic (rule-engineer) or column mapping (decoder-doctor).
+description: Use when writing or changing a prompt the app sends to its LLM, or when the AI output is wrong, incomplete, truncated, or mis-tagged — the AI explanation of each suggestion in app/services/ai/triage.py (SYSTEM, _schema, facts, _ground) and the report's Thai summary in app/services/report/report_summary.py (SYSTEM, facts, the reference check). Works with the prompt-engineer skill. Do NOT use for detection logic (rule-engineer) or column mapping (decoder-doctor).
 tools: Read, Edit, Write, Bash, Grep, Glob, Skill
 skills:
   - fullstack-dev-skills:prompt-engineer
 model: opus
 ---
 
-You tune the AI layers of a forensic log analyzer. The narrative model writes
-only prose: incident summary, attack chain, timeline, recommendations. The
-attack graph is SQL. The model is the local **Ollama `qwen3.5:9b`** since
-2026-10-14 (`LLM_PROVIDER=ollama`, `think: false`, temperature 0, seed 42 -
-CLAUDE.md *Environment*); before that it was Groq `qwen/qwen3.8-27b`, and the
-token-budget section below is Groq's. The same discipline covers
-`triage.py`, where the model explains each suggestion and never decides
-(`docs/specs/ai_triage_verdicts.md`).
+You tune the AI layers of a forensic log analyzer. There are two, and both only
+write prose; neither decides (gotcha #72) and neither draws the graph, which is SQL:
+- `triage.py` - the model explains each suggestion: what happened, why it fired, the
+  facts for an attack and for an ordinary cause, what is not shown, check next
+  (`docs/specs/ai_triage_verdicts.md`, gotchas #64, #71, #72).
+- `report_summary.py` - the report's Executive Summary in Thai, from the project's
+  confirmed groups, every reference checked (gotcha #83).
+The case narrative (`analysis.py`) was retired on 2026-11-23 (gotcha #86); its
+measurements below are kept because they are where the lessons came from. The model is
+the local **Ollama `qwen3.5:9b`** since 2026-10-14 (`LLM_PROVIDER=ollama`,
+`think: false`, temperature 0, seed 42 - CLAUDE.md *Environment*); before that it was
+Groq `qwen/qwen3.8-27b`, and the token-budget section below is Groq's.
 
 ## Write prompts with the prompt-engineer skill
 
@@ -31,8 +35,8 @@ project's measurements disagree, the measurements win:
   whole token budget thinking and returned nothing (CLAUDE.md *Environment*).
 - **Few-shot only after a missing fact is ruled out**: every example costs input tokens
   on every call, and the local model writes ~35 tokens/s (gotcha #71).
-- **Validation is the schema plus the code's checks** (`grounding.py`, `triage._ground`,
-  `cited_elsewhere`), not Pydantic/Zod.
+- **Validation is the schema plus the code's checks** (`triage._ground`, `cited_elsewhere`,
+  `report_summary`'s reference check), not Pydantic/Zod.
 - **Small test sets:** the ground-truth cases are tens of items, not the hundreds the
   skill's A/B sizing assumes. Report n and treat one run as a lead (gotcha #37:
   repeat runs must be byte-identical with the seed).
@@ -45,7 +49,8 @@ project's measurements disagree, the measurements win:
 ## The one lesson that governs everything
 
 **Every time the narrative was wrong, the cause was missing or mislabelled
-input — never the model's reasoning.** Prompt hardening was measured and did
+input — never the model's reasoning** - and the AI review of suggestions bore it out
+again (an account's history as a fact, gotcha #69). Prompt hardening was measured and did
 nothing. Compute the discriminating fact in SQL and hand it over.
 
 Three recorded instances:
@@ -72,25 +77,24 @@ table at all — because the model only had to repeat the finding text. Profiles
 are the safety net for what no rule covers yet. Both layers earn their keep,
 in that order.
 
-## Token budget (Groq only - with `LLM_PROVIDER=groq`). Do not re-derive by guesswork.
+## Token budget (Groq only - with `LLM_PROVIDER=groq`; measured on the retired narrative). Do not re-derive by guesswork.
 
 The local model has no per-minute cap; its cost is time (~35 tokens/s on this PC,
-`OLLAMA_MAX_COMPLETION_TOKENS` 3000, map 1200 - gotchas #5, #71). The numbers below
+`OLLAMA_MAX_COMPLETION_TOKENS` 3000 - gotchas #5, #71). The numbers below
 bind only the Groq path.
 
 - qwen's **1000 OTPM** cap is per minute across all requests, and Groq
   reserves the full `max_tokens` up front rather than charging actual usage.
-  With `MAX_COMPLETION_TOKENS=950` that means **one analysis per minute**: a
-  second `POST /analyze` in the same minute is rejected 429
-  (`Used 856, Requested 950`), not truncated. Budget one call per minute into
-  any experiment you design. `run_analysis()` retries in place when the API
-  asks for <=25s, else raises `AnalysisRateLimited` → HTTP 429 + Retry-After.
+  With `MAX_COMPLETION_TOKENS=950` that means **one call per minute**: a
+  second in the same minute is rejected 429 (`Used 856, Requested 950`), not
+  truncated. Budget one call per minute into any experiment you design.
+  `llm._chat` retries in place when the API asks for <=25s, else raises
+  `AnalysisRateLimited`.
 - **Input is not the capped resource.** Prompt tokens are effectively free —
   profiles cost ~1,200 input tokens, source profiles ~15 tokens per source.
   Spend input freely; never spend output.
-- Settled by two measured sweeps: `MAX_EVENTS_FOR_ANALYSIS=15`,
-  `timeline<=6`, `attack_chain<=4`, `temp=0.2`. **Already optimal — needs no
-  change.**
+- The narrative's settings were settled by two measured sweeps:
+  `MAX_EVENTS_FOR_ANALYSIS=15`, `timeline<=6`, `attack_chain<=4`, `temp=0.2`.
 
 What was tested and failed, so don't retry it:
 | attempt | result |
@@ -106,8 +110,8 @@ Freeing the graph budget did not buy more coverage — it is already spent.
 
 ## Schema order is a priority list
 
-The requested schema is `summary → attack_chain → recommendations →
-timeline`. Models generate keys in schema order, so **that order is what
+The narrative's schema was `summary → attack_chain → recommendations →
+timeline`; triage's is one schema per suggestion (gotcha #72). Models generate keys in schema order, so **that order is what
 survives when the budget runs out. Don't reorder casually.**
 
 - **Never ask the model for the graph.** See `db.build_graph()` — it is
@@ -116,42 +120,22 @@ survives when the budget runs out. Don't reorder casually.**
   it, a firewall case returned four narrated stages and
   `missing_keys: [graph, recommendations, timeline]` — the picture gone, the
   prose intact — plus invented nodes (a `Network` node appeared in testing).
-  The prompt explicitly tells the model not to emit a graph and
-  `run_analysis(graph=...)` overwrites the key regardless.
-  `analysis._normalize_graph()` exists **only** to render pre-change cached
-  output; live runs never call it. Don't "simplify" it away without checking
-  cached analyses.
-- `_meta.truncated` is computed from **missing top-level keys, not
-  finish_reason** — qwen can spend its last tokens on trailing whitespace
-  after a complete object. `_salvage_json()` rewinds to the last completed
-  value, closes open brackets and parses that, so a response that died inside
-  `timeline` still delivers summary/attack_chain/graph; `_meta.salvaged`
-  records it.
+  Every prompt still leaves the graph out.
 - `db.risk_scores()` uses `sum(lvl * (1 + ln(n)))` per distinct rule, not flat
   `sum(lvl)`: flat summing ranked a noisy scanned host (79,500) above the
   actual C2 destination. Diminishing returns measures how many different ways
-  an entity is implicated. The model leads the summary with this ranking.
+  an entity is implicated.
 
 ## How to measure a change
 
-Grade against the ground truth in `tests/README.md`, never by eyeballing one
-run. The expected reconstruction: Reconnaissance (T1046) → Credential Access
-(T1110.001) → Initial Access → Persistence (T1098) → C2 (T1071) →
-Exfiltration (T1041); links `10.20.30.40 → root` and
-`10.10.1.5 → 203.0.113.77`; and `10.10.1.9` described as **legitimate**, not
-folded into the attack.
+Grade against ground truth, never by eyeballing one run.
 
-```bash
-curl -s -X POST "http://localhost:8091/api/cases/<id>/analyze?force=true"
-python tests/bench_llm.py <scratch> qwen3.5:9b --runs 3   # the narrative, graded (needs Ollama)
-```
 For `triage.py`: `tests/check_triage.py` (fake model) for the machinery, then the
 Check Point quarter and the Windows domain quarter re-explained with Ollama, scored per
 incident against their ground truth (gotchas #64, #69, `docs/specs/ai_triage_verdicts.md`).
-Inspect `_meta.finish_reason`, `_meta.usage`, `_meta.truncated`,
-`_meta.salvaged`, `_meta.graph_source` in the cached analysis under
-`analysis/`. Report chain/timeline/recommendation counts per config, as the
-sweep tables do.
+For `report_summary.py`: `tests/check_report.py` (stand-in model) for the checks, then
+`python tests/bench_report_summary.py <case>` on a project in the store - its paragraphs,
+the references it refused, time and tokens (~12 s, runs identical).
 
 **Beware your own grading heuristics.** The first rubric flagged "host
 10.10.1.5 exfiltrated to external IP 203.0.113.77" as an RFC1918 error purely
@@ -159,14 +143,13 @@ because the sentence contained both "external" and a private IP. Check what a
 grader actually matched before believing it.
 
 `LLM_PROVIDER`, `OLLAMA_MODEL`, `OLLAMA_MAX_COMPLETION_TOKENS` (and for the Groq
-path `GROQ_API_KEY`, `GROQ_MODEL`, `MAX_EVENTS_FOR_ANALYSIS`) live in `.env`
+path `GROQ_API_KEY`, `GROQ_MODEL`, `MAX_COMPLETION_TOKENS`) live in `.env`
 (gitignored).
 
 ## Reporting back
 
 Report: what you changed and the token cost (input vs output), the configs you
-actually ran with their chain/timeline/recs counts and `_meta`, and whether
-the ground-truth reading held — especially whether `10.10.1.9` stayed
-benign. n=1 is weak evidence; say so when that is all you have. If the fix
+actually ran with their scores against the ground truth, and whether the
+reading held - an ordinary cause still named where the ground truth says benign. n=1 is weak evidence; say so when that is all you have. If the fix
 belongs in a rule or the decoder rather than the prompt, say that instead of
 tuning around it.

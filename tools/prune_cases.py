@@ -12,14 +12,14 @@ filename: the corpus contains two different exports both called
 matching rule in tests/check_parity.py).
 
 Of each duplicate group one case is kept, and *which* one is the whole
-decision. The order is: a case carrying **analyst decisions** first, then one
-carrying a **cached analysis**, then the newest.
+decision. The order is: a case carrying **analyst decisions** first, then the
+newest.
 
 That order was learned by getting it wrong. The first version kept only the
 newest, which on a store full of validation re-uploads meant keeping a
 freshly uploaded duplicate and deleting the older case that held the AI
-analysis - 10 cached analyses went with it, each one a Groq call under a
-budget of roughly one a minute. Freshness is the weakest signal here: a
+analysis - 10 cached narratives went with it (the narrative was retired on
+2026-11-23, gotcha #86). Freshness is the weakest signal here: a
 duplicate has identical *content* by definition, so the copy worth keeping is
 the one with work attached to it.
 
@@ -66,9 +66,10 @@ def case_files(data: Path, case_id: str) -> list[Path]:
         data / "db" / f"{case_id}.duckdb",
         data / "db" / f"{case_id}.duckdb.wal",
         data / "analysis" / f"{case_id}.json",
-        # The map-reduce narrative job's progress sidecar, for cases whose
-        # analysis was too large for a single model call.
+        # The retired narrative's job sidecar (gotcha #86), on cases from before.
         data / "analysis" / f"{case_id}.job.json",
+        # The AI's review of each suggestion (triage.py).
+        data / "analysis" / f"{case_id}.triage.json",
         data / "review" / f"{case_id}.jsonl",
         # Its chain of custody. A pruned case is a byte-identical duplicate
         # (same digest as the copy kept), so the evidence itself survives;
@@ -113,7 +114,6 @@ def main() -> int:
                     # would go on to run the deleted case (services/store/jobs.py).
                     "busy": manifest.get("status") in ("queued", "processing"),
                     "reviewed": (data / "review" / f"{case_id}.jsonl").exists(),
-                    "analysed": (data / "analysis" / f"{case_id}.json").exists(),
                 }
             )
 
@@ -121,10 +121,10 @@ def main() -> int:
     for (_customer, name, digest), members in sorted(groups.items(), key=lambda kv: kv[0]):
         if len(members) < 2:
             continue
-        # Reviews first, then a cached analysis, then recency - see the
-        # module docstring for why recency alone was the wrong rule.
+        # Reviews first, then recency - see the module docstring for why
+        # recency alone was the wrong rule.
         members.sort(
-            key=lambda m: (m["reviewed"], m["analysed"], m["uploaded_at"]),
+            key=lambda m: (m["reviewed"], m["uploaded_at"]),
             reverse=True,
         )
         keep, rest = members[0], members[1:]

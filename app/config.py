@@ -93,12 +93,13 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-# Which LLM writes the narrative. 'groq' is the hosted qwen3.8-27b every
+# Which LLM reviews the suggestions (triage.py) and drafts the report summary
+# (report_summary.py). 'groq' is the hosted qwen3.8-27b every
 # budget note below was measured against; 'ollama' is a local model served on
 # the host through Ollama's OpenAI-compatible surface, which has no API key,
 # no rate limit and no per-minute output-token reservation - so every knob
 # that exists to survive Groq's OTPM cap is bypassed for it (see
-# analysis._chat / _is_local). Defaults to the legacy ANALYSIS_PROVIDER value
+# llm._chat / _is_local). Defaults to the legacy ANALYSIS_PROVIDER value
 # so an existing deployment behaves exactly as before. With neither set it is
 # the local model, in use since 2026-10-12 (case data never leaves the machine).
 LLM_PROVIDER = (os.environ.get("LLM_PROVIDER") or ANALYSIS_PROVIDER or "ollama").strip().lower()
@@ -119,22 +120,13 @@ OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")
 # options.num_ctx, and _chat maps its response back into the OpenAI shape the
 # rest of this module already parses.
 OLLAMA_API_URL = f"{OLLAMA_BASE_URL}/api/chat"
-# Big enough for the 50-event prompt (~4k tokens) plus the output budget with
-# room to spare. KV cache for qwen2.5-7b at this size is ~1GB, which fits
+# Big enough for a batch of suggestions with their facts plus the output budget,
+# with room to spare. KV cache for qwen2.5-7b at this size is ~1GB, which fits
 # beside the 4.7GB of weights on an 8GB card.
 OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "16384"))
 # A local 7B on a consumer GPU generates at tens of tokens/sec and has to load
 # the model on the first call, so the 90s that is generous for Groq is not.
 OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "600"))
-
-# How many distinct findings to send the model. Only the OUTPUT side is
-# capped (1000 OTPM), and measurement showed the model writes the same
-# ~950-token object whether it is given 8, 12 or 15 events - the extra
-# input costs ~580 prompt tokens and buys real coverage. At 8 the
-# successful root login (lvl 3, below the severity cut) never reached the
-# model at all and went unmentioned in the narrative; at 15 it was
-# described and correctly tagged T1078. See the sweep note in CLAUDE.md.
-MAX_EVENTS_FOR_ANALYSIS = int(os.environ.get("MAX_EVENTS_FOR_ANALYSIS", "15"))
 
 # qwen3.8-27b enforces a ~1000 output-tokens-per-minute cap on this tier,
 # separate from (and far stricter than) the combined prompt+completion TPM
@@ -142,51 +134,17 @@ MAX_EVENTS_FOR_ANALYSIS = int(os.environ.get("MAX_EVENTS_FOR_ANALYSIS", "15"))
 # response stops mid-JSON with finish_reason=length. Stay under it.
 MAX_COMPLETION_TOKENS = int(os.environ.get("MAX_COMPLETION_TOKENS", "950"))
 
-# --- local (Ollama) budgets ------------------------------------------------
-# The two numbers above are Groq's constraints, not the schema's: 15 events and
-# 950 output tokens are where qwen3.8-27b's 1000 OTPM cap lands. A local model
-# pays no per-minute tax, so both were re-swept against qwen2.5:7b-instruct
-# (see CLAUDE.md gotcha #5). Result: 50 events / 2400 tokens still returns a
-# complete object, and one call takes ~30-60s instead of a minute of waiting
-# for budget. These apply ONLY when LLM_PROVIDER=ollama. qwen3.5:9b writes
-# more: 3000 / 1200 since 2026-10-14 - at a 600-token map cap 3 of 5 Palo Alto
-# batches were cut off (CLAUDE.md, "Map-reduce needs the bigger map cap").
-OLLAMA_MAX_EVENTS_FOR_ANALYSIS = int(os.environ.get("OLLAMA_MAX_EVENTS_FOR_ANALYSIS", "50"))
+# --- local (Ollama) budget -------------------------------------------------
+# The number above is Groq's constraint: 950 output tokens is where
+# qwen3.8-27b's 1000 OTPM cap lands. A local model pays no per-minute tax;
+# qwen3.5:9b writes 3000 since 2026-10-14. Applies ONLY when LLM_PROVIDER=ollama.
 OLLAMA_MAX_COMPLETION_TOKENS = int(os.environ.get("OLLAMA_MAX_COMPLETION_TOKENS", "3000"))
-OLLAMA_MAP_COMPLETION_TOKENS = int(os.environ.get("OLLAMA_MAP_COMPLETION_TOKENS", "1200"))
-# Reproducible narrative (grounding.py): greedy decoding with a fixed seed, so
+# Reproducible output: greedy decoding with a fixed seed, so
 # the same case, model and prompt give the same text - an evidence report
 # that changes on every click cannot be cited. Verified on Ollama 0.34.1:
 # two runs at temperature 0 / seed 42 were byte-identical.
 OLLAMA_TEMPERATURE = float(os.environ.get("OLLAMA_TEMPERATURE", "0"))
 OLLAMA_SEED = int(os.environ.get("OLLAMA_SEED", "42"))
-
-# --- map-reduce narrative (large cases only) -------------------------------
-# A case with more distinct findings than MAX_EVENTS_FOR_ANALYSIS cannot be
-# narrated from one slice, and the events-per-call ceiling is already at its
-# measured maximum (raising it just truncates the JSON). So the evidence pool
-# is read in batches, each summarised by a cheap call, and one final call
-# writes the real schema from those summaries plus the SQL-derived context.
-#
-# The pool stays bounded on purpose: top_distinct_findings() has already
-# collapsed and ranked by severity then volume in SQL, so "the top
-# MAX_EVENTS_FOR_ANALYSIS * ANALYSIS_MAP_MAX_CHUNKS findings" is the most
-# important evidence, not an arbitrary prefix. 5 chunks = 5 map calls + 1
-# reduce; at ~1 call/minute that is the ceiling on how long an analyze job may
-# run before an analyst gives up on it.
-ANALYSIS_MAP_MAX_CHUNKS = int(os.environ.get("ANALYSIS_MAP_MAX_CHUNKS", "5"))
-
-# Output budget for ONE map call. The map schema is a chunk note plus at most
-# 4 notable events - far smaller than the full narrative schema - so several
-# map calls fit inside one minute's OTPM reservation where two full analyses
-# never could.
-MAP_COMPLETION_TOKENS = int(os.environ.get("MAP_COMPLETION_TOKENS", "300"))
-
-# The per-minute output-token budget Groq reserves against. Used only to pace
-# the map phase so it asks for a call it can actually get; a 429 is still
-# handled if the estimate is wrong.
-ANALYSIS_OTPM_BUDGET = int(os.environ.get("ANALYSIS_OTPM_BUDGET", "1000"))
-
 
 # The AI's review of each suggestion while a case is processed (triage.py,
 # docs/specs/ai_triage.md). Off only where no model is wanted at all.
@@ -196,16 +154,13 @@ TRIAGE_BATCH = max(1, int(os.environ.get("TRIAGE_BATCH", "5")))
 
 # --- effective per-provider settings ---------------------------------------
 # Resolved once here rather than branched at every call site, so everything
-# downstream (analysis.plan_map_reduce, the /analyze fast path, the prompt
-# builder) keeps reading the same names and the provider switch stays a
+# downstream (llm.py, triage.py, report_summary.py) keeps reading the same names and the provider switch stays a
 # one-line config change. LLM_MODEL/LLM_API_URL are what _meta records.
 if LLM_PROVIDER == "ollama":
     LLM_MODEL = OLLAMA_MODEL
     LLM_API_URL = OLLAMA_API_URL
     LLM_TIMEOUT = OLLAMA_TIMEOUT
-    MAX_EVENTS_FOR_ANALYSIS = OLLAMA_MAX_EVENTS_FOR_ANALYSIS
     MAX_COMPLETION_TOKENS = OLLAMA_MAX_COMPLETION_TOKENS
-    MAP_COMPLETION_TOKENS = OLLAMA_MAP_COMPLETION_TOKENS
 else:
     LLM_MODEL = GROQ_MODEL
     LLM_API_URL = GROQ_API_URL

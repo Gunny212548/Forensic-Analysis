@@ -1,6 +1,6 @@
 ---
 name: local-llm
-description: The local Ollama model behind the AI review of suggestions, the narrative and the report summary: what qwen3.5:9b costs on this PC, the model benchmark, why qwen3.5:9b, the settings in force, the thinking-model flag, map-reduce token caps, and the old Groq path. Load before changing the model or any OLLAMA_* / TRIAGE_* setting, or before reasoning about AI speed, cost or quality.
+description: The local Ollama model behind the AI review of suggestions and the report summary: what qwen3.5:9b costs on this PC, the model benchmark (measured on the retired narrative), why qwen3.5:9b, the settings in force, the thinking-model flag, and the old Groq path. Load before changing the model or any OLLAMA_* / TRIAGE_* setting, or before reasoning about AI speed, cost or quality.
 ---
 
 # Local LLM (Ollama)
@@ -17,24 +17,24 @@ is cut off at the 3,000-token cap and falls back to single calls (~32 s a sugges
 single batch-5 call is ~1,500 tokens for one suggestion; running two requests at once
 (`OLLAMA_NUM_PARALLEL`) is proposed, not measured - it changes the user's Ollama settings, so ask.
 
-**The narrative LLM is local now (2026-10-12): `LLM_PROVIDER=ollama`,
+**The LLM is local (2026-10-12): `LLM_PROVIDER=ollama`,
 `OLLAMA_MODEL=qwen2.5:7b-instruct`, then `qwen3.5:9b` from 2026-10-14 (see
 below)** on the host's Ollama
 (`host.docker.internal:11434`). Settings in force (`.env`; since 2026-11-02 the
 `docker-compose.yml`, `.env.example` and `config.py` defaults are the same - ollama, qwen3.5:9b):
-`OLLAMA_MAX_EVENTS_FOR_ANALYSIS` 50, `OLLAMA_MAX_COMPLETION_TOKENS` 3000,
-`OLLAMA_MAP_COMPLETION_TOKENS` 1200, `OLLAMA_TEMPERATURE` 0 and
+`OLLAMA_MAX_COMPLETION_TOKENS` 3000, `OLLAMA_TEMPERATURE` 0 and
 `OLLAMA_SEED` 42 (config defaults - gotcha #37); `config.py` swaps these in
 for the Groq values. Also pulled on the host: `gemma4:12b-it-qat`,
 `gemma4:e4b`, `qwen2.5:7b-instruct`. Consequences:
 - **Gotcha #5's limits are Groq's** (1000 OTPM, 950 max_tokens, one
   analysis a minute, 429 + Retry-After). They do not bind a local model.
-  The local settings are graded by `tests/bench_llm.py` against
-  gen_usecase's ground truth (below and #37), but the events / token
+  The local settings were graded by `tests/bench_llm.py` against
+  gen_usecase's ground truth (below and #37) - the narrative's benchmark,
+  retired with it on 2026-11-23 (gotcha #86) - but the events / token
   numbers were **not** swept the way #5 swept Groq's - that is still open.
 - A 7B model is weaker: on the ESXi case it wrote an attack chain with
   Execution / Defense Evasion / Discovery stages no finding supports.
-- **Thinking models need `"think": false`** (`analysis._to_ollama`).
+- **Thinking models need `"think": false`** (`llm._to_ollama`).
   qwen3.5 and gemma4 reason before answering and that reasoning counts
   against `num_predict`: gemma4:12b spent all 2400 tokens thinking and
   returned empty content (502, finish `length`) on both runs. The prompt's
@@ -42,7 +42,9 @@ for the Groq values. Also pulled on the host: `gemma4:12b-it-qat`,
   accept the flag (checked on qwen2.5).
 
 **Local model benchmark (2026-10-12, `tests/bench_llm.py`, 3 runs each,
-thinking off).** gen_usecase's two files zipped into one case, graded
+thinking off).** Measured on the narrative (retired 2026-11-23, gotcha #86, its benchmark with
+it); it is still the evidence for the model choice. The triage and report-summary
+measurements are in gotchas #71, #72 and #83 and `tests/bench_report_summary.py`. gen_usecase's two files zipped into one case, graded
 against tests/README.md's ground truth:
 
 | model | ok | avg s | expected stages hit (of 6) | unsupported stages | invented ATT&CK ids |
@@ -76,7 +78,7 @@ after the switch:
   no unsupported stage; on ESXi it called 10.9.3.91 a legitimate internal
   host (source profiles at work); on the monsoon zip it called 10.8.1.50 an
   "external actor" (the RFC1918 soft spot of #5, still there).
-- **Map-reduce needs the bigger map cap.** The Palo Alto case (1,516
+- **Map-reduce needed the bigger map cap** (the narrative's, retired). The Palo Alto case (1,516
   groups) runs 5 batches + 1 reduce. At the old 600 map tokens 3 of 5
   batches ended `length` and the final chain gained Collection / Defense
   Evasion; at 1,200 every batch ended `stop` (529-631 tokens each - just
