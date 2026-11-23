@@ -6,7 +6,7 @@ import {
 import AttackGraph from '../components/AttackGraph.jsx'
 import AttackTimelineView from '../components/AttackTimelineView.jsx'
 import ReportPanel from '../components/ReportPanel.jsx'
-import { RiskTables } from '../components/analysis.jsx'
+import { RiskTables } from '../components/RiskTables.jsx'
 import { ago, fmtNum, fmtTime, severityBucket } from '../format.js'
 import { SeverityPill, StatusBadge } from '../components/common.jsx'
 import { Badge, Section } from '../components/cards.jsx'
@@ -57,8 +57,6 @@ export default function CustomerDetail({ companyId, projectId }) {
 
   const { customer, overview, cases, projects } = data
   const t = overview.totals
-  const ready = cases.filter((m) => m.status === 'ready')
-  const analysed = ready.filter((m) => m.has_analysis).length
   const lastActivity = overview.recent[0]?.ts || cases[0]?.uploaded_at || customer.created_at
   const highest = SEVS.find((s) => overview.case_severity[s] > 0)
   const uploaders = [...new Set(cases.map((m) => m.evidence?.recorded_by).filter(Boolean))]
@@ -117,12 +115,6 @@ export default function CustomerDetail({ companyId, projectId }) {
               <dd>{fmtNum(flagged)}</dd>
               <dt>Highest severity</dt>
               <dd>{highest ? <span className={`sev-tag sev-tag-${highest}`}>{SEV_EN[highest]}</span> : '—'}</dd>
-              {/* No report feature exists yet (IAI-55); the AI narrative per
-                  case is the nearest thing, and is named as such. */}
-              <dt>AI analyses</dt>
-              <dd>
-                {analysed} <span className="cell-sub">of {ready.length} ready cases</span>
-              </dd>
               {/* Here, not in the Profile column: the names are long
                   (logsources.py) and read badly wrapped into a narrow one. */}
               <dt>Log sources</dt>
@@ -552,7 +544,7 @@ function ProjectsPanel({ companyId, projects, cases }) {
 }
 
 function CasesPanel({ cases, showProject = false, projects = [], companyId, onChange }) {
-  const cols = showProject ? 8 : 7
+  const cols = showProject ? 7 : 6
   return (
     <div className="panel">
       <h2>
@@ -569,7 +561,6 @@ function CasesPanel({ cases, showProject = false, projects = [], companyId, onCh
               <th>Severity</th>
               <th className="num">Flagged</th>
               <th>Status</th>
-              <th>AI analysis</th>
             </tr>
           </thead>
           <tbody>
@@ -597,7 +588,6 @@ function CasesPanel({ cases, showProject = false, projects = [], companyId, onCh
                   <td>
                     <StatusBadge status={m.status} error={m.error} />
                   </td>
-                  <td>{m.has_analysis ? 'Yes' : '—'}</td>
                 </tr>
               )
             })}

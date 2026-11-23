@@ -20,13 +20,10 @@ attack_data, Apache-2.0, with a README of what each must produce);
 `python tests/check_parity.py tests/samples` checks them (gotcha #39).
 
 Two more checks, each for its own layer:
-- **Narrative** - `python tests/bench_llm.py <scratch> qwen3.5:9b --runs 3`
-  (needs Ollama on localhost:11434): grades the AI narrative against the
-  same ground truth - expected stages, unsupported stages, invented ATT&CK
-  ids, grounding warnings. Run it after touching `analysis.py`,
-  `grounding.py` or anything that feeds the prompt; with the schema and
-  seed in place the three runs should be byte-identical (gotcha #37).
-- **MCP server** - `tests/check_mcp.py` (all 19 tools, pivots, refusals, access log), run in the container
+- **Narrative** - retired with the narrative on 2026-11-23 (gotcha #86); `bench_llm.py` is gone.
+  The AI's layers left are checked by `check_triage.py` and `check_report.py` (stand-in models)
+  and measured by `bench_report_summary.py` (the real one).
+- **MCP server** - `tests/check_mcp.py` (all 18 tools, pivots, refusals, access log), run in the container
   as its docstring shows, because the concurrent-writer check needs Linux
   `flock` (gotcha #38).
 - **Job queue and manifests** - `tests/check_jobs.py` (45 checks, no DuckDB) and
@@ -289,8 +286,8 @@ docker exec forensic-analyzer-forensic-analyzer-1 python tools/prune_cases.py --
 
 It groups cases by **md5 of the preserved raw file**, not by filename - the
 corpus has two different exports both called `log_30_.csv` - and keeps one
-per group, preferring a case with analyst decisions, then one with a cached
-analysis, then the newest. **That order matters and was learned the hard
+per group, preferring a case with analyst decisions, then the newest (a cached narrative counted
+too, until it was retired - gotcha #86). **That order matters and was learned the hard
 way**: keeping merely the newest meant keeping a fresh validation duplicate
 and deleting the older case that held the AI analysis, which destroyed 10
 cached analyses (each a Groq call under a ~1/minute budget). A duplicate has

@@ -1,14 +1,14 @@
 import asyncio
 import re
 from collections import OrderedDict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
-from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from .. import config
 from ..services.access import auth, authz
-from ..services.ai import analysis, analysis_jobs, triage
+from ..services.ai import triage
 from ..services.case import case_delete, case_flow, case_views, investigation, projects
 from ..services.detection import profiles
 from ..services.findings import lifecycle, review
@@ -40,10 +40,7 @@ def _case_workers() -> list[dict]:
 async def list_cases(company_id: str | None = None):
     if company_id is not None and storage.load_company(company_id) is None:
         raise HTTPException(404, "Customer not found")
-    manifests = storage.list_manifests(company_id)
-    for m in manifests:
-        m["has_analysis"] = storage.load_analysis(m["case_id"]) is not None
-    return manifests
+    return storage.list_manifests(company_id)
 
 
 @router.get("/{case_id}")
@@ -484,8 +481,7 @@ def get_case_flow(case_id: str):
 @router.get("/{case_id}/graph")
 def get_case_graph(case_id: str):
     """The attack graph and the risk ranking of the confirmed groups, in SQL -
-    the same two the narrative is built around (analysis_jobs), served without
-    it, so the Attack path step never waits for the AI. Empty, with
+    no AI involved (gotcha #10). Empty, with
     `undecided`, while a suggestion is not decided (case_views.attack_path)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
@@ -620,118 +616,3 @@ async def get_review_log(case_id: str):
     if storage.load_manifest(case_id) is None:
         raise HTTPException(404, "Case not found")
     return {"case_id": case_id, "entries": review.log(case_id), "chain": review.verify(case_id)}
-
-
-@router.get("/{case_id}/analysis")
-async def get_case_analysis(case_id: str):
-    """Poll point for both the fast path and a queued map-reduce job.
-
-    How a caller tells the three states apart:
-      404                                  -> never analysed, none queued
-      200 + analysis_status "ready"        -> the analysis (as before)
-      202 + analysis_status "running"      -> queued, nothing cached yet
-      200 + analysis_status "running"      -> queued, an OLDER analysis is
-                                              being returned meanwhile
-      200 + analysis_status "failed"       -> the queued job gave up; `summary`
-                                              carries the reason
-    """
-    manifest = storage.load_manifest(case_id)
-    if manifest is None:
-        raise HTTPException(404, "Case not found")
-
-    job = storage.load_analysis_job(case_id)
-    result = storage.load_analysis(case_id)
-
-    if result is not None:
-        # Every existing key is untouched; only the status fields are added.
-        result["analysis_status"] = "running" if analysis_jobs.job_running(job) else "ready"
-        if analysis_jobs.job_running(job):
-            result["analysis_job"] = job
-        return result
-
-    if analysis_jobs.job_running(job):
-        return JSONResponse(analysis_jobs.job_view(job), status_code=202)
-    if job and job.get("status") == "failed":
-        return analysis_jobs.job_view(job)
-
-    raise HTTPException(404, "No analysis yet for this case - POST /analyze first")
-
-
-@router.post("/{case_id}/analyze")
-async def analyze_case(case_id: str, request: Request, background_tasks: BackgroundTasks, force: bool = False):
-    """Write the narrative for this case.
-
-    Small cases (evidence that fits one model call) are answered inline, 200,
-    exactly as before. A case with more distinct findings than one call can
-    hold is queued instead: N batch calls plus one synthesis call at roughly
-    one call's worth of output budget per minute is minutes of wall clock, far
-    too long to hold an HTTP request open, so it returns 202 immediately and
-    the client polls GET .../analysis.
-    """
-    manifest = storage.load_manifest(case_id)
-    if manifest is None:
-        raise HTTPException(404, "Case not found")
-    _authorize(request, authz.ANALYZE, manifest.get("company_id"))
-    if manifest.get("status") != "ready":
-        raise HTTPException(409, f"Case is not ready yet (status: {manifest.get('status')})")
-
-    # A job already in flight wins over any new request, force or not: a
-    # second one would race the first for the same per-minute token budget and
-    # both would crawl.
-    job = storage.load_analysis_job(case_id)
-    if analysis_jobs.job_running(job):
-        return JSONResponse(dict(analysis_jobs.job_view(job), already_running=True), status_code=202)
-
-    if not force:
-        cached = storage.load_analysis(case_id)
-        if cached is not None:
-            cached["analysis_status"] = "ready"
-            return cached
-
-    distinct_total = db.distinct_finding_count(case_id)
-    plan = analysis.plan_map_reduce(distinct_total)
-
-    if plan["needed"]:
-        job = storage.save_analysis_job(case_id, {
-            "status": "running",
-            "mode": "map_reduce",
-            "step": "queued",
-            "chunks_total": plan["chunks"],
-            "chunks_done": 0,
-            "pool_size": plan["pool_size"],
-            "distinct_total": distinct_total,
-            "map_reduce_capped": plan["capped"],
-            "expected_groq_calls": plan["calls"],
-            # ~1 call's worth of output budget a minute, so N+1 calls is
-            # roughly N+1 minutes. Stated so the caller knows what to expect
-            # from polling rather than inferring it from silence.
-            "estimated_seconds": plan["calls"] * 60,
-            "started_at": datetime.now(timezone.utc).isoformat(),
-            "error": None,
-        })
-        background_tasks.add_task(analysis_jobs.run_map_reduce_job, case_id, plan)
-        return JSONResponse(analysis_jobs.job_view(job), status_code=202)
-
-    # Fast path, unchanged: one SQL query collapses repeats and returns only
-    # the most severe distinct findings, and one call writes the narrative.
-    events = db.top_distinct_findings(case_id, config.MAX_EVENTS_FOR_ANALYSIS)
-    _, flagged = db.counts(case_id)
-    graph, profiles, risk = analysis_jobs.sql_context(case_id, events)
-
-    try:
-        result = await analysis.run_analysis(
-            case_id, events, distinct_total, flagged, graph=graph,
-            profiles=profiles, risk=risk, veris=case_views.veris_line(case_id),
-            escalations=db.escalation_paths(case_id),
-        )
-    except analysis.AnalysisNotConfigured as exc:
-        raise HTTPException(501, str(exc))
-    except analysis.AnalysisRateLimited as exc:
-        headers = {"Retry-After": str(int(exc.retry_after) + 1)} if exc.retry_after else None
-        raise HTTPException(429, str(exc), headers=headers)
-    except analysis.AnalysisError as exc:
-        raise HTTPException(502, str(exc))
-
-    storage.save_analysis(case_id, result)
-    result["analysis_status"] = "ready"
-    return result

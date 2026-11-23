@@ -56,7 +56,6 @@ GET  /api/cases/{id}/flow                    the six steps and each one's state,
 POST /api/cases/merge                        several line-log cases into one new case
                                              (services/ingest/merge.py; refused across
                                              customers or projects)
-GET  /api/cases/{id}/analysis                poll point for the narrative job
 GET  /api/cases/{id}/profiles/{kind}[/{value}] behaviour profiles, layer C facts
                                              (gotcha #57)
 GET/POST /api/users, PATCH|DELETE /{email},  admin: accounts (routers/users.py),
@@ -111,12 +110,9 @@ GET  /api/cases/{id}/graph                   the Attack path step: db.build_grap
                                              empty, with `undecided`, until every
                                              suggestion is decided (gotcha #10);
                                              edges to the computer reached (#80)
-POST /api/cases/{id}/analyze                 db.build_graph (SQL) of the confirmed
-                                             groups + SQL top-N distinct → the
-                                             LLM (Ollama now) for the narrative,
-                                             decoded inside a per-case JSON
-                                             schema + grounding check (#37)
-MCP (stdio, read-only)                       app/mcp_server.py - 19 tools over the
+                                             (/analyze and /analysis - the narrative -
+                                             retired 2026-11-23, gotcha #86)
+MCP (stdio, read-only)                       app/mcp_server.py - 18 tools over the
                                              same views; every call hash-chain
                                              logged to mcp/access.jsonl (#38);
                                              never assigns FD ids (#51)

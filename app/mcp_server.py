@@ -69,8 +69,6 @@ You are an assistant to the analyst, not the judge of the evidence:
 - Cite every statement: case_id plus a finding_key (rid|srcip|username) or
   row_ids. A claim you cannot cite is a hypothesis - say so and name the
   evidence that would confirm it.
-- get_analysis returns an AI-generated narrative. It is not evidence; check
-  it against the rows before repeating it.
 - All times are GMT+7 (+07:00); every event was normalised to it at ingest.
 - Check get_case's custody status before relying on a case: a broken chain
   or a digest mismatch means the evidence cannot be vouched for.
@@ -323,24 +321,6 @@ def tool_get_custody(args: dict) -> dict:
             "entries": custody.entries(m["case_id"])}
 
 
-def tool_get_analysis(args: dict) -> dict:
-    m = _case(args.get("case_id"))
-    a = storage.load_analysis(m["case_id"])
-    if not a:
-        return {"case_id": m["case_id"], "analysis": None,
-                "note": "No narrative has been generated for this case."}
-    meta = a.get("_meta") or {}
-    return {
-        "case_id": m["case_id"],
-        "notice": "AI-generated narrative - not evidence. Verify each statement with "
-                  "get_finding_events before relying on it.",
-        "analysis": {k: a.get(k) for k in ("summary", "attack_chain", "timeline", "recommendations")},
-        "generated_by": {k: meta.get(k) for k in ("provider", "model", "events_analyzed", "events_total")},
-        "grounding": meta.get("grounding"),
-        "reproducibility": meta.get("reproducibility"),
-    }
-
-
 def _when(value, name: str):
     """An ISO 8601 time from the client -> the naive GMT+7 the events are stored
     in. A time with an offset is converted; one without is taken as GMT+7,
@@ -581,10 +561,6 @@ TOOLS = {
     "get_custody": (tool_get_custody, "Chain of custody",
                     "The full hash-chained custody log of a case and whether the chain verifies.",
                     _schema(_CASE_PROP, ["case_id"])),
-    "get_analysis": (tool_get_analysis, "AI narrative",
-                     "The cached AI narrative, labelled as AI output, with its grounding check and "
-                     "reproducibility record.",
-                     _schema(_CASE_PROP, ["case_id"])),
 }
 
 

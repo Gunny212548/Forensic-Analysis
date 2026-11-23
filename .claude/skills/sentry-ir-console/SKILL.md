@@ -159,5 +159,5 @@ was retired (gotcha #51) and are steps of a case now; Settings is the Users page
   web shell, phishing, OAuth consent, S3, USB) need EDR / Windows / mail /
   cloud logs that no decoder reads.
 - The Figma has **no case-detail or review screen**, though both exist in the
-  app today (events, findings, AI narrative, review + export gate). The spec
+  app today (events, findings, the AI's explanations, review + export gate). The spec
   keeps them as FR-11/FR-12; they need designing.

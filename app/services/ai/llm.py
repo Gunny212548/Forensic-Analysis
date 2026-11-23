@@ -1,8 +1,9 @@
 """LLM transport: the provider switch (Groq / Ollama), one chat call with the
-per-minute-budget handling, and the errors it raises.
+per-minute-budget handling, and the errors it raises - for the AI review of
+suggestions (triage.py) and the report's summary (report_summary.py).
 
-Split out of analysis.py (ADR-004) so that module is left with prompts, the
-schema and the narrative flow. Nothing here knows what a finding is.
+Split out of the narrative's analysis.py (ADR-004); the narrative itself was
+retired on 2026-11-23 (gotcha #86). Nothing here knows what a finding is.
 """
 
 import asyncio
@@ -42,11 +43,7 @@ class AnalysisRateLimited(Exception):
 # telling them when to try again.
 AUTO_RETRY_MAX_WAIT = 25.0
 
-# A background map-reduce job is not holding an HTTP request open, so it can
-# afford to sit out a full OTPM window rather than failing the whole case for
-# a wait it was always going to have to do. Still bounded: anything longer
-# than this is a quota problem, not a per-minute one.
-BACKGROUND_RETRY_MAX_WAIT = 90.0
+
 
 
 def _retry_after_seconds(resp) -> float | None:
@@ -209,42 +206,3 @@ def _preflight() -> None:
         raise AnalysisNotConfigured(
             "GROQ_API_KEY is not set. Add it to .env and restart the container."
         )
-
-
-class _OtpmPacer:
-    """Spend the per-minute output-token reservation deliberately.
-
-    Groq reserves the full max_tokens of every request against a 1000
-    output-tokens-per-minute budget, so what limits a multi-call job is not
-    requests per minute but reserved tokens per minute: three 300-token map
-    calls fit in one minute, a 950-token reduce call does not fit beside
-    anything. Sleeping out the rest of the window before a call that would
-    not fit is cheaper and far more predictable than discovering it as a 429
-    - which is still handled, in case this estimate is wrong.
-    """
-
-    def __init__(self, budget: int | None = None):
-        self.budget = budget or config.ANALYSIS_OTPM_BUDGET
-        self.window_start: float | None = None
-        self.reserved = 0
-        self.slept = 0.0
-
-    async def reserve(self, tokens: int) -> None:
-        if _is_local():
-            return  # a model we host ourselves has no per-minute reservation
-        loop = asyncio.get_running_loop()
-        now = loop.time()
-        if self.window_start is None or now - self.window_start >= 60.0:
-            self.window_start, self.reserved = now, 0
-        if self.reserved and self.reserved + tokens > self.budget:
-            wait = 60.0 - (now - self.window_start) + 1.0
-            if wait > 0:
-                self.slept += wait
-                await asyncio.sleep(wait)
-            self.window_start, self.reserved = loop.time(), 0
-        self.reserved += tokens
-
-    def note_wait(self, seconds: float) -> None:
-        """A 429 means the real window is behind ours; restart from now."""
-        self.slept += seconds
-        self.window_start, self.reserved = None, 0

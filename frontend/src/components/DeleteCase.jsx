@@ -42,7 +42,7 @@ export default function DeleteCase({ manifest, onDeleted }) {
   return (
     <div className="delete-case">
       <div>
-        Deletes this case for good: the evidence file, its events and findings, the AI analysis, the
+        Deletes this case for good: the evidence file, its events and findings, the AI's review of them, the
         review log and the chain of custody. Who deleted it and when is recorded for the customer.
       </div>
       <label>

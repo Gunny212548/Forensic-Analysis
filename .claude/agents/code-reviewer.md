@@ -51,15 +51,15 @@ unconfirmed.
   fire on anyone who hits a few blocked sites.
 - **A missing `RULE_LABELS` entry** degrades attack-graph edges to a bare rule
   id. Silent. Always check a new rule has one.
-- **A wrong `mitre` tag or product-specific `descr` propagates into the AI
-  narrative**, which trusts rule labels absolutely. `R2001` tagged `T1110`
+- **A wrong `mitre` tag or product-specific `descr` propagates into the AI's
+  review of suggestions and the report summary**, which trust rule labels absolutely. `R2001` tagged `T1110`
   made the model narrate port-scan denies as "brute-force"; "SSH brute-force"
   on an Azure AD web sign-in would be equally wrong.
-- **Output-token regressions in `analysis.py`.** Reordering the requested JSON
-  schema, raising `MAX_EVENTS_FOR_ANALYSIS` above 15, or lowering
-  `MAX_COMPLETION_TOKENS` all cost measured coverage — at 650 and 480 tokens
-  the response loses `recommendations` and `timeline` entirely. Input tokens
-  are free; flag anything that spends *output*.
+- **Output-token regressions in a prompt's schema** (`triage.py`,
+  `report_summary.py`). Reordering the requested JSON schema or lowering
+  `MAX_COMPLETION_TOKENS` cost measured coverage on the retired narrative - at
+  650 and 480 tokens it lost whole keys (gotcha #5). Input tokens are free;
+  flag anything that spends *output*.
 - **`executemany()` for bulk insert** (~300 rows/sec, 20k rows = 65s).
   Staging CSV + DuckDB's reader does it in ~6s.
 - **New dependencies.** pandas/pyarrow were rejected on size; `index.html` has
@@ -84,7 +84,7 @@ unconfirmed.
 
 ## Verify before asserting
 
-Read-only checks only. Never `POST /analyze`, `/ai-review` or a report draft
+Read-only checks only. Never `POST /ai-review` or a report draft
 (each runs the local model for minutes and writes to the store), and never
 `docker compose up` or edit files.
 

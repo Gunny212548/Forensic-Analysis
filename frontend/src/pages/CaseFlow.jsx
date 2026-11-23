@@ -17,7 +17,7 @@ import { Detection, Lines, Periods, Sigma } from '../components/Period.jsx'
 import Veris from '../components/Veris.jsx'
 import DeleteCase from '../components/DeleteCase.jsx'
 import ReportPanel from '../components/ReportPanel.jsx'
-import { RiskTables } from '../components/analysis.jsx'
+import { RiskTables } from '../components/RiskTables.jsx'
 
 /** The case page: one case as six steps (docs/specs/case_flow_design.md), at
  *  #/case/<id>/<step>. It replaced the Reports / Attack Graph / Timeline pages,

@@ -12,8 +12,7 @@ from ..ai import triage
 from ..detection import areas, confidence, rule_meta
 from ..findings import finding_ids, lifecycle, related, review
 from ..ingest import provenance
-from ..report import veris
-from ..store import custody, db, storage
+from ..store import custody, db
 
 
 def integrity_refused(manifest: dict) -> bool:
@@ -188,14 +187,6 @@ def created_at(case_id: str, manifest: dict) -> str | None:
     return custody.created_at(case_id, manifest)
 
 
-def veris_line(case_id: str) -> str | None:
-    """The computed VERIS classification as one prompt line (veris.py), or
-    None - a failure here must never stop the narrative."""
-    try:
-        manifest = storage.load_manifest(case_id) or {}
-        return veris.summary_line(veris.build(case_id, manifest, findings_view(case_id, manifest)))
-    except Exception:  # noqa: BLE001
-        return None
 
 
 
