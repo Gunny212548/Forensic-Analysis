@@ -33,8 +33,8 @@ export default function Question({ caseId, investigation, onSaved }) {
   const [error, setError] = useState('')
   const where =
     investigation.scope === 'project'
-      ? `the investigation (project "${investigation.project_name}")`
-      : 'this case (it is in no project)'
+      ? `the investigation (task "${investigation.project_name}")`
+      : 'this case (it is in no task)'
 
   function edit() {
     setDraft(draftOf(q))

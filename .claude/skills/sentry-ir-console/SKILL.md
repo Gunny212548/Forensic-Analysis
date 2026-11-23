@@ -97,8 +97,9 @@ was retired (gotcha #51) and are steps of a case now; Settings is the Users page
 - **Every datum comes from an upload.** No "New finding" button, no live
   feed, no EDR/SIEM/email integrations, no ingest API key. The Figma's
   source column (CrowdStrike, Splunk, Proofpoint...) becomes the log type.
-- **A customer is added only on the Upload page (2026-10-05)** - the
-  "+ Add new customer..." option of its customer select. The Customers page
+- **A customer is added only where evidence is uploaded (2026-10-05)** - the
+  "+ New customer..." option of the customer select, in the New task panel since 2026-11-23
+  (the Upload page before). The Customers page
   has no "Add customer" button, although the Figma gives it one (its only
   action is Delete, 2026-10-28). The
   `POST /api/companies` route predates Sprint 1 and is kept; no page calls it.

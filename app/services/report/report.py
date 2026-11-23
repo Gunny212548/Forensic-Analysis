@@ -149,7 +149,7 @@ def gate(company_id: str, project_id: str) -> dict:
     t = projects.timeline(company_id, project_id)
     reasons = []
     if not t["cases"]:
-        reasons.append("the project holds no processed case")
+        reasons.append("the task holds no processed case")
     # A case still queued, processing, failed or refused for integrity would be left out of the
     # draft without a word - the same rule as closing the project (gotcha #75).
     not_ready = [m for m in projects.cases_of(company_id, project_id) if m.get("status") != "ready"]
@@ -536,7 +536,7 @@ def add_final(company_id: str, project_id: str, actor: dict, filename: str, data
     if len(data) > FINAL_MAX:
         raise BadInput("a final is at most 100 MB")
     if version not in {e.get("version") for e in drafts(company_id, project_id)}:
-        raise BadInput(f"no draft {version} in this project")
+        raise BadInput(f"no draft {version} in this task")
     sha = hashlib.sha256(data).hexdigest()
     with storage.PROJECT_LOCK:
         d = directory(company_id, project_id)

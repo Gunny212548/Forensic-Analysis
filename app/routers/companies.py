@@ -8,6 +8,15 @@ from ..services.case import customer_delete, overview, projects
 from ..services.store import storage
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
+# Every customer's projects at once - the Tasks page (2026-11-23: a project is a "task" on screen).
+tasks_router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+
+@tasks_router.get("")
+def list_all_projects():
+    """Every customer's projects with what each holds and its customer's name, Open first,
+    then the latest activity (projects.summary_all). Sync: it reads case DuckDBs (cached)."""
+    return projects.summary_all()
 
 
 class CompanyIn(BaseModel):
@@ -98,7 +107,7 @@ async def _project_change(request: Request, action: str, company_id: str, change
     except projects.Refused as exc:
         raise HTTPException(409, str(exc))
     except LookupError:
-        raise HTTPException(404, "Project or case not found")
+        raise HTTPException(404, "Task or case not found")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
@@ -149,7 +158,7 @@ def project_timeline(company_id: str, project_id: str):
     try:
         return projects.timeline(company_id, project_id)
     except LookupError:
-        raise HTTPException(404, "Project not found")
+        raise HTTPException(404, "Task not found")
 
 
 @router.get("/{company_id}/projects/{project_id}/graph")
@@ -157,7 +166,7 @@ def project_graph(company_id: str, project_id: str):
     try:
         return projects.graph(company_id, project_id)
     except LookupError:
-        raise HTTPException(404, "Project not found")
+        raise HTTPException(404, "Task not found")
 
 
 # What deleting the project would remove, and the cases that block it now (P3).
@@ -167,7 +176,7 @@ def project_deletion_preview(company_id: str, project_id: str, request: Request)
     try:
         return projects.preview_delete(company_id, project_id)
     except LookupError:
-        raise HTTPException(404, "Project not found")
+        raise HTTPException(404, "Task not found")
 
 
 @router.delete("/{company_id}/projects/{project_id}")

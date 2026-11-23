@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AUTH_REQUIRED, getMe, listFindings, logout } from './api.js'
 import Overview from './pages/Overview.jsx'
-import Upload from './pages/Upload.jsx'
+import Tasks from './pages/Tasks.jsx'
 import Customers from './pages/Customers.jsx'
 import Findings from './pages/Findings.jsx'
 import CustomerDetail from './pages/CustomerDetail.jsx'
@@ -17,7 +17,8 @@ import { UserContext } from './permissions.js'
 
 const MENU = NAV_GROUPS.flatMap((g) => g.items)
 // The case page's older addresses, kept so links pasted into tickets still open.
-const LEGACY = ['result', 'reports', 'timeline', 'attack-graph']
+// #/upload: the Upload page became the Tasks page's upload panel (2026-11-23).
+const LEGACY = ['result', 'reports', 'timeline', 'attack-graph', 'upload']
 const PAGES = [...MENU.map((it) => it.route), 'case', 'finding', ...LEGACY]
 
 // Where each tab of the old Reports page lives now (docs/specs/case_flow_design.md R13).
@@ -130,7 +131,7 @@ export default function App() {
 
   // A new page opens at its top. The document is one scroll container
   // shared by every route, so without this a page opened from halfway down
-  // another one started halfway down too (Upload showed only its table).
+  // another one started halfway down too (the old Upload page showed only its table).
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [page, param])
@@ -158,6 +159,7 @@ export default function App() {
       if (OLD_STEPS[step]) go(`#/case/${caseId}/${OLD_STEPS[step]}`)
     }
     if (page === 'finding' && !splitResult(param).findingKey) go('#/findings')
+    if (page === 'upload') go('#/tasks/new')
   }, [page, param])
 
   const placeholder = MENU.find((it) => it.route === page && it.ready === false)
@@ -177,7 +179,8 @@ export default function App() {
     <UserContext.Provider value={user}>
     <div className="app">
       <Sidebar
-        active={page === 'case' ? 'cases' : page === 'finding' ? 'findings' : page}
+        active={page === 'case' ? 'cases' : page === 'finding' ? 'findings'
+          : page === 'customers' && param.includes('/projects/') ? 'tasks' : page}
         counts={{ findings: openFindings }}
         user={user}
         onLogout={signOut}
@@ -188,7 +191,7 @@ export default function App() {
           // #/dashboard, #/dashboard/<customer> or #/dashboard/<customer>/<project>
           <Overview companyId={param.split('/')[0] || null} projectId={param.split('/')[1] || null} />
         )}
-        {page === 'upload' && <Upload user={user} />}
+        {page === 'tasks' && <Tasks openNew={param === 'new'} key={param} />}
         {page === 'findings' && <Findings param={param || null} key={param} />}
         {page === 'customers' && !param && <Customers />}
         {page === 'customers' && param && (

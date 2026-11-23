@@ -93,7 +93,7 @@ export default function Customers() {
               {!data.customers.length && (
                 <tr>
                   <td colSpan={6} className="empty">
-                    No customers yet - add one when you <a href="#/upload">upload</a> a log
+                    No customers yet - add one when you start a <a href="#/tasks/new">new task</a>
                   </td>
                 </tr>
               )}
@@ -146,7 +146,7 @@ export default function Customers() {
         </div>
         <div className="field-hint cust-note">
           A case is Open while any suggestion in it is not decided yet, and Decided once the analyst has
-          decided every one. Only a project is Closed - on its own page, when the investigation ends.
+          decided every one. Only a task is Closed - on its own page, when the investigation ends.
           Highest open severity is the worst suggestion
           not decided. Cases still processing or failed count only towards the total. Last activity is the latest upload or review decision.
         </div>

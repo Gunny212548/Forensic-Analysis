@@ -22,8 +22,8 @@ export default function Reports() {
         <div>
           <h1>Reports</h1>
           <div className="subtitle">
-            Every report draft and final of every project, newest first. A draft is made on its
-            project's page.
+            Every report draft and final of every task, newest first. A draft is made on its
+            task's page.
           </div>
         </div>
       </div>
@@ -32,14 +32,14 @@ export default function Reports() {
         {error && <Empty>{error}</Empty>}
         {!error && !files && <Empty>Loading...</Empty>}
         {files && !files.length && (
-          <Empty>No reports yet. Open a project from <a href="#/customers">Customers</a> to make a draft.</Empty>
+          <Empty>No reports yet. Open a task from <a href="#/tasks">Tasks</a> to make a draft.</Empty>
         )}
         {files && files.length > 0 && (
           <div className="table-scroll">
             <table className="ov-table">
               <thead>
                 <tr>
-                  <th>Customer · project</th>
+                  <th>Customer · task</th>
                   <th>Version</th>
                   <th>Kind</th>
                   <th>Made</th>
@@ -54,7 +54,7 @@ export default function Reports() {
                       {f.company_name || <span className="muted">{f.company_id}</span>}
                       <div className="cell-sub">
                         <a className="table-link" href={`#/customers/${f.company_id}/projects/${f.project_id}`}
-                           title="Open this project">
+                           title="Open this task">
                           {f.project_name || f.project_id}
                         </a>
                       </div>
