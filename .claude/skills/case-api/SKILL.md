@@ -11,6 +11,8 @@ Moved out of `CLAUDE.md` on 2026-11-04, word for word; `CLAUDE.md` keeps the one
 
 The routers are `app/routers/*.py`; the session middleware is in `app/main.py`. Check this list against them when it matters.
 
+**A new route is a plain `def` unless it awaits something** (gotcha #87): an `async def` that does DuckDB or file work holds the event loop and every other request. In a `def` route, a read-check-write needs the lock that guards that state (`storage.CREATE_LOCK`, `storage.case_lock`, `PROJECT_LOCK`) - the thread pool runs routes side by side.
+
 ```
 POST /api/auth/login | logout, GET /me        session cookie (see *Login* below);
 GET  /api/auth/google/start | callback       Sign in with Google (gotcha #82), open

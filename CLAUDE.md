@@ -341,6 +341,7 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #47 Sign-in throttled per account (not per address), audit-logged, and bound to the password hash.
 - #82 Sign in with Google (docs/specs/google_login.md): the `hd` claim not the parameter, bound to `sub` not the email, redirect URI from `PUBLIC_URL`, the ID token straight from Google's token endpoint (OIDC §3.1.3.7 step 6); the whole domain may sign in, so removing an account is not a ban - disable is.
 - #48 Work is queued, durable and bounded (`jobs.py`); manifests are written atomically. **One process only.**
+- #87 A route that awaits nothing is a plain `def` (the thread pool): 26 `async def` routes did DuckDB / file work on the event loop - `/api/health` waited 1.4 s median behind four `/findings` reads, 0.004 s after; a check-then-write in a `def` route needs a lock (`storage.CREATE_LOCK`, `storage.case_lock`) - without one, simultaneous creates made two customers.
 - #58 Ingest: question on the project (hash-chained log), provenance / declared time off the screen since 2026-10-27 (the user: too much, then not needed; `PUT /provenance` still takes them), a declared zone / clock offset applied only on re-process (`POST /reprocess`), a method record on every `processed` line, duplicates named within a customer.
 
 **AI** (`triage.py`, `llm.py`, `report_summary.py`, `veris.py`)

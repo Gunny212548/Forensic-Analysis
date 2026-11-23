@@ -37,14 +37,14 @@ def _case_workers() -> list[dict]:
 
 
 @router.get("")
-async def list_cases(company_id: str | None = None):
+def list_cases(company_id: str | None = None):
     if company_id is not None and storage.load_company(company_id) is None:
         raise HTTPException(404, "Customer not found")
     return storage.list_manifests(company_id)
 
 
 @router.get("/{case_id}")
-async def get_case(case_id: str):
+def get_case(case_id: str):
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Case not found")
@@ -59,7 +59,7 @@ _PROFILE_KINDS = {
 
 
 @router.get("/{case_id}/profiles/{kind}")
-async def list_profiles(
+def list_profiles(
     case_id: str,
     kind: str,
     by: str = Query("fail_max_10m"),
@@ -81,7 +81,7 @@ async def list_profiles(
 
 # :path, so an account name with a "/" in it still reaches the route.
 @router.get("/{case_id}/profiles/{kind}/{value:path}")
-async def get_profile(case_id: str, kind: str, value: str):
+def get_profile(case_id: str, kind: str, value: str):
     """One source address's or account's behaviour profile - layer C facts,
     not a verdict."""
     if storage.load_manifest(case_id) is None:
@@ -104,7 +104,7 @@ def _raw_file(case_id: str):
 
 
 @router.get("/{case_id}/attack-layer")
-async def get_attack_layer(case_id: str):
+def get_attack_layer(case_id: str):
     """The case's techniques as an ATT&CK Navigator layer (format 4.5),
     served as a download (services/report/attack_layer.py)."""
     manifest = storage.load_manifest(case_id)
@@ -122,7 +122,7 @@ async def get_attack_layer(case_id: str):
 
 
 @router.get("/{case_id}/stix")
-async def get_stix(case_id: str):
+def get_stix(case_id: str):
     """The case as a STIX 2.1 bundle, served as a download
     (services/report/stix_export.py). Ready cases only, as the layer export."""
     manifest = storage.load_manifest(case_id)
@@ -139,7 +139,7 @@ async def get_stix(case_id: str):
 
 
 @router.get("/{case_id}/veris")
-async def get_veris(case_id: str):
+def get_veris(case_id: str):
     """The case as a VERIS 1.4 incident record (services/report/veris.py), as a
     download. 409 unless the case is ready and has high/critical findings."""
     manifest = storage.load_manifest(case_id)
@@ -155,7 +155,7 @@ async def get_veris(case_id: str):
 
 
 @router.get("/{case_id}/custody")
-async def get_custody(case_id: str):
+def get_custody(case_id: str):
     """The evidence digest and the full chain-of-custody log, with the log's
     own hash chain checked on every read (custody.py)."""
     manifest = storage.load_manifest(case_id)
@@ -208,7 +208,7 @@ async def delete_case(case_id: str, request: Request):
 
 
 @router.get("/{case_id}/ingest")
-async def get_ingest(case_id: str):
+def get_ingest(case_id: str):
     """What the Ingest step shows beyond custody (story 3): the investigation's
     question, each evidence item's provenance and the time settings its last
     run applied, a duplicate upload, and the reproducibility record."""
@@ -219,7 +219,7 @@ async def get_ingest(case_id: str):
 
 
 @router.put("/{case_id}/question")
-async def put_question(case_id: str, request: Request, body: dict = Body(...)):
+def put_question(case_id: str, request: Request, body: dict = Body(...)):
     """The question of the investigation this case belongs to - its project's,
     or its own when it has no project (investigation.py). Only the fields sent
     change; each change is a hash-chained line."""
@@ -234,7 +234,7 @@ async def put_question(case_id: str, request: Request, body: dict = Body(...)):
 
 
 @router.put("/{case_id}/provenance")
-async def put_provenance(case_id: str, request: Request, body: dict = Body(...),
+def put_provenance(case_id: str, request: Request, body: dict = Body(...),
                          item: str | None = Query(None, max_length=512)):
     """One evidence item's provenance (provenance.py); `item` names a zip
     member. A changed zone or clock offset applies on the next re-process,
@@ -252,7 +252,7 @@ async def put_provenance(case_id: str, request: Request, body: dict = Body(...),
 
 
 @router.post("/{case_id}/reprocess")
-async def reprocess(case_id: str, request: Request, body: dict = Body(default={})):
+def reprocess(case_id: str, request: Request, body: dict = Body(default={})):
     """Run the pipeline again over the preserved original (ACPO principle 3).
     Review decisions survive: they are keyed by finding, not stored in the
     case DuckDB (gotcha #19)."""
@@ -260,23 +260,27 @@ async def reprocess(case_id: str, request: Request, body: dict = Body(default={}
     if manifest is None:
         raise HTTPException(404, "Case not found")
     _authorize(request, authz.REPROCESS, manifest.get("company_id"))
-    if manifest.get("status") in ("queued", "processing"):
-        raise HTTPException(409, "The case is already queued or processing")
-    raw = _raw_file(case_id)
-    if raw is None:
-        raise HTTPException(409, "The preserved original file is missing")
-    reason = str(body.get("reason") or "").strip()[:500] or "analyst request"
-    custody.record(case_id, "reprocess_requested", request.state.user["email"], reason=reason)
-    storage.update_status(case_id, "queued")
-    try:
-        jobs.submit(case_id, raw, manifest["file_kind"])
-    except jobs.JobActive as exc:
-        raise HTTPException(409, str(exc))
+    # The status check and the queueing under one hold of the case's lock (gotcha #87): two
+    # requests in the thread pool must not both pass the check and both write custody.
+    with storage.case_lock(case_id):
+        manifest = storage.load_manifest(case_id)
+        if manifest.get("status") in ("queued", "processing"):
+            raise HTTPException(409, "The case is already queued or processing")
+        raw = _raw_file(case_id)
+        if raw is None:
+            raise HTTPException(409, "The preserved original file is missing")
+        reason = str(body.get("reason") or "").strip()[:500] or "analyst request"
+        custody.record(case_id, "reprocess_requested", request.state.user["email"], reason=reason)
+        storage.update_status(case_id, "queued")
+        try:
+            jobs.submit(case_id, raw, manifest["file_kind"])
+        except jobs.JobActive as exc:
+            raise HTTPException(409, str(exc))
     return storage.load_manifest(case_id)
 
 
 @router.post("/{case_id}/ai-review")
-async def ai_review_again(case_id: str, request: Request):
+def ai_review_again(case_id: str, request: Request):
     """Send the suggestions that have no AI advice yet - a failed call, a review cut short - to
     the model again (docs/specs/ai_review_coverage.md C-D4, Q103). Nothing else is re-sent."""
     manifest = storage.load_manifest(case_id)
@@ -330,7 +334,7 @@ def _cached(case_id: str, what: tuple, compute):
 
 
 @router.get("/{case_id}/events")
-async def get_case_events(
+def get_case_events(
     case_id: str,
     only_flagged: bool = True,
     limit: int = Query(100, ge=1, le=1000),
@@ -430,7 +434,7 @@ async def get_finding_events(
 
 
 @router.get("/{case_id}/findings")
-async def get_case_findings(case_id: str):
+def get_case_findings(case_id: str):
     """Findings collapsed to the unit an analyst actually reviews, each with
     a computed confidence and its current review status."""
     manifest = storage.load_manifest(case_id)
@@ -492,7 +496,7 @@ def get_case_graph(case_id: str):
 
 
 @router.post("/{case_id}/lifecycle")
-async def change_lifecycle(case_id: str, request: Request, body: dict = Body(...)):
+def change_lifecycle(case_id: str, request: Request, body: dict = Body(...)):
     """One status change or assignment on a tracked finding (lifecycle.py).
     The actor is the signed-in account; the rules are enforced here, not
     only by the UI."""
@@ -508,26 +512,29 @@ async def change_lifecycle(case_id: str, request: Request, body: dict = Body(...
         raise HTTPException(404, "Finding not found in this case")
     if not lifecycle.tracked(finding):
         raise HTTPException(400, "This finding is below the workflow threshold (high) and has no lifecycle")
-    current = lifecycle.state(case_id).get(key)
     action = body.get("action") or ""
-    # Which change this role may make on this finding (an analyst: their own, IAI-14).
-    try:
-        authz.require_lifecycle(request.state.user, action, current, body, manifest.get("company_id"))
-    except authz.Forbidden as exc:
-        raise HTTPException(403, str(exc))
-    review_status = (review.current(case_id).get(key) or {}).get("status", review.UNREVIEWED)
-    try:
-        entry = lifecycle.apply(
-            case_id, finding, current, action,
-            request.state.user["email"], body, review_status, {u["email"] for u in _case_workers()},
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
-    return {"entry": entry, "lifecycle": lifecycle.state(case_id).get(key)}
+    # Read, check and append under the case's lock: a sync route runs in the thread pool, so two
+    # changes to one finding could otherwise both pass from the same state (gotcha #87).
+    with storage.case_lock(case_id):
+        current = lifecycle.state(case_id).get(key)
+        # Which change this role may make on this finding (an analyst: their own, IAI-14).
+        try:
+            authz.require_lifecycle(request.state.user, action, current, body, manifest.get("company_id"))
+        except authz.Forbidden as exc:
+            raise HTTPException(403, str(exc))
+        review_status = (review.current(case_id).get(key) or {}).get("status", review.UNREVIEWED)
+        try:
+            entry = lifecycle.apply(
+                case_id, finding, current, action,
+                request.state.user["email"], body, review_status, {u["email"] for u in _case_workers()},
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"entry": entry, "lifecycle": lifecycle.state(case_id).get(key)}
 
 
 @router.post("/{case_id}/review")
-async def record_review(case_id: str, request: Request, body: dict = Body(...)):
+def record_review(case_id: str, request: Request, body: dict = Body(...)):
     """Record one review decision. Appends to the case's audit log; never
     overwrites an earlier decision.
 
@@ -569,7 +576,7 @@ BATCH_REVIEW_MAX = 2000
 
 
 @router.post("/{case_id}/review/batch")
-async def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
+def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
     """Accept several suggestions the analyst ticked, in one request (the user, 2026-11-04: on a
     case of 526 suggestions, one click each was too many). Accept only - a rejection needs its
     reason, and Modified says something changed. All or nothing: every key is checked before
@@ -611,7 +618,7 @@ async def record_review_batch(case_id: str, request: Request, body: dict = Body(
 
 
 @router.get("/{case_id}/review-log")
-async def get_review_log(case_id: str):
+def get_review_log(case_id: str):
     """The full decision history for this case, oldest first (audit trail)."""
     if storage.load_manifest(case_id) is None:
         raise HTTPException(404, "Case not found")
