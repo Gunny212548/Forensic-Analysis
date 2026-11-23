@@ -44,7 +44,7 @@ the same technique is the same behaviour whoever it happened to. **An account on
 Top affected names where it was seen** (2026-10-27): "on" the computers whose logs
 hold its flagged events and "from" the source addresses - `NT AUTHORITY\SYSTEM` or a
 local `Administrator` is a different account on every computer (`db.account_origins`,
-a query of its own because `risk_scores()` feeds the narrative's prompt).
+a query of its own beside `risk_scores()`).
 
 ## The app, its look and the attack graph
 
@@ -82,8 +82,9 @@ frontend/src/
                        Evidence (custody) · Mapping (how each file was read) ·
                        Period · Question · Reprocess · ProfilePanel · Veris ·
                        DeleteCase · DeleteCustomer · AttackGraph ·
-                       AttackTimelineView (a case's and a project's) · analysis.jsx (chain/timeline/
-                       risk/meta, grounding warnings) · common.jsx (severity
+                       AttackTimelineView (a case's and a project's) · RiskTables
+                       (the risk ranking; analysis.jsx's narrative parts went
+                       with it on 2026-11-23, gotcha #86) · common.jsx (severity
                        pill, status badge, MITRE tags). Workspace.jsx (left
                        over from #/result) was removed on 2026-10-29; Lifecycle.jsx
                        went with the status workflow's buttons (gotcha #73)
@@ -184,7 +185,7 @@ drawn as its host when the case's own Windows events tie it to that one computer
 (its Sysmon 3, its `NAME$` sign-in / TGT), so a pivot reads as one node: the
 mockup chain `198.51.100.66 -> rds01 -> fs01 / sql01`. The risk ranking under
 the graph still counts the address and each `DOMAIN\user` spelling apart - it
-feeds the narrative's prompt and was left alone.
+fed the narrative's prompt (retired, gotcha #86) and was left alone.
 
 **The Explore view (2026-11-23, the user's choice).** On the case page's Attack path step
 (`CaseFlow.jsx` `GraphAndRisk`) the graph is shown only as **Explore** - the Diagram / Explore

@@ -1,9 +1,9 @@
-"""Flat-file storage for case manifests and cached AI analysis results - and
+"""Flat-file storage for case manifests and the AI's review of suggestions - and
 where every case's files live.
 
 Event data itself lives in a per-case DuckDB file (see db.py); this module
 handles the small JSON sidecars - the case manifest (status, counts,
-filename) and the cached analysis output - and owns the layout.
+filename) and the AI's output kept with a case - and owns the layout.
 
 **Each customer has its own store** (since 2026-10-14): adding a customer
 creates `DATA_DIR/customers/<company_id>/`, and everything of that
@@ -13,7 +13,7 @@ customer's cases lives under it and nowhere else -
         customer.json   the customer record
         projects/       the customer's projects (one investigation each)
         cases/          manifests          db/        per-case DuckDB
-        raw/            evidence as given  analysis/  cached AI output
+        raw/            evidence as given  analysis/  the AI's review (triage)
         review/         decision logs      custody/   chain of custody
 
 so one customer's evidence is never in a file, folder or database shared
@@ -173,6 +173,12 @@ _case_locks_guard = threading.Lock()
 def _case_lock(case_id: str) -> threading.RLock:
     with _case_locks_guard:
         return _case_locks.setdefault(case_id, threading.RLock())
+
+
+# The same per-case lock, for a route that reads a case's state and writes from it in one step
+# (the thread pool runs sync routes side by side - gotcha #87). Reentrant: the manifest writes
+# inside take it again.
+case_lock = _case_lock
 
 
 def _replace_retry(tmp: Path, path: Path) -> None:
@@ -373,6 +379,11 @@ PROJECT_OPEN, PROJECT_CLOSED = "open", "closed"
 # and its status (projects.py); both hold this, so neither drops the other's change.
 PROJECT_LOCK = threading.Lock()
 
+# A customer or a project is found by name and made if missing - idempotent, so the upload form's
+# inline "add new" never forks one. Held across both steps: sync routes run side by side in the
+# thread pool (gotcha #87), and two submits of one name would otherwise both miss and both make it.
+CREATE_LOCK = threading.Lock()
+
 
 def project_status(project: dict) -> str:
     return project.get("status") or PROJECT_OPEN
@@ -462,8 +473,9 @@ def case_files(store: Path, case_id: str) -> list[Path]:
         store / "cases" / f"{case_id}.json",
         store / "db" / f"{case_id}.duckdb",
         store / "db" / f"{case_id}.duckdb.wal",
+        # The AI narrative and its job sidecar - retired on 2026-11-23 (gotcha #86); a case
+        # analysed before then still holds them, and they go with it.
         store / "analysis" / f"{case_id}.json",
-        # The map-reduce narrative job's progress sidecar.
         store / "analysis" / f"{case_id}.job.json",
         # The AI's review of each suggestion (triage.py).
         store / "analysis" / f"{case_id}.triage.json",
@@ -478,59 +490,3 @@ def case_files(store: Path, case_id: str) -> list[Path]:
 def forget_case(case_id: str) -> None:
     """Drop a deleted case from the case -> customer cache."""
     _owner.pop(case_id, None)
-
-
-def analysis_path(case_id: str) -> Path:
-    return case_dir(case_id, "analysis") / f"{case_id}.json"
-
-
-def save_analysis(case_id: str, result: dict) -> None:
-    require_owner(case_id)
-    analysis_path(case_id).write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
-
-
-def load_analysis(case_id: str) -> dict | None:
-    path = analysis_path(case_id)
-    if not path.exists():
-        return None
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-# ------------------------------------------------------- analysis job state
-# A map-reduce narrative is N+1 Groq calls at roughly one call's worth of
-# output budget a minute, which is minutes of wall clock - too long to hold an
-# HTTP request open, so /analyze queues it the same way /upload queues the
-# pipeline and the client polls. The job lives in its OWN sidecar rather than
-# inside the analysis file, because a force-refresh must not overwrite the
-# last good analysis with a progress stub: while the job runs, the previous
-# narrative is still the best answer available.
-
-def analysis_job_path(case_id: str) -> Path:
-    return case_dir(case_id, "analysis") / f"{case_id}.job.json"
-
-
-def save_analysis_job(case_id: str, job: dict) -> dict:
-    require_owner(case_id)
-    job = dict(job, case_id=case_id, updated_at=datetime.now(timezone.utc).isoformat())
-    analysis_job_path(case_id).write_text(
-        json.dumps(job, indent=2, default=str), encoding="utf-8"
-    )
-    return job
-
-
-def load_analysis_job(case_id: str) -> dict | None:
-    path = analysis_job_path(case_id)
-    if not path.exists():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
-
-
-def update_analysis_job(case_id: str, **fields) -> dict | None:
-    job = load_analysis_job(case_id)
-    if job is None:
-        return None
-    job.update(fields)
-    return save_analysis_job(case_id, job)

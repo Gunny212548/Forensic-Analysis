@@ -47,7 +47,7 @@ def capacity_problem(size: int) -> tuple[int, str] | None:
 
 
 @router.get("/upload/check")
-async def upload_check(size: int = Query(0, ge=0)):
+def upload_check(size: int = Query(0, ge=0)):
     """Pre-flight for the upload page: limits, and whether `size` would be
     accepted - so a refusal arrives before the file is sent, not after."""
     if size:
@@ -61,8 +61,12 @@ async def upload_check(size: int = Query(0, ge=0)):
     }
 
 
+# A plain def, run in the thread pool (gotcha #87): every step below - the digest, the gzip count,
+# the writes, the zip directory - is synchronous work that, in an async handler, held the event
+# loop and every other request for as long as a 10 GB file took. Starlette has already spooled the
+# upload (gotcha #25); `file.file` is that spool, read here directly.
 @router.post("/upload")
-async def upload_log(
+def upload_log(
     request: Request,
     file: UploadFile = File(...),
     note: str = Form(""),
@@ -91,10 +95,11 @@ async def upload_log(
     elif company_name.strip():
         # Inline "add new company" from the upload form - idempotent by
         # name so re-submitting doesn't fork a duplicate company.
-        company = storage.find_company_by_name(company_name)
-        if company is None:
-            _authorize(user, authz.CUSTOMERS)  # a new customer is a manager's (IAI-14)
-            company = storage.create_company(company_name.strip())
+        with storage.CREATE_LOCK:
+            company = storage.find_company_by_name(company_name)
+            if company is None:
+                _authorize(user, authz.CUSTOMERS)  # a new customer is a manager's (IAI-14)
+                company = storage.create_company(company_name.strip())
     else:
         raise HTTPException(400, "A customer is required - every case belongs to exactly one customer")
 
@@ -108,10 +113,11 @@ async def upload_log(
             raise HTTPException(409, "Project not found for this customer")
     elif project_name.strip():
         # Inline "add new project", idempotent by name like the customer.
-        project = storage.find_project_by_name(company["company_id"], project_name)
-        if project is None:
-            _authorize(user, authz.CUSTOMERS)  # so is a new project
-            project = storage.create_project(company["company_id"], project_name, user["email"])
+        with storage.CREATE_LOCK:
+            project = storage.find_project_by_name(company["company_id"], project_name)
+            if project is None:
+                _authorize(user, authz.CUSTOMERS)  # so is a new project
+                project = storage.create_project(company["company_id"], project_name, user["email"])
     # A closed investigation stays as it was reported (Q111): reopen it first.
     if storage.project_status(project) == storage.PROJECT_CLOSED:
         raise HTTPException(409, f"Project \"{project['name']}\" is closed - reopen it to add evidence")
@@ -155,7 +161,7 @@ async def upload_log(
     digest = hashlib.sha256()
     try:
         with open(dest, "wb") as out:
-            while chunk := await file.read(CHUNK):
+            while chunk := file.file.read(CHUNK):
                 size += len(chunk)
                 if counter:
                     counter.feed(chunk)

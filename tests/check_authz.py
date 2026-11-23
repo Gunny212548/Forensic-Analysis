@@ -159,7 +159,6 @@ ROUTES = [  # (method, path, body, action)
     ("post", "/api/cases/merge", {}, authz.MERGE),
     ("post", f"/api/cases/{cid}/lifecycle", {"finding_key": "none"}, authz.LIFECYCLE),
     ("post", f"/api/cases/{cid}/review", {"finding_key": "none"}, authz.REVIEW),
-    ("post", f"/api/cases/{cid}/analyze", None, authz.ANALYZE),
 ]
 sessions = {A: admin, M: manager, N: analyst, "viewer": norole}
 wrong = []

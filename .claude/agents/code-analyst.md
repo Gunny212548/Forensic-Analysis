@@ -36,7 +36,7 @@ app/services/
   lines.py       a rule's line from the case's own evidence or TRW (gotcha #62)
   db.py          schema, build_graph, risk_scores, node_facts
   triage.py      the AI's explanation of every suggestion (gotchas #64, #71, #72)
-  analysis.py    the narrative (Ollama), schema, grounding; report.py the drafts
+  report.py      the drafts; report_summary.py their Thai summary (the model)
   intel.py       offline IOC feeds -> per-case ioc table
   review.py      append-only analyst decisions (JSONL, outside the case DB)
   storage.py     one store per customer under DATA_DIR (gotcha #40)
@@ -68,8 +68,8 @@ tests/check_*.py         one check per layer (validate-changes skill)
   Always `read_only=True`. On Windows/git-bash prefix `docker exec` with
   `MSYS_NO_PATHCONV=1`. App is on host port 8091.
 - **Read-only Bash only**: `cat`, `sed -n`, `grep`, `find`, `docker logs`,
-  `curl` on GET endpoints, read-only DuckDB. No writes, no `POST /analyze`,
-  `/ai-review` or report draft (each runs the local model for minutes and
+  `curl` on GET endpoints, read-only DuckDB. No writes, no `POST /ai-review`
+  or report draft (each runs the local model for minutes and
   writes to the store), no `docker compose up`.
 
 ## Traps that make a naive reading wrong
@@ -80,7 +80,7 @@ tests/check_*.py         one check per layer (validate-changes skill)
   exports where every row is `allow`.
 - **A row matching several rules is by design** (gotcha #6). `flagged_count`
   counts `DISTINCT row_id`. Don't report "duplicate findings" as a bug.
-- **Rule labels propagate into the AI narrative.** If prose is wrong, the
+- **Rule labels propagate into the AI's explanations and the report summary.** If prose is wrong, the
   cause is almost always upstream — a `descr`, a `mitre` tag, or missing input
   (gotchas #5, #10, #13). Trace to the source of the fact, don't stop at the
   prompt.

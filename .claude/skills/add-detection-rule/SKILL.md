@@ -72,7 +72,8 @@ Three things worth copying when writing new correlation rules:
   `T1110` (Brute Force) when it actually detects repeated *blocked*
   connections. The AI layer dutifully narrated port-scan denies as
   "brute-force attempts". Retagging it `T1595` (Active Scanning) fixed the
-  narrative. The AI trusts the rule engine's labels.
+  narrative (retired since, gotcha #86). The AI's review of suggestions and the
+  report summary trust the rule engine's labels the same way.
 - **Guard aggregates against ordinary behaviour.** `R2004` ("allowed despite
   many blocks") would fire on any user who hits a few blocked sites, so it
   requires >=20 denies *and* denies >= 3x allows. Test new correlation rules

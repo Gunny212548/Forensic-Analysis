@@ -22,7 +22,7 @@ Status: ✅ implemented · ⚠️ partial · ❌ not yet
 | 9 | Confidence | Admiralty Code (NATO 6x6) | `app/services/detection/confidence.py` | ✅ |
 | 10 | Attack graph / chain | ATT&CK tactics, ODNI CTF stages; NIST SP 800-86 §6.4.2 (data validated by interpretation before it is relied on) | `db.build_graph` over the confirmed groups only (`case_views.decided`), empty until every suggestion is decided - the attack timeline likewise | ⚠️ graph exact; stages not labelled on it |
 | 11 | Entity risk ranking | **Internal method** - see below | `db.risk_scores` | ⚠️ documented here |
-| 12 | AI narrative | VERIS 1.4 (classification), NIST AI RMF 1.0 (governance) | `app/services/report/veris.py`, `analysis.py` | ✅ VERIS 4A computed from findings, validated against the VERIS schema, given to the model as fact; AI RMF alignment below |
+| 12 | VERIS classification (was: AI narrative) | VERIS 1.4 (classification), NIST AI RMF 1.0 (governance) | `app/services/report/veris.py` | ✅ VERIS 4A computed from findings, validated against the VERIS schema, exported per case. The AI narrative it was handed to was retired on 2026-11-23 (gotcha #86); AI RMF alignment below |
 | 13 | Analyst review audit trail | ISO/IEC 27001:2022 A.8.15 (logging) | `app/services/findings/review.py`, `hashchain.py` | ✅ append-only, hash-chained; pre-chain decisions sealed |
 | 14 | Finding lifecycle and MTTC | NIST SP 800-61 Rev. 3 (CSF 2.0: RS.MA-02, RS.AN-03, RS.MI-01, RS.MI-02) | `app/services/findings/lifecycle.py` | ✅ Open / Investigating / Contained / Resolved; workflow admits Sigma high and critical. Off the screens since 2026-10-27 (gotcha #73): the API and the audit log keep it, the pages follow the analyst's decision |
 | 15 | Report export | NIST SP 800-86 (reporting), OASIS STIX 2.1, ATT&CK Navigator layers | `app/services/report/attack_layer.py`, `stix_export.py` | ⚠️ Navigator layer (format 4.5) and STIX 2.1 bundle per case; the human-readable report not yet |
@@ -71,7 +71,7 @@ sentence relied on: **`docs/standards/SOURCES.md`**. ISO documents marked
 | 2 Triage | SP 800-86 Examination; CSF DE.AE-02, DE.AE-08, RS.MA-02, RS.MA-03; Sigma `level`; Admiralty Code; ATT&CK; the AI's explanation of each suggestion: Heuer ch. 8 ACH (method - both hypotheses, absence noted, no conclusion), NIST AI 600-1 Human-AI Configuration (no verdict: automation bias) - `docs/specs/ai_triage_verdicts.md` | no finding in scope left Unreviewed (scope: D2) | ⚠️ review in two places (finding page, Reports tab) |
 | 3 Investigate | SP 800-86 Analysis; ISO/IEC 27042 (not read); CSF RS.AN-03, RS.AN-06, RS.AN-08, DE.AE-03; ATT&CK, ODNI CTF | every high/critical finding has an assignee and is past Open | ⚠️ graph per case only; timeline is the AI's (IAI-60, IAI-61) |
 | 4 Respond | SP 800-61r3: CSF RS.MI-01, RS.MI-02, RS.MA | every workflow finding Resolved | ✅ row 14 |
-| 5 AI narrative | NIST AI RMF 1.0; NIST AI 600-1 (Confabulation, Human-AI Configuration); VERIS 1.4 | a narrative exists, or the step is skipped when AI is unavailable - no other step waits for it | ⚠️ rejected findings still reach the model; an Ollama outage is a 500 (IAI-59) |
+| 5 AI narrative | - | - | retired 2026-11-23 (gotcha #86): no screen showed it, and it read rejected findings. The AI's part is now step 2's explanation of each suggestion and the report's summary (step 6) |
 | 6 Report | SP 800-86 Reporting; CSF RS.CO-02, RS.CO-03; STIX 2.1; VERIS 1.4; ATT&CK Navigator 4.5 | a report naming the evidence digest | ⚠️ exports only; the gate is shown, not enforced (IAI-55, IAI-72/73) |
 | all | CSF RS.AN-06 (actions recorded, integrity and provenance preserved); RFC 3227 (custody); ISO/IEC 27037, ISO/IEC 27001:2022 A.8.15 (logging), A.8.3 (access restriction per customer), A.5.15 (access control - seam only until IAI-14) - all ISO here not read | - | ✅ / ⚠️ A.5.15 |
 | screen order | ISO 9241-110:2020 (not read): interaction principles - suitability for the task, self-descriptiveness, conformity with user expectations | - | ❌ |
@@ -146,6 +146,12 @@ Stated plainly so the claims stay accurate:
   external timestamp, which the tool does not have.
 
 ## The AI narrative and NIST AI RMF 1.0
+
+*This section describes the case narrative as it was until 2026-11-23, when it was retired
+(gotcha #86).* The AI's two remaining parts - the explanation of each suggestion (`triage.py`,
+gotchas #64, #71, #72) and the report's Thai summary (`report_summary.py`, gotcha #83) - keep the
+same alignment: computed facts in, one JSON schema, the output checked against those facts, the
+analyst deciding.
 
 The model (a local Ollama model - `qwen3.5:9b` since 2026-10-14,
 `qwen2.5:7b-instruct` from 2026-10-12; Groq-hosted qwen before) writes prose only. Everything a reader could act on

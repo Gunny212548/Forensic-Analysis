@@ -11,6 +11,8 @@ Moved out of `CLAUDE.md` on 2026-11-04, word for word; `CLAUDE.md` keeps the one
 
 The routers are `app/routers/*.py`; the session middleware is in `app/main.py`. Check this list against them when it matters.
 
+**A new route is a plain `def` unless it awaits something** (gotcha #87): an `async def` that does DuckDB or file work holds the event loop and every other request. In a `def` route, a read-check-write needs the lock that guards that state (`storage.CREATE_LOCK`, `storage.case_lock`, `PROJECT_LOCK`) - the thread pool runs routes side by side.
+
 ```
 POST /api/auth/login | logout, GET /me        session cookie (see *Login* below);
 GET  /api/auth/google/start | callback       Sign in with Google (gotcha #82), open
@@ -56,7 +58,6 @@ GET  /api/cases/{id}/flow                    the six steps and each one's state,
 POST /api/cases/merge                        several line-log cases into one new case
                                              (services/ingest/merge.py; refused across
                                              customers or projects)
-GET  /api/cases/{id}/analysis                poll point for the narrative job
 GET  /api/cases/{id}/profiles/{kind}[/{value}] behaviour profiles, layer C facts
                                              (gotcha #57)
 GET/POST /api/users, PATCH|DELETE /{email},  admin: accounts (routers/users.py),
@@ -119,12 +120,9 @@ GET  /api/cases/{id}/graph/edge?src=&dst=    what happened on one edge (the Expl
                                              events (db.edge_events) - no event list (the
                                              user, 2026-11-23); confirmed groups only,
                                              `undecided` as /graph
-POST /api/cases/{id}/analyze                 db.build_graph (SQL) of the confirmed
-                                             groups + SQL top-N distinct → the
-                                             LLM (Ollama now) for the narrative,
-                                             decoded inside a per-case JSON
-                                             schema + grounding check (#37)
-MCP (stdio, read-only)                       app/mcp_server.py - 19 tools over the
+                                             (/analyze and /analysis - the narrative -
+                                             retired 2026-11-23, gotcha #86)
+MCP (stdio, read-only)                       app/mcp_server.py - 18 tools over the
                                              same views; every call hash-chain
                                              logged to mcp/access.jsonl (#38);
                                              never assigns FD ids (#51)
