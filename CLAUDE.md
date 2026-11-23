@@ -9,10 +9,10 @@ log file (syslog/auth.log style text, CSV firewall exports, JSON), the app's
 own decoder + rule engine extracts structured fields and flags
 security-relevant events with MITRE ATT&CK technique IDs. The attack timeline
 and graph are then built in SQL from the findings the analyst confirmed, once every
-suggestion is decided (gotcha #10), and an LLM (a local Ollama
-model since 2026-10-12; Groq before) writes the
-narrative around it — case summary, attack chain, timeline,
-recommendations.
+suggestion is decided (gotcha #10). An LLM (a local Ollama model since
+2026-10-12; Groq before) explains every suggestion and drafts the report's Thai
+summary; it never decides. The case narrative it used to write was retired on
+2026-11-23 (gotcha #86).
 
 **Where it is going (the user, 2026-10-20 - read this first; gotcha #54).**
 The purpose is *forensic reconstruction from log files*, not SIEM alert grading:
@@ -72,7 +72,7 @@ app/              FastAPI app - main.py (session middleware, static mount), conf
   services/findings/   review lifecycle finding_ids findings_index related
   services/case/       case_flow case_views overview projects investigation
                        case_delete customer_delete
-  services/ai/         llm analysis analysis_jobs triage grounding
+  services/ai/         llm triage
   services/report/     report report_skeleton report_summary report_th stix_export
                        attack_layer veris
   services/access/     auth authz google_login
@@ -123,7 +123,7 @@ rules stay in this file; the measurements, tables and how-tos are in the skills:
 **Subagents** (`.claude/agents/`, only when the user asks for one): code-analyst
 (read-only investigation), code-writer, code-reviewer, decoder-doctor (log sources,
 mapping, "0 findings"), rule-engineer, parity-checker, prompt-tuner (the prompts
-`analysis.py` / `triage.py` / the report summary send), frontend-dev, doc-keeper (keeps
+`triage.py` and the report summary send), frontend-dev, doc-keeper (keeps
 this file, the gotchas and the skills true).
 
 ## Architecture
@@ -191,7 +191,7 @@ since 2026-10-14 (gotcha #40). `customers/<company_id>/` holds everything
 of that customer and nothing of anyone else's: `customer.json` the customer
 record · `projects/` its projects, one JSON each and its hash-chained `.log.jsonl` (question, status, renames, moves) · `cases/` manifests (small JSON) · `db/` per-case DuckDB · `raw/`
 original uploaded files, compressed ones kept compressed (audit trail) ·
-`analysis/` cached AI output and the AI's review of the suggestions (`<case>.triage.json`) ·
+`analysis/` the AI's review of the suggestions (`<case>.triage.json`; a case from before 2026-11-23 may still hold its retired narrative, gotcha #86) ·
 `deleted/log.jsonl` hash-chained record of every case and project deleted · `jobs/` one file per unfinished case (gotcha #48) ·
 `findings/ids.jsonl` the hash-chained FD-id registry (gotcha #49) · `review/` append-only analyst decision logs,
 one JSONL per case (see gotcha #19) · `custody/` hash-chained
@@ -339,21 +339,24 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #38 Read-only MCP server over stdio; every call hash-chain logged; no write tool, no free SQL, no port.
 - #40 One store per customer under `customers/<id>/`; `case_dir()` is the only answer to "where is this case"; cross-customer merge is 409.
 - #41 Login accounts live in `AUTH_DIR`, apart from customer data; docker-compose deliberately does not set it.
+- #85 Every signed-in account sees every customer, on purpose (the user, 2026-11-23, confirming Q58) - with Google sign-in, the whole domain; per-customer access and admin-made-only Google accounts were offered and declined - **do not re-propose**; the seam is `authz.can`'s `company_id`.
 - #47 Sign-in throttled per account (not per address), audit-logged, and bound to the password hash.
 - #82 Sign in with Google (docs/specs/google_login.md): the `hd` claim not the parameter, bound to `sub` not the email, redirect URI from `PUBLIC_URL`, the ID token straight from Google's token endpoint (OIDC §3.1.3.7 step 6); the whole domain may sign in, so removing an account is not a ban - disable is.
 - #48 Work is queued, durable and bounded (`jobs.py`); manifests are written atomically. **One process only.**
+- #87 A route that awaits nothing is a plain `def` (the thread pool): 26 `async def` routes did DuckDB / file work on the event loop - `/api/health` waited 1.4 s median behind four `/findings` reads, 0.004 s after; a check-then-write in a `def` route needs a lock (`storage.CREATE_LOCK`, `storage.case_lock`) - without one, simultaneous creates made two customers.
 - #58 Ingest: question on the project (hash-chained log), provenance / declared time off the screen since 2026-10-27 (the user: too much, then not needed; `PUT /provenance` still takes them), a declared zone / clock offset applied only on re-process (`POST /reprocess`), a method record on every `processed` line, duplicates named within a customer.
 
-**AI narrative** (`analysis.py`, `llm.py`, `grounding.py`, `veris.py`)
+**AI** (`triage.py`, `llm.py`, `report_summary.py`, `veris.py`)
+- #86 The case narrative (`/analyze`, `analysis.py`, `grounding.py`, MCP `get_analysis`, `bench_llm.py`) was retired on 2026-11-23: no screen showed it, it read rejected suggestions and went stale silently; the report summary replaces it. #5, #13, #36 and #37 below are its history - #13's lesson (hand the model the fact) still holds for triage.
 - #72 The AI explains and never decides (the user, 2026-10-27): no accept / reject / "likely attack" - what happened, why it fired, facts for an attack and for an ordinary cause, what is not shown, check next (Heuer ACH); log values quoted; the review line keeps only model + time; old advice replaced by Review again; one schema per suggestion (a batch-wide enum let 13 of 113 name another rule's false positive), the attack side `minItems: 1` (optional, 16 of 94 attacks came back empty); ~14 s a suggestion.
 - #71 Every suggestion is reviewed by the AI itself, no cap (the user's requirement): the case is ready after the rules and the review runs on in the background (`triage.enqueue`, one worker, resumed at start-up), every rule first, a failed batch retried then sent one by one, what is left listed with "Review again" (`POST /ai-review`); batch size measured (`TRIAGE_BATCH`).
 - #64 The AI reviews every suggestion while the case is processed (`triage.py`; since #71 after it is ready): facts computed in SQL (a destination's popularity among internal hosts, the rule's documented false positives), a schema, an address check; advice under each suggestion, kept on the review line; the Upload page counts the suggestions reviewed; `TRIAGE_ENABLED=0` in every rule check and in dev.
-- #5 Groq's output-token limits and the measured sweeps (events 15, max_tokens 950); schema key order is the priority list. Groq only - not the local model.
+- #5 Groq's output-token limits and the measured sweeps (events 15, max_tokens 950); schema key order is the priority list. Groq only - not the local model. The narrative's (retired, #86).
 - #10 The attack graph is SQL (`db.build_graph()`), not AI - don't hand it back to the model. Since 2026-10-28 it, its risk ranking and the attack timeline (case and project) take only the confirmed groups (`keys=`, `case_views.decided`) and stay empty until every suggestion is decided - MCP's `get_attack_graph` / `get_risk_ranking` too (`case_views.attack_path`); keys go in as one JSON string (a bound list cost 0.43 s a query).
 - #80 An edge goes to the computer that logged the event (`coalesce(dstip, hostname, username)`), the account on the edge (`accounts`); an address is drawn as its host when that host's Sysmon 3 or its `NAME$` sign-in / TGT ties it to one computer only (`db._host_addresses`); a loopback source stays an address.
 - #13 Every wrong narrative was missing input, never reasoning: compute the discriminating fact in SQL and hand it over; prompt hardening was measured to do nothing.
-- #36 VERIS 1.4 classification is computed, then handed to the model.
-- #37 The narrative is decoded inside a per-case JSON schema and grounding-checked; every query feeding the prompt needs a total `ORDER BY` tiebreak; citations `F<n>`.
+- #36 VERIS 1.4 classification is computed (the export); it was handed to the retired narrative (#86).
+- #37 The narrative was decoded inside a per-case JSON schema and grounding-checked (retired, #86); every query feeding a prompt needs a total `ORDER BY` tiebreak; citations `F<n>` - the report summary checks its own the same way (#83).
 
 **Exports**
 - #32 ATT&CK Navigator layer (format 4.5).
@@ -388,7 +391,7 @@ one; update that table whenever a step changes.
 ## Environment / secrets
 
 **Ollama must be running on the host** (`ollama serve`, or the Ollama app) for the AI review of
-suggestions (gotcha #64) and the narrative; without it a case is still processed, with the
+suggestions (gotcha #64) and the report summary; without it a case is still processed, with the
 reason recorded. On 2026-10-22 it was not running, and when started from a Claude Code shell it
 was later stopped for low memory - qwen3.5:9b, the 8091 container and the dev container together
 are a lot for this PC; stop the dev container when not in use. `TRIAGE_ENABLED=0` turns the AI
@@ -398,8 +401,7 @@ review off (every rule check sets it; the dev container has it off unless `DEV_T
 the settings in force are in the `local-llm` skill.**
 
 `.env` (gitignored) holds `LLM_PROVIDER`, `OLLAMA_MODEL`, and for the Groq
-path `GROQ_API_KEY`, `GROQ_MODEL` (`qwen/qwen3.8-27b`) and optionally
-`MAX_EVENTS_FOR_ANALYSIS` (15 - set by measurement, see the sweep table in
+path `GROQ_API_KEY`, `GROQ_MODEL` (`qwen/qwen3.8-27b`) and `MAX_COMPLETION_TOKENS` (950,
 gotcha #5). Copy `.env.example` to start. `docker compose` auto-loads it for
 `${VAR}` substitution in `docker-compose.yml`.
 
@@ -440,7 +442,7 @@ cd frontend && FA_API=http://127.0.0.1:8092 npm run dev   # UI hot reload agains
 curl -s -c /tmp/fa.jar -H 'Content-Type: application/json' \
     -d '{"email":"you@example.com","password":"..."}' http://localhost:8091/api/auth/login
 curl -s -b /tmp/fa.jar "http://localhost:8091/api/cases/{id}/events?limit=100&offset=0"
-curl -s -b /tmp/fa.jar -X POST "http://localhost:8091/api/cases/{id}/analyze?force=true"
+curl -s -b /tmp/fa.jar "http://localhost:8091/api/cases/{id}/graph"
 
 # poke a case's DuckDB directly
 docker exec forensic-analyzer-forensic-analyzer-1 python -c "

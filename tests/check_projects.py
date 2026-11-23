@@ -351,6 +351,23 @@ check("a project's row carries its own areas and evidence, as its Overview count
       and [(c["product"], c["days"]) for c in row["coverage"]]
       == [(c["product"], c["days"]) for c in one["coverage"] if "days" in c])
 
+print("\nsync routes run side by side in the thread pool (gotcha #87)")
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+
+with ThreadPoolExecutor(8) as pool:
+    made = list(pool.map(lambda _: manager.post("/api/companies", json={"name": "Twin Submit Ltd"}).json(),
+                         range(8)))
+check("eight creates of one name at once make one customer",
+      len({m["company_id"] for m in made}) == 1
+      and sum(1 for c in storage.list_companies() if c["name"] == "Twin Submit Ltd") == 1)
+TWIN = made[0]["company_id"]
+with ThreadPoolExecutor(8) as pool:
+    ups = list(pool.map(lambda _: upload(manager, company_id=TWIN, project_name="Twin investigation"), range(8)))
+check("eight uploads into one new project name at once make one project",
+      all(r.status_code == 200 for r in ups)
+      and len({r.json()["project_id"] for r in ups}) == 1
+      and sum(1 for p in storage.list_projects(TWIN) if p["name"] == "Twin investigation") == 1)
+
 jobs.wait_idle(120)  # the uploads above queued real processing; let it finish before exit
 print("\nPROJECTS OK" if not failures else f"\n{failures} FAILED")
 sys.exit(1 if failures else 0)

@@ -324,37 +324,6 @@ export async function verifyEvidence(caseId) {
   )
 }
 
-/** Returns null when the case has never been analysed - not an error.
- *
- *  This is also the poll point for a queued map-reduce job, and both of its
- *  in-progress answers are 2xx: 200 when an OLDER finished analysis is being
- *  returned meanwhile, 202 when nothing is cached yet and the body is only a
- *  progress stub. The HTTP code is therefore not what the caller reads -
- *  `analysis_status` ("ready" / "running" / "failed") is, and it is present on
- *  every body. See CaseFlow.jsx's readAnalysis(). */
-export async function getAnalysis(caseId) {
-  const resp = await fetch(`/api/cases/${encodeURIComponent(caseId)}/analysis`)
-  checkSession(resp)
-  if (resp.status === 404) return null
-  if (!resp.ok) return null
-  return resp.json()
-}
-
-export async function runAnalysis(caseId, force) {
-  const resp = await fetch(
-    `/api/cases/${encodeURIComponent(caseId)}/analyze${force ? '?force=true' : ''}`,
-    { method: 'POST' },
-  )
-  // The model allows roughly one analysis a minute (CLAUDE.md gotcha #5), so
-  // a 429 here is normal operation and carries Retry-After. Surface the wait
-  // instead of a generic failure, and never retry in a loop.
-  //
-  // A case too large for one call answers 202 with a progress stub instead of
-  // the narrative - a 2xx, so it lands here as an ordinary body and the caller
-  // must read `analysis_status` before rendering it as a report.
-  return jsonOrThrow(resp, 'Analysis failed')
-}
-
 export async function postReview(caseId, body) {
   const resp = await fetch(`/api/cases/${encodeURIComponent(caseId)}/review`, {
     method: 'POST',

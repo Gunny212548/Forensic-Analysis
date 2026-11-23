@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import html
 import io
+import json
 import os
 import re
 import shutil
@@ -252,8 +253,10 @@ gate = analyst.get(BASE).json()["gate"]
 check("every suggestion decided, no question written: the gate is open",
       gate["open"] is True and not any("question" in x for x in gate["reasons"]))
 investigation.save(c1, {"question": "Who entered RDS01 and where did they go?"}, "manager@x.test")
-# A case's AI narrative cached from before (it read suggestions not decided): never in the draft.
-storage.save_analysis(c1, {"summary": "x", "recommendations": ["NARRATIVE-RECOMMENDATION"]})
+# A case's AI narrative cached from before it was retired (gotcha #86; it read suggestions not
+# decided): still on disk for old cases, never in the draft.
+(storage.case_dir(c1, "analysis") / f"{c1}.json").write_text(
+    json.dumps({"summary": "x", "recommendations": ["NARRATIVE-RECOMMENDATION"]}), encoding="utf-8")
 check("the gate stays open once a question is written", analyst.get(BASE).json()["gate"]["open"] is True)
 
 print("R-D0 / R-D3 / R-D10: the draft")

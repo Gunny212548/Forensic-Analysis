@@ -802,53 +802,6 @@ def _declared_spans(case_id: str) -> list[tuple[int | None, int | None]]:
             if m.get("name") in zoned and m.get("row_id_first") is not None]
 
 
-def top_distinct_findings(case_id: str, limit: int) -> list[dict]:
-    """Collapse repeats of the same (rule, source, user) into one entry with
-    a count and time range, highest severity first. This is what gets sent
-    to the AI - doing it in SQL means a case with 25k findings still costs
-    one fast query instead of loading every event into Python."""
-    if not db_path(case_id).exists():
-        return []
-    con = connect(case_id, read_only=True)
-    try:
-        src, user = entity_sql(con)
-        rows = con.execute(
-            f"""
-            SELECT f.rid,
-                   max(f.lvl)                AS lvl,
-                   arg_min(f.descr, r.row_id)        AS descr,
-                   arg_min(f.mitre, r.row_id)        AS mitre,
-                   {src} AS srcip, {user} AS username,
-                   count(*)                  AS cnt,
-                   -- Chronological and zone-stamped, for the same reason as
-                   -- collapsed_findings: these strings become the model's
-                   -- timeline, and it cannot order what it cannot compare.
-                   min(r.ts)                 AS ts_min,
-                   max(r.ts)                 AS ts_max,
-                   min(coalesce(r.ts_raw, '')) AS ts_raw_first,
-                   arg_min(r.raw, r.row_id)          AS raw
-            FROM findings f
-            JOIN raw_events r USING (row_id)
-            GROUP BY f.rid, {src}, {user}
-            ORDER BY max(f.lvl) DESC, count(*) DESC, f.rid, {src} NULLS LAST, {user} NULLS LAST
-            LIMIT ?
-            """,
-            [limit],
-        ).fetchall()
-        cols = ["rid", "lvl", "descr", "mitre", "srcip", "username",
-                "cnt", "ts_min", "ts_max", "ts_raw_first", "raw"]
-        out = []
-        for r in rows:
-            row = dict(zip(cols, r))
-            row["ts_first"] = _fmt_ts(row["ts_min"]) or row["ts_raw_first"]
-            row["ts_last"] = _fmt_ts(row["ts_max"]) or row["ts_raw_first"]
-            row["level"] = level_of(row["lvl"])
-            out.append(row)
-        return out
-    finally:
-        con.close()
-
-
 _IP_LIKE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 
 
@@ -1275,20 +1228,6 @@ def source_profiles(case_id: str, ips: list[str], limit: int = 20) -> list[dict]
         cols = ["srcip", "events", "auth_ok", "auth_fail", "allowed", "denied",
                 "days_active", "span_days", "first_seen", "last_seen"]
         return [dict(zip(cols, r)) for r in rows]
-    finally:
-        con.close()
-
-
-def distinct_finding_count(case_id: str) -> int:
-    if not db_path(case_id).exists():
-        return 0
-    con = connect(case_id, read_only=True)
-    try:
-        src, user = entity_sql(con)
-        return con.execute(
-            "SELECT count(*) FROM (SELECT 1 FROM findings f JOIN raw_events r USING (row_id) "
-            f"GROUP BY f.rid, {src}, {user})"
-        ).fetchone()[0]
     finally:
         con.close()
 

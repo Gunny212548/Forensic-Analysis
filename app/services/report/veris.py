@@ -189,16 +189,3 @@ def build(case_id: str, manifest: dict, findings: list[dict]) -> dict | None:
     if exfil:
         record["attribute"] = {"confidentiality": {"data_disclosure": "Potentially"}}
     return record
-
-
-def summary_line(record: dict | None) -> str | None:
-    """One compact line of the 4 A's, for the AI prompt and the UI."""
-    if not record:
-        return None
-    actor = ", ".join(k for k in ("external", "internal", "unknown") if k in record["actor"])
-    action = "; ".join(f"{k}: {', '.join(v['variety'])} via {', '.join(v['vector'])}"
-                       for k, v in record["action"].items())
-    attr = "confidentiality potentially disclosed" if record.get("attribute") else "no attribute established"
-    return (f"VERIS - actor: {actor}; action: {action}; asset: {record['asset']['assets'][0]['amount']} "
-            f"affected; attribute: {attr}; status: {record['security_incident']} "
-            f"(confidence {record['confidence']})")

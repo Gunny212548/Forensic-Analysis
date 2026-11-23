@@ -6,7 +6,7 @@ and AC-6 (least privilege):
 
 - **analyst** works cases: uploads evidence into existing customers, records
   provenance, reviews findings, works the findings assigned to them up to
-  Contained, runs the AI analysis.
+  Contained, makes the report draft.
 - **manager** does all of that, and decides: creates customers and projects,
   sets the investigation's question, merges cases, assigns anyone, and is
   the only role that closes (resolves) or reopens a finding (Q57).

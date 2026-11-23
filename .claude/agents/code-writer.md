@@ -41,7 +41,7 @@ validate-changes, local-llm).
   `RULES` entry, level, a short label (it names edges in the attack graph;
   `descr` is a whole sentence and far too long), a `RULE_META` entry, a place
   in `areas.py`, and a correct `mitre` tag.
-  **The MITRE tag propagates into the AI narrative** — `R2001` tagged `T1110`
+  **The MITRE tag propagates into what the AI writes** — `R2001` tagged `T1110`
   made the model narrate port-scan denies as "brute-force". Also: no product or
   protocol name in `descr` unless the rule can only fire on that log source.
 - **Guard every aggregate against ordinary behaviour** (gotcha #6 / R2004):
@@ -51,7 +51,8 @@ validate-changes, local-llm).
   peer-to-peer traffic).
 - **The AI explains and never decides** (gotcha #72); every fact it gets is
   computed in SQL first (gotcha #13), and its output is decoded inside a JSON
-  schema and grounding-checked (gotcha #37). The model is local Ollama
+  schema and checked against the facts it was given (`triage._ground`,
+  `report_summary`; gotchas #64, #83). The model is local Ollama
   (`local-llm` skill); gotcha #5's token limits are Groq's only. Schema key
   order is still a priority list - don't reorder it casually.
 - **Never ask the model for the attack graph** (gotcha #10). It is derived in
