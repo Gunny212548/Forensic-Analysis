@@ -326,18 +326,21 @@ def graph(company_id: str, project_id: str) -> dict:
         for e in graph["edges"]:
             k = (e["from"], e["to"])
             have = edges.get(k)
-            # `keys` are one case's finding groups (the case page's Explore panel reads them), so
-            # a project's edge does not carry them; its first / last span every case.
+            # `keys` are one case's finding groups; the task's edge names each as (case, key) in
+            # `refs` - the Explore panel lists them. Its first / last span every case.
+            refs = [{"case_id": m["case_id"], "key": k} for k in e.get("keys") or []]
             e = {x: v for x, v in e.items() if x != "keys"}
             times = [t for t in (e.get("first"), e.get("last"), (have or {}).get("first"), (have or {}).get("last")) if t]
             span = {"first": min(times), "last": max(times)} if times else {}
             if have is None or e["lvl"] > have["lvl"]:
                 merged = {**e, "cases": (have or {}).get("cases", []),
                           "count": e["count"] + ((have or {}).get("count") or 0),
-                          "rules": sorted(set(e["rules"]) | set((have or {}).get("rules", []))), **span}
+                          "rules": sorted(set(e["rules"]) | set((have or {}).get("rules", []))),
+                          "refs": (have or {}).get("refs", []) + refs, **span}
                 edges[k] = merged
             else:
                 have["count"] += e["count"]
+                have["refs"] = have.get("refs", []) + refs
                 have["rules"] = sorted(set(have["rules"]) | set(e["rules"]))
                 have.update(span)
             if case not in edges[k]["cases"]:

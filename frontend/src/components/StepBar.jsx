@@ -1,4 +1,4 @@
-/** The six steps of a case (case_flow.py), in order, each with its state.
+/** The six steps of a task (case_flow.build_task), in order, each with its state.
  *
  *  It only shows where the case stands; it never moves the analyst. The step
  *  the server recommends is marked, and the one Next step button is the only
@@ -13,20 +13,21 @@ const STATE_LABEL = {
   optional: 'Optional',
 }
 
-export function stepHref(caseId, id) {
-  return `#/case/${caseId}/${id}`
+/** A step of a task: #/tasks/<company>/<project>/<step> (docs/specs/task_flow.md). */
+export function taskStepHref(companyId, projectId, id) {
+  return `#/tasks/${encodeURIComponent(companyId)}/${encodeURIComponent(projectId)}/${id}`
 }
 
-export default function StepBar({ caseId, flow, current }) {
+export default function StepBar({ hrefOf, flow, current }) {
   const steps = flow?.steps || []
   const i = steps.findIndex((s) => s.id === current)
   const next = i >= 0 && i < steps.length - 1 ? steps[i + 1] : null
   return (
-    <nav className="stepbar" aria-label="Case steps">
+    <nav className="stepbar" aria-label="Task steps">
       <ol>
         {steps.map((s, n) => (
           <li key={s.id} className={`step step-${s.state}${s.id === current ? ' current' : ''}`}>
-            <a href={stepHref(caseId, s.id)} aria-current={s.id === current ? 'step' : undefined}
+            <a href={hrefOf(s.id)} aria-current={s.id === current ? 'step' : undefined}
                title={s.reason}>
               <span className="step-n">{s.state === 'done' ? '✓' : n + 1}</span>
               <span className="step-text">
@@ -44,7 +45,7 @@ export default function StepBar({ caseId, flow, current }) {
         ))}
       </ol>
       {next && (
-        <a className="btn-secondary step-next" href={stepHref(caseId, next.id)}>
+        <a className="btn-secondary step-next" href={hrefOf(next.id)}>
           Next step: {next.title} &rarr;
         </a>
       )}

@@ -53,7 +53,7 @@ export default function Reports() {
                     <td>
                       {f.company_name || <span className="muted">{f.company_id}</span>}
                       <div className="cell-sub">
-                        <a className="table-link" href={`#/customers/${f.company_id}/projects/${f.project_id}`}
+                        <a className="table-link" href={`#/tasks/${f.company_id}/${f.project_id}`}
                            title="Open this task">
                           {f.project_name || f.project_id}
                         </a>

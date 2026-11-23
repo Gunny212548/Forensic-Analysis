@@ -360,6 +360,43 @@ check("its risk is summed over the cases", src.get("203.0.113.9", {}).get("cases
 check("an unknown project is 404",
       manager.get(f"/api/companies/{CO}/projects/pj-000000000000/timeline").status_code == 404
       and manager.get(f"/api/companies/{CO}/projects/pj-000000000000/graph").status_code == 404)
+
+print("the task page: every case of a task read as one (docs/specs/task_flow.md)")
+fl = analyst.get(f"/api/companies/{CO}/projects/{IV}/flow").json()
+check("the task's six steps, Cases first, every role reads them",
+      [s["id"] for s in fl["steps"]] == ["cases", "timeline", "attack-events", "attack-timeline", "attack-path", "report"])
+st = {s["id"]: s for s in fl["steps"]}
+check(f"over both cases: 3 suggestions, all decided, 2 confirmed ({st['attack-events']['reason']!r})",
+      st["attack-events"]["total"] == 3 and st["attack-events"]["remaining"] == 0
+      and st["attack-path"]["total"] == 2 and st["cases"]["state"] == "done" and st["cases"]["total"] == 2)
+check("an unknown task's flow is 404", manager.get(f"/api/companies/{CO}/projects/pj-000000000000/flow").status_code == 404)
+tf = analyst.get(f"/api/companies/{CO}/projects/{IV}/findings").json()
+check("its Attack events list every suggestion of every case, each naming its case and file",
+      len(tf["findings"]) == 3 and {f["case_id"] for f in tf["findings"]} == {firewall, hosts}
+      and all(f["case_file"] for f in tf["findings"]) and tf["review_summary"]["Rejected"] == 1
+      and tf["review_summary"]["Accepted"] == 2 and len(tf["cases"]) == 2 and tf["decisions_locked"] is None)
+ev = analyst.get(f"/api/companies/{CO}/projects/{IV}/events", params={"limit": 2}).json()
+check("its Timeline is every event of both cases in event time, across cases",
+      ev["total"] == 3 and [(e["case_id"], e["ts"][:10]) for e in ev["events"]]
+      == [(hosts, "2026-05-01"), (firewall, "2026-05-02")])
+ev2 = analyst.get(f"/api/companies/{CO}/projects/{IV}/events", params={"limit": 2, "offset": 2}).json()
+check("the next page goes on where the first stopped",
+      [(e["case_id"], e["ts"][:10]) for e in ev2["events"]] == [(hosts, "2026-05-03")])
+win = analyst.get(f"/api/companies/{CO}/projects/{IV}/events",
+                  params={"since": "2026-05-02", "until": "2026-05-02"}).json()
+check("a time window keeps the events inside it, of whichever case",
+      win["total"] == 1 and [e["case_id"] for e in win["events"]] == [firewall] and win["windowed"])
+fe = analyst.get(f"/api/companies/{CO}/projects/{IV}/events", params={"only_flagged": True}).json()
+check("flagged only: the rule-match lines of both cases, each with its rule",
+      fe["total"] == 3 and [e["rid"] for e in fe["events"]] == ["R3001", "R2002", "R2007"])
+check("a bad window is refused (422)",
+      analyst.get(f"/api/companies/{CO}/projects/{IV}/events", params={"since": "May 2"}).status_code == 422)
+edge = analyst.get(f"/api/companies/{CO}/projects/{IV}/graph/edge",
+                   params={"src": "203.0.113.9", "dst": "10.0.0.20"}).json()
+check(f"an edge of the task's path says what happened on it in every case ({edge.get('total')})",
+      edge["undecided"] == 0 and edge["total"] == 2 and {c["case_id"] for c in edge["cases"]} == {firewall, hosts})
+check("and its finding groups are named by case",
+      {(r["case_id"], r["key"].split("|")[0]) for r in shared[0]["refs"]} == {(firewall, "R2002"), (hosts, "R3001")})
 whole = manager.get("/api/overview", params={"company_id": CO}).json()
 row = next(p for p in whole["by_project"] if p["project_id"] == IV)
 one = manager.get("/api/overview", params={"company_id": CO, "project_id": IV}).json()

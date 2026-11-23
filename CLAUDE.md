@@ -37,7 +37,9 @@ still run on every other product's rows. A suggestion is keyed on the entity its
 explains every suggestion and never decides** (gotcha #72), **no cap** - in the background once the case is ready (gotchas #64,
 #71; the user, 2026-10-26: "ทุก Finding ที่เจอต้องได้รับการ review จาก AI"). **Every step must cite a
 standard that was actually read** (`docs/standards/SOURCES.md`). Design: `docs/specs/case_flow_design.md`
-(on `main` since IAI-92 was merged; the case page is its six steps, gotcha #52).
+(on `main` since IAI-92 was merged). Since 2026-11-23 the six steps are the **task's**, over every case of it,
+and there is no case page - a case is an evidence file opened in a panel on its task (gotcha #88,
+`docs/specs/task_flow.md`).
 
 Formats exercised against real data so far: VMware ESXi `auth.log`,
 Palo Alto CSV exports, Check Point SmartLog CSV exports, Check Point Log Exporter
@@ -244,12 +246,12 @@ strands nothing. Every check and the parity baseline gave the same answers on 2.
   light by default, dark only by the button (`fa_theme`) - the OS setting is not followed.
 - **`--accent` (red) means "act here" only**; severity and warnings are `--warn`. Every colour
   is a token with a value under both themes - a literal hex is wrong in one of them.
-- **Say a figure once on a page**, and the dashboard counts as the case page counts.
+- **Say a figure once on a page**, and the dashboard counts as the task page counts.
 - The attack graph is a **static SVG with no library** - it is screenshotted into reports:
   columns by role, edge labels anchored past the source node, a node says only what the
-  evidence does (gotchas #10, #80). The case page's Attack path step shows it only as
+  evidence does (gotchas #10, #80). The task page's Attack path step shows it only as
   **Explore** (`AttackGraphExplore.jsx`, `@xyflow/react`): the same graph on a canvas to drag,
-  zoom and click through - never exported; the project page and the report keep the SVG (2026-11-23).
+  zoom and click through - never exported; the report keeps the SVG (2026-11-23).
 - No `window.prompt()` / `alert()`; never gate a submit button on React state that autofill
   feeds (Chrome fills without input events).
 - Two instances on `localhost` share the `fa_session` cookie across ports and log each other
@@ -332,7 +334,8 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #73 The analyst's decision replaced the status workflow on screen (the user, 2026-10-27): its buttons left with Respond, so every status stayed Open; Findings filters and counts by decision (badge = high / critical not decided), no assignee, no MTTC on the Overview; a case is open while a suggestion is not decided (the report gate). `lifecycle.py` and its API stay for the audit trail.
 - #74 A customer is deleted with every case (admin / manager, the Customers page, docs/specs/customer_delete.md): its store is renamed out of `customers/` in one step, then removed; the record goes to the shared hash-chained `deleted/customers.jsonl`, carrying its earlier case deletions; refused while a case is busy. A case without a `product` column must not break the Overview.
 - #75 A project is one investigation (docs/specs/projects.md, Q110-Q113): every new case is in one (the API refuses none - check_parity, check_authz and every upload script name one); Open / Closed, closing gated on every case processed and every suggestion decided, a Closed project refused for upload and merge; status changes in the project's hash-chained log, written under `storage.PROJECT_LOCK` with its question; a merge across projects is refused. `tests/check_projects.py`.
-- #52 The case page is six steps at `#/case/<id>/<step>` (IAI-89); `GET /flow` computes each step's state on the server and names its standards; old case links redirect. `sprint/4` merges Sprint 3's two branches.
+- #52 The case page was six steps at `#/case/<id>/<step>` (IAI-89); `GET /flow` computes each step's state on the server and names its standards. `sprint/4` merges Sprint 3's two branches. Superseded by #88.
+- #88 The work happens on the task, `#/tasks/<co>/<pj>/<step>` (2026-11-23): six steps over every case (`case_flow.build_task`), a file in the evidence panel, no case page, no Cases menu, the Overview two levels; a suggestion is `case_id|key` on the task and each decision goes to its case; the task timeline merges sort keys before reading rows; old addresses redirect.
 
 **Evidence, storage, jobs and access** (`custody.py`, `storage.py`, `jobs.py`, `auth.py`, `mcp_server.py`)
 - #28 Evidence is SHA-256 hashed on arrival and re-hashed before every run; custody log hash-chained.

@@ -8,7 +8,7 @@ import { LEVEL_EN, eventTs, fmtNum } from '../format.js'
  *  With `showCase`, each row names the case it is in - a project's timeline spans its
  *  cases (docs/specs/projects.md P4). Shared by a case's Attack timeline step and a
  *  project's. */
-export default function AttackTimelineView({ rows, tacticOrder, findingHref, showCase = false }) {
+export default function AttackTimelineView({ rows, tacticOrder, findingHref, showCase = false, caseHref = null }) {
   const [stage, setStage] = useState('')
   const names = Object.fromEntries((tacticOrder || []).map((t) => [t.id, t.name]))
   const stagesOf = (f) => (f.tactics?.length ? f.tactics : ['unmapped'])
@@ -81,7 +81,11 @@ export default function AttackTimelineView({ rows, tacticOrder, findingHref, sho
                 </td>
                 {showCase && (
                   <td>
-                    <a className="table-link" href={`#/case/${f.case_id}/attack-timeline`}>{f.case_file || f.case_id}</a>
+                    {caseHref ? (
+                      <a className="table-link" href={caseHref(f)}>{f.case_file || f.case_id}</a>
+                    ) : (
+                      f.case_file || f.case_id
+                    )}
                   </td>
                 )}
                 <td>{(f.mitre || []).join(', ')}</td>

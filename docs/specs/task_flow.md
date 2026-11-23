@@ -1,6 +1,7 @@
 # The work happens on the Task - design (draft, 2026-11-23)
 
-**Status:** design answered by the user 2026-11-23 (Q-T1..Q-T4 below); not built yet.
+**Status:** design answered by the user 2026-11-23 (Q-T1..Q-T4 below); built on branch `task-workspace`
+(gotcha #88), not merged yet.
 
 ## Why
 
@@ -78,3 +79,35 @@ The word Evidence for Case, tabs vs one long page (the steps keep today's step b
   start this story from the new `main`. (Done: merged as 354e96d.)
 - **Q-T4** Keep a small case page for a file's details? **Answer: no case page** ("ไม่จำเป็นต้องมีหน้า
   case แล้ว") - the details open as a side panel from the task's Cases step.
+
+## Where it stands (end of 2026-11-23) - pick up here
+
+Built on branch `task-workspace` (from `main` 47cb5df), **not committed**, not merged, not pushed, 8091 not
+deployed. Design and traps: gotcha #88.
+
+Done:
+- Backend: `app/services/case/task_views.py` (findings, events, edge_story), `case_flow.build_task`,
+  `db.time_keys` / `db.finding_lines`, `projects.graph` edges carry `refs`; routes
+  `GET .../projects/{pj}/flow | findings | events | graph/edge` in `routers/companies.py`.
+  `tests/check_projects.py` has 12 new checks - PROJECTS OK.
+- Frontend: `pages/TaskPage.jsx`, `components/EvidencePanel.jsx`; `ReviewPanel` / `EventsTable` /
+  `AttackGraphExplore` / `StepBar` / `AttackTimelineView` take a task; `Overview.jsx` two levels +
+  `TaskOverview`; `CaseFlow.jsx` and `Cases.jsx` deleted (git rm); Cases menu gone; old addresses redirect
+  (App.jsx `caseAddress`). `vite build` OK.
+- Checked in Chrome on the forensic-tasks container (127.0.0.1:8092, UI via `FA_API=http://127.0.0.1:8092
+  npx vite --port 5179`, task "RDS01 intrusion": 3 files, 13 suggestions): every step, the evidence panel,
+  a bulk accept across the 3 files, the edge panel, every redirect, no console error. The 13 suggestions
+  in that test store are now Accepted.
+- Docs: gotcha #88, CLAUDE.md, skills `case-api` and `frontend-ui`.
+
+Next:
+1. ~~Read the full check suite's result~~ - done 2026-11-23: all 21 checks pass on the branch (ok 1,142,
+   0 FAIL; projects 89, workflow 156, report 122). Re-run after any further change.
+2. Restore the test worktree: `D:/forensic-analyzer-tasks` is detached at 47cb5df with this branch's
+   `app/` + `tests/` diff applied and `task_views.py` copied in (`git -C D:/forensic-analyzer-tasks checkout
+   -- . && rm app/services/case/task_views.py`, then back to its branch) once the browser checks are done.
+3. A code review of the diff, then show the user, then commit + merge into `main` on their word.
+4. Open points to raise with the user: the question can only be edited once the task has a file (no
+   project-level question route - add `PUT .../projects/{pj}/question`?); an edge's account count is
+   summed per case; the Overview's attention links still go through `#/case/<id>/ingest` (they redirect).
+5. Then Manage LLM (`docs/specs/manage_llm.md`).

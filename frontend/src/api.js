@@ -141,6 +141,31 @@ export async function getProjectGraph(companyId, projectId) {
     'Could not load the task graph')
 }
 
+/** The task page (docs/specs/task_flow.md): the task's six steps over every case of it. */
+export async function getTaskFlow(companyId, projectId) {
+  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/flow')), 'Could not load the task steps')
+}
+
+/** Every suggestion of every case of the task, each naming its case (`case_id`, `case_file`). */
+export async function getTaskFindings(companyId, projectId) {
+  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/findings')), 'Could not load the suggestions')
+}
+
+/** The task's Timeline: the events of every case in event time, each naming its case. */
+export async function getTaskEvents(companyId, projectId, { limit, offset, flagged = false, since = '', until = '' }) {
+  const q = new URLSearchParams({ limit, offset, only_flagged: flagged })
+  if (since) q.set('since', since)
+  if (until) q.set('until', until)
+  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, `/events?${q}`)), 'Could not load events')
+}
+
+/** What happened on one edge of the task's attack path, over every case. */
+export async function getTaskGraphEdge(companyId, projectId, src, dst) {
+  const q = new URLSearchParams({ src, dst })
+  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, `/graph/edge?${q}`)),
+    'Could not load the events on this edge')
+}
+
 /** Delete the project with every case in it, for good (admin, manager). */
 export async function deleteProject(companyId, projectId) {
   return jsonOrThrow(await fetch(projectUrl(companyId, projectId), { method: 'DELETE' }),
@@ -176,26 +201,6 @@ export async function getEvents(caseId, { limit, offset, flagged = true, order =
   return jsonOrThrow(
     await fetch(`/api/cases/${encodeURIComponent(caseId)}/events?${q}`),
     'Could not load events',
-  )
-}
-
-/** The case's six steps and where it stands on each (case_flow.py). */
-export async function getFlow(caseId) {
-  return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}/flow`), 'Could not load the case steps')
-}
-
-/** Attack graph and risk ranking from the findings in SQL - no AI needed. */
-export async function getGraph(caseId) {
-  return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}/graph`), 'Could not load the attack graph')
-}
-
-/** What happened on one edge of the attack graph (`from` -> `to` as /graph names them): each
- *  kind of event on it, in the order it first happened. */
-export async function getGraphEdge(caseId, src, dst) {
-  const q = new URLSearchParams({ src, dst })
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/graph/edge?${q}`),
-    'Could not load the events on this edge',
   )
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { acceptReviewBatch, aiReviewAgain, getFindings, postReview } from '../api.js'
+import { acceptReviewBatch, aiReviewAgain, getFindings, getTaskFindings, postReview } from '../api.js'
 import { LEVEL_EN, REVIEW_CLASS, eventTs, fmtNum, shortTs } from '../format.js'
 import { Empty, FLAG_TEXT, MitreTags, RuleName } from './common.jsx'
 import FindingEvents from './FindingEvents.jsx'
@@ -16,7 +16,12 @@ const ORDER = { Unreviewed: 0, Modified: 1, Accepted: 2, Rejected: 3 }
  *  row - one case has 20,063 finding rows and 4 reviewable findings, and
  *  reviewing rows one at a time is a requirement that cannot be met
  *  (CLAUDE.md gotcha #19). Decisions are append-only server-side. */
-export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref = null, onChanged = null }) {
+export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null, relatedHref = null, onChanged = null }) {
+  // `task` ({ company_id, project_id }): every suggestion of every case of the task
+  // (docs/specs/task_flow.md). A key is a case's own, so on a task a suggestion is known by
+  // its case and key, and each decision goes to the case it is in (the review log is per case).
+  const idOf = (f) => (task ? `${f.case_id}|${f.key}` : f.key)
+  const caseOf = (f) => f.case_id || caseId
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [rejecting, setRejecting] = useState(null) // finding key awaiting a reason
@@ -43,7 +48,14 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
     setBulkBusy(true)
     setBulkError('')
     try {
-      await acceptReviewBatch(caseId, [...picked])
+      // One request per case, all or nothing within each (the batch route is a case's).
+      const byCase = new Map()
+      for (const f of data.findings || []) {
+        if (!picked.has(idOf(f))) continue
+        if (!byCase.has(caseOf(f))) byCase.set(caseOf(f), [])
+        byCase.get(caseOf(f)).push(f.key)
+      }
+      for (const [cid, keys] of byCase) await acceptReviewBatch(cid, keys)
       setPicked(new Set())
       await load()
       onChanged?.()
@@ -64,11 +76,11 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
   const load = useCallback(async () => {
     setError('')
     try {
-      setData(await getFindings(caseId))
+      setData(await (task ? getTaskFindings(task.company_id, task.project_id) : getFindings(caseId)))
     } catch (err) {
       setError(err.message)
     }
-  }, [caseId])
+  }, [caseId, task?.company_id, task?.project_id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     load()
@@ -86,7 +98,13 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
   async function reviewAgain() {
     setAiBusy(true)
     try {
-      await aiReviewAgain(caseId)
+      if (task) {
+        // Each case whose suggestions lack an explanation is sent again on its own.
+        const missing = new Set((data.findings || []).filter((f) => !f.ai_review?.what_happened).map(caseOf))
+        for (const cid of missing) await aiReviewAgain(cid)
+      } else {
+        await aiReviewAgain(caseId)
+      }
       await load()
     } catch (err) {
       setError(err.message)
@@ -119,10 +137,10 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
     }
   }, [focus, data])
 
-  async function submit(key, action, extra = {}) {
-    setBusyKey(key)
+  async function submit(f, action, extra = {}) {
+    setBusyKey(idOf(f))
     try {
-      await postReview(caseId, { finding_key: key, action, ...extra })
+      await postReview(caseOf(f), { finding_key: f.key, action, ...extra })
       setRejecting(null)
       setReasonCode('')
       setReasonNote('')
@@ -151,7 +169,7 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
       flowRank(a) - flowRank(b) ||
       b.lvl - a.lvl ||
       b.cnt - a.cnt ||
-      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+      (idOf(a) < idOf(b) ? -1 : idOf(a) > idOf(b) ? 1 : 0)
     )
   })
   const reasonCodes = data.reason_codes || {}
@@ -162,10 +180,10 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
   const shown = single ? findings.filter((f) => f.key === onlyKey) : findings
   // A suggestion can be ticked when the analyst may decide it now and has not yet.
   const canPick = (f) => !single && mayReview && !data.decisions_locked && f.review.status === 'Unreviewed'
-  const pickedNow = findings.filter((f) => picked.has(f.key) && canPick(f)).map((f) => f.key)
+  const pickedNow = findings.filter((f) => picked.has(idOf(f)) && canPick(f)).map(idOf)
   // The tick on a rule's head: every suggestion of it not decided yet.
   const ruleTools = (items) => {
-    const open = items.filter(canPick).map((f) => f.key)
+    const open = items.filter(canPick).map(idOf)
     if (open.length < 2) return null
     const all = open.every((k) => picked.has(k))
     return (
@@ -213,6 +231,20 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
           log is hash-chained (hashchain.py), and an edited or deleted
           decision shows here. Decisions made before chaining existed are
           sealed by the first chained one, and say so. */}
+      {/* A task: each case keeps its own decision history; one altered is named here. */}
+      {task && (data.cases || []).some((c) => c.review_chain && !c.review_chain.intact) && (
+        <div className="rv-chain ev-bad">
+          {(data.cases || []).filter((c) => c.review_chain && !c.review_chain.intact).map((c) => (
+            <div key={c.case_id}>Decision history of {c.case_file || c.case_id} altered: {c.review_chain.problem}</div>
+          ))}
+        </div>
+      )}
+      {task && (data.cases || []).length > 0 && (data.cases || []).every((c) => !c.review_chain || c.review_chain.intact)
+        && (data.cases || []).some((c) => c.review_chain?.entries > 0) && (
+        <div className="rv-chain ev-ok">
+          Decision history intact in every case: {fmtNum((data.cases || []).reduce((n, c) => n + (c.review_chain?.entries || 0), 0))} entries, hash-chained per case.
+        </div>
+      )}
       {data.review_chain && data.review_chain.entries > 0 && (
         <div
           className={`rv-chain ${
@@ -264,22 +296,28 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
   )
 
   function item(f) {
+    const id = idOf(f)
     const st = f.review.status
-    const busy = busyKey === f.key
+    const busy = busyKey === id
     return (
       <div
-        className={`rv-item ${REVIEW_CLASS[st] || ''} ${flash === f.key ? 'rv-flash' : ''}`}
-        id={`rv-${f.key}`}
-        key={f.key}
+        className={`rv-item ${REVIEW_CLASS[st] || ''} ${flash === id ? 'rv-flash' : ''}`}
+        id={`rv-${id}`}
+        key={id}
       >
         <div className="rv-head">
           {canPick(f) && (
             <input type="checkbox" className="rv-pick" aria-label="Select to accept with others"
-                   checked={picked.has(f.key)} onChange={(e) => togglePick([f.key], e.target.checked)} />
+                   checked={picked.has(id)} onChange={(e) => togglePick([id], e.target.checked)} />
           )}
           {f.fd && (
             <span className="rv-fd" title="Finding id (FD-year-number, numbered per customer)">
               {f.fd}
+            </span>
+          )}
+          {task && (
+            <span className="rv-file mono" title="The evidence file this suggestion comes from">
+              {f.case_file || f.case_id}
             </span>
           )}
           {f.level && (
@@ -317,17 +355,17 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
             type="button"
             className="rv-rid rv-rid-btn"
             title="What this rule detects, its false positives and blind spots"
-            aria-expanded={openRule === f.key}
-            onClick={() => setOpenRule(openRule === f.key ? '' : f.key)}
+            aria-expanded={openRule === id}
+            onClick={() => setOpenRule(openRule === id ? '' : id)}
           >
-<RuleName rid={f.rid} max={40} /> {openRule === f.key ? '▴' : '▾'}
+<RuleName rid={f.rid} max={40} /> {openRule === id ? '▴' : '▾'}
           </button>
           <span className="rv-n">{fmtNum(f.cnt)} events</span>
         </div>
         <div className="rv-desc">
           {f.descr || ''} <MitreTags list={f.mitre} />
         </div>
-        {openRule === f.key && <RuleCard rid={f.rid} />}
+        {openRule === id && <RuleCard rid={f.rid} />}
         <AiReview r={f.ai_review} state={f.ai_state} error={f.ai_error} />
         {/* Where the finding comes from (FR-4.1): the events behind it with
             their source file, and the other findings of the same attack
@@ -338,10 +376,10 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
             type="button"
             className="rv-rid rv-rid-btn"
             title="The events this finding stands for, and the file each came from"
-            aria-expanded={openEvents === f.key}
-            onClick={() => setOpenEvents(openEvents === f.key ? '' : f.key)}
+            aria-expanded={openEvents === id}
+            onClick={() => setOpenEvents(openEvents === id ? '' : id)}
           >
-            Source events ({fmtNum(f.cnt)}) {openEvents === f.key ? '▴' : '▾'}
+            Source events ({fmtNum(f.cnt)}) {openEvents === id ? '▴' : '▾'}
           </button>
           {f.related_count > 0 && (
             <span className="rv-related">
@@ -362,7 +400,7 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
                     className="rv-chip"
                     key={r.key}
                     title={`Go to ${r.rid} ${r.srcip || r.username || ''}`}
-                    onClick={() => reveal(r.key)}
+                    onClick={() => reveal(task ? `${f.case_id}|${r.key}` : r.key)}
                   >
                     <RuleName rid={r.rid} max={30} /> {r.srcip || r.username}
                   </button>
@@ -372,7 +410,7 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
             </span>
           )}
         </div>
-        {openEvents === f.key && <FindingEvents caseId={caseId} findingKey={f.key} />}
+        {openEvents === id && <FindingEvents caseId={caseOf(f)} findingKey={f.key} />}
         {/* Why the level is above what the rule says on its own - an
             attack-path pattern (severity.py) - so the analyst can check
             the escalation instead of taking it on trust. */}
@@ -405,7 +443,7 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
             decision is the signed-in account (revision 2). The lifecycle
             log stays on disk as an audit record. */}
 
-        {rejecting === f.key ? (
+        {rejecting === id ? (
           // FR-4.6: a rejection carries a structured reason, so mapping
           // quality can be measured later instead of guessed at. The API
           // returns 400 without one, so it is collected here rather than
@@ -414,12 +452,12 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
             onSubmit={(e) => {
               e.preventDefault()
               if (!reasonCode) return
-              submit(f.key, 'reject', { reason_code: reasonCode, note: reasonNote })
+              submit(f, 'reject', { reason_code: reasonCode, note: reasonNote })
             }}
           >
-            <label htmlFor={`reason-${f.key}`}>Reason for rejecting (required)</label>
+            <label htmlFor={`reason-${id}`}>Reason for rejecting (required)</label>
             <select
-              id={`reason-${f.key}`}
+              id={`reason-${id}`}
               value={reasonCode}
               onChange={(e) => setReasonCode(e.target.value)}
             >
@@ -457,21 +495,21 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
             <button
               className="rv-btn rv-accept"
               disabled={busy || !mayReview || !!data.decisions_locked}
-              onClick={() => submit(f.key, 'accept')}
+              onClick={() => submit(f, 'accept')}
             >
               Accept
             </button>
             <button
               className="rv-btn rv-modify"
               disabled={busy || !mayReview || !!data.decisions_locked}
-              onClick={() => submit(f.key, 'modify')}
+              onClick={() => submit(f, 'modify')}
             >
               Modified
             </button>
             <button
               className="rv-btn rv-reject"
               disabled={busy || !mayReview || !!data.decisions_locked}
-              onClick={() => setRejecting(f.key)}
+              onClick={() => setRejecting(id)}
             >
               Reject
             </button>
@@ -479,7 +517,7 @@ export default function ReviewPanel({ caseId, focus, onlyKey = null, relatedHref
               <button
                 className="rv-btn rv-undo"
                 disabled={busy || !mayReview || !!data.decisions_locked}
-                onClick={() => submit(f.key, 'unreview')}
+                onClick={() => submit(f, 'unreview')}
               >
                 Undo
               </button>

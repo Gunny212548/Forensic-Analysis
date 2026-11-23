@@ -1013,7 +1013,7 @@ button.danger-outline:focus-visible { color: var(--danger); border-color: var(--
 /* Both sides of an explanation side by side, neither coloured as the answer (docs/specs/ai_triage_verdicts.md). */
 .ai-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 16px; }
 
-/* Attack timeline stages (CaseFlow.jsx AttackTimeline): chevrons, one per ATT&CK tactic reached. */
+/* Attack timeline stages (AttackTimelineView.jsx): chevrons, one per ATT&CK tactic reached. */
 .tl-stages { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
 .tl-stage { position: relative; min-width: 150px; padding: 10px 26px 10px 22px; border: 0; border-radius: 0;
   background: #3A3F47; color: #fff; text-align: left; display: grid; gap: 2px; cursor: pointer;
@@ -1136,8 +1136,8 @@ button.ui-chevron:focus-visible { outline: 2px solid var(--accent); outline-offs
 .ov-top-entity { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-activity-list { padding: 14px 20px 2px; }
 
-/* The case page in the SOCRadar layout (pages/CaseFlow.jsx CaseSummary,
-   components/ReviewPanel.jsx ByArea). */
+/* The task page in the SOCRadar layout (pages/TaskPage.jsx; .case-page is its frame since the
+   case page went, 2026-11-23), components/ReviewPanel.jsx ByArea. */
 /* Header, summary card, steps and the step's panel, each with room around it. */
 .case-page { display: flex; flex-direction: column; gap: 16px; }
 .case-firstseen { display: block; width: 100%; height: 110px; margin-top: 12px; color: var(--accent); }
@@ -1190,6 +1190,13 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
   .tasks-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .tasks-question { max-width: 320px; color: var(--text-2); }
   .up-layer { position: fixed; inset: 0; z-index: 50; }
+  /* The evidence panel (EvidencePanel.jsx): a file of a task, wider than the upload panel - its tables. */
+  .up-sheet.ev-sheet { width: min(980px, 100%); }
+  .ev-title { margin: 2px 0 4px; word-break: break-all; }
+  .ev-delete { display: flex; justify-content: flex-end; padding-top: 8px; }
+  .row-current td { background: var(--subtle); }
+  .rv-file { font-size: 11.5px; color: var(--text-2); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ov-folded { display: flex; flex-direction: column; gap: 16px; padding: 4px 0 8px; }
   .up-scrim { position: absolute; inset: 0; background: var(--shadow); }
   .up-sheet { position: absolute; top: 0; right: 0; bottom: 0; width: min(500px, 100%); display: flex; flex-direction: column;
     background: var(--panel); border-left: 1px solid var(--panel-border); box-shadow: -10px 0 30px var(--shadow); }
