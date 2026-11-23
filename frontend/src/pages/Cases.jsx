@@ -66,7 +66,7 @@ export default function Cases() {
             Report.
           </div>
         </div>
-        <a className="btn-primary" href="#/upload">Upload a log</a>
+        <a className="btn-primary" href="#/tasks/new">+ New task</a>
       </div>
 
       {cases && cases.length > 0 && (
@@ -90,13 +90,13 @@ export default function Cases() {
         </div>
         {error && <Empty>{error}</Empty>}
         {!error && !cases && <Empty>Loading...</Empty>}
-        {cases && !cases.length && <Empty>No cases yet. <a href="#/upload">Upload a log</a> to open one.</Empty>}
+        {cases && !cases.length && <Empty>No cases yet. Start a <a href="#/tasks/new">new task</a> with its first evidence.</Empty>}
         {cases && cases.length > 0 && (
           <div className="table-scroll">
             <table className="ov-table">
               <thead>
                 <tr>
-                  <th>Customer · project</th>
+                  <th>Customer · task</th>
                   <th>File</th>
                   <th>Uploaded</th>
                   <th>Status</th>

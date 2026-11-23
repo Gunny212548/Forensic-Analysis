@@ -81,8 +81,13 @@ export async function listCompanies() {
 export async function listProjects(companyId) {
   return jsonOrThrow(
     await fetch(`/api/companies/${encodeURIComponent(companyId)}/projects`),
-    'Could not load the project list',
+    'Could not load the task list',
   )
+}
+
+/** Every customer's projects (tasks on screen) with their customer's name - the Tasks page. */
+export async function listAllProjects() {
+  return jsonOrThrow(await fetch('/api/projects'), 'Could not load the task list')
 }
 
 /** Close or reopen a project (`action` 'close' | 'reopen'; manager, admin). */
@@ -90,7 +95,7 @@ export async function changeProject(companyId, projectId, action) {
   return jsonOrThrow(
     await fetch(`/api/companies/${encodeURIComponent(companyId)}/projects/${encodeURIComponent(projectId)}/${action}`,
                 { method: 'POST' }),
-    `Could not ${action} the project`,
+    `Could not ${action} the task`,
   )
 }
 
@@ -104,7 +109,7 @@ export async function renameProject(companyId, projectId, name) {
     await fetch(projectUrl(companyId, projectId), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
     }),
-    'Could not rename the project',
+    'Could not rename the task',
   )
 }
 
@@ -127,19 +132,19 @@ export async function getProjectDeletion(companyId, projectId) {
 /** The project's attack timeline: every confirmed group of every case (P4). */
 export async function getProjectTimeline(companyId, projectId) {
   return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/timeline')),
-    'Could not load the project timeline')
+    'Could not load the task timeline')
 }
 
 /** The project's attack graph and risk ranking, its cases joined (P4). */
 export async function getProjectGraph(companyId, projectId) {
   return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/graph')),
-    'Could not load the project graph')
+    'Could not load the task graph')
 }
 
 /** Delete the project with every case in it, for good (admin, manager). */
 export async function deleteProject(companyId, projectId) {
   return jsonOrThrow(await fetch(projectUrl(companyId, projectId), { method: 'DELETE' }),
-    'Could not delete the project')
+    'Could not delete the task')
 }
 
 /** FR-6.1: case load per customer (app/services/case/overview.py customers()). */

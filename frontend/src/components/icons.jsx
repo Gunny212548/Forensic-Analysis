@@ -5,6 +5,8 @@ export const ICON = {
   // menu
   dashboard: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   upload: 'M12 16V4M7 9l5-5 5 5M4 20h16',
+  // A clipboard with a check: one investigation and its work (the Tasks menu).
+  tasks: 'M9 3h6v3H9zM7 5H5v16h14V5h-2M9 13l2 2 4-4',
   cases: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   findings: 'M5 21V4M5 4h11l-2 4 2 4H5',
   customers: 'M4 21V5l8-3 8 3v16M9 21v-4h6v4M8 9h.01M12 9h.01M16 9h.01M8 13h.01M12 13h.01M16 13h.01',

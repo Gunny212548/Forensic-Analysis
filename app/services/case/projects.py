@@ -67,14 +67,31 @@ def summary(company_id: str) -> list[dict]:
     """The customer's projects with what each holds, Open first, then the newest."""
     rows = []
     for p in storage.list_projects(company_id):
-        f = _facts(cases_of(company_id, p["project_id"]))
+        manifests = cases_of(company_id, p["project_id"])
+        f = _facts(manifests)
         rows.append({**{k: p.get(k) for k in ("project_id", "company_id", "name", "created_at", "created_by",
                                                "closed_at", "closed_by")},
                      "status": storage.project_status(p),
                      "cases": f["cases"], "ready": f["ready"], "reviewable": f["reviewable"],
                      "unreviewed": f["unreviewed"], "highest": level_of(f["open_max_lvl"]),
-                     "can_close": _close_blocker(f) is None, "close_blocker": _close_blocker(f)})
+                     "can_close": _close_blocker(f) is None, "close_blocker": _close_blocker(f),
+                     # The Tasks page's columns (2026-11-23): what the investigation asks, and when
+                     # anything last happened to it - its newest upload, or its own creation.
+                     "question": ((p.get("question") or {}).get("question")) or None,
+                     "last_activity": max([m.get("uploaded_at") or "" for m in manifests]
+                                          + [p.get("created_at") or ""]) or None})
     rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+    rows.sort(key=lambda r: r["status"] != storage.PROJECT_OPEN)
+    return rows
+
+
+def summary_all() -> list[dict]:
+    """Every customer's projects in one list, each naming its customer - the Tasks page
+    (2026-11-23). Open first, then the latest activity."""
+    rows = []
+    for c in storage.list_companies():
+        rows += [{**r, "company_name": c.get("name")} for r in summary(c["company_id"])]
+    rows.sort(key=lambda r: r.get("last_activity") or "", reverse=True)
     rows.sort(key=lambda r: r["status"] != storage.PROJECT_OPEN)
     return rows
 
@@ -97,11 +114,11 @@ def _change(company_id: str, project_id: str, actor: str, to: str) -> dict:
         if project is None:
             raise LookupError(project_id)
         if storage.project_status(project) == to:
-            raise Refused(f"the project is already {to}")
+            raise Refused(f"the task is already {to}")
         if to == storage.PROJECT_CLOSED:
             blocker = _close_blocker(_facts(cases_of(company_id, project_id)))
             if blocker:
-                raise Refused(f"the project cannot close: {blocker}")
+                raise Refused(f"the task cannot close: {blocker}")
         entry = hashchain.append(storage.project_log_path(company_id, project_id),
                                  {"action": "closed" if to == storage.PROJECT_CLOSED else "reopened",
                                   "actor": actor})
@@ -137,7 +154,7 @@ def _open_project(company_id: str, project_id: str, what: str) -> dict:
     if project is None:
         raise LookupError(project_id)
     if storage.project_status(project) == storage.PROJECT_CLOSED:
-        raise Refused(f"project \"{project['name']}\" is closed - reopen it to {what}")
+        raise Refused(f"task \"{project['name']}\" is closed - reopen it to {what}")
     return project
 
 
@@ -151,7 +168,7 @@ def closed_reason(manifest: dict) -> str | None:
     project = storage.load_project(co, pj)
     if project is None or storage.project_status(project) != storage.PROJECT_CLOSED:
         return None
-    return f"project \"{project['name']}\" is closed - reopen it to change a decision"
+    return f"task \"{project['name']}\" is closed - reopen it to change a decision"
 
 
 def rename(company_id: str, project_id: str, name: str, actor: str) -> dict:
@@ -159,16 +176,16 @@ def rename(company_id: str, project_id: str, name: str, actor: str) -> dict:
     project of the customer already has that name (names are how upload finds one)."""
     name = (name or "").strip()
     if not name:
-        raise ValueError("a project needs a name")
+        raise ValueError("a task needs a name")
     if len(name) > MAX_NAME:
-        raise ValueError(f"a project name is at most {MAX_NAME} characters")
+        raise ValueError(f"a task name is at most {MAX_NAME} characters")
     with storage.PROJECT_LOCK:
         project = storage.load_project(company_id, project_id)
         if project is None:
             raise LookupError(project_id)
         same = storage.find_project_by_name(company_id, name)
         if same is not None and same["project_id"] != project_id:
-            raise Refused(f"the customer already has a project named \"{same['name']}\"")
+            raise Refused(f"the customer already has a task named \"{same['name']}\"")
         if project["name"] == name:
             return project
         hashchain.append(storage.project_log_path(company_id, project_id),
@@ -196,7 +213,7 @@ def move_case(case_id: str, project_id: str, actor: str) -> dict:
             raise Refused(f"the case is already in \"{target['name']}\"")
         source = storage.load_project(company_id, source_id) if source_id else None
         if source is not None and storage.project_status(source) == storage.PROJECT_CLOSED:
-            raise Refused(f"project \"{source['name']}\" is closed - reopen it to move a case out of it")
+            raise Refused(f"task \"{source['name']}\" is closed - reopen it to move a case out of it")
         moved = {"from_project": source_id, "to_project": project_id}
         custody.record(case_id, "moved", actor, **moved,
                        from_name=(source or {}).get("name"), to_name=target["name"])

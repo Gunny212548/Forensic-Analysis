@@ -1178,3 +1178,35 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
 .map-each > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ov-seen-on { margin-top: 2px; }
 .ov-seen-on .mono { color: var(--text-2); }
+
+  /* Tasks page and the upload panel (2026-11-23, after ARTEX's "New task"). Every colour a token. */
+  .chip-info { background: var(--info-tint); color: var(--info); }
+  .chip-warn { background: var(--warn-tint); color: var(--warn); }
+  .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 7px; background: var(--subtle); margin-right: 12px; }
+  .seg button { all: unset; cursor: pointer; padding: 4px 12px; border-radius: 5px; color: var(--text-2); font-size: 12.5px; }
+  .seg button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px var(--shadow); }
+  .seg button:focus-visible { outline: 2px solid var(--accent); }
+  .seg-n { margin-left: 6px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .tasks-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .tasks-question { max-width: 320px; color: var(--text-2); }
+  .up-layer { position: fixed; inset: 0; z-index: 50; }
+  .up-scrim { position: absolute; inset: 0; background: var(--shadow); }
+  .up-sheet { position: absolute; top: 0; right: 0; bottom: 0; width: min(500px, 100%); display: flex; flex-direction: column;
+    background: var(--panel); border-left: 1px solid var(--panel-border); box-shadow: -10px 0 30px var(--shadow); }
+  .up-head { display: flex; justify-content: space-between; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+  .up-head h2 { margin: 0; }
+  .up-close { all: unset; cursor: pointer; font-size: 22px; line-height: 1; padding: 2px 8px; border-radius: 4px; color: var(--text-2); }
+  .up-close:hover { background: var(--subtle); }
+  .up-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .up-field { display: flex; flex-direction: column; gap: 6px; }
+  .up-field label, .up-label { font-weight: 600; font-size: 12.5px; }
+  .up-drop { padding: 18px; text-align: center; }
+  .up-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .up-file { background: var(--subtle); border-radius: 6px; padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; }
+  .up-file-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .up-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+  .up-x { all: unset; cursor: pointer; padding: 0 6px; color: var(--text-2); }
+  .up-ok { color: var(--ok); font-size: 12px; }
+  .up-err { color: var(--danger); font-size: 12px; }
+  .up-formats summary { cursor: pointer; font-weight: 600; font-size: 12.5px; }
+  .up-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); }

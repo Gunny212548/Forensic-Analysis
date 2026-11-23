@@ -6,6 +6,7 @@ import {
 import AttackGraph from '../components/AttackGraph.jsx'
 import AttackTimelineView from '../components/AttackTimelineView.jsx'
 import ReportPanel from '../components/ReportPanel.jsx'
+import UploadPanel from '../components/UploadPanel.jsx'
 import { RiskTables } from '../components/RiskTables.jsx'
 import { ago, fmtNum, fmtTime, severityBucket } from '../format.js'
 import { SeverityPill, StatusBadge } from '../components/common.jsx'
@@ -44,7 +45,7 @@ export default function CustomerDetail({ companyId, projectId }) {
 
   if (projectId) {
     const project = data.projects.find((p) => p.project_id === projectId)
-    if (!project) return <div className="panel empty">Could not load the project: Project not found</div>
+    if (!project) return <div className="panel empty">Could not load the task: Task not found</div>
     return (
       <ProjectView
         customer={data.customer}
@@ -105,7 +106,7 @@ export default function CustomerDetail({ companyId, projectId }) {
               <dd>
                 {t.cases} <span className="cell-sub">{t.ready} ready · {t.processing} processing · {t.failed} failed</span>
               </dd>
-              <dt>Projects</dt>
+              <dt>Tasks</dt>
               <dd>{projects.length}</dd>
               <dt>Findings</dt>
               <dd>
@@ -148,6 +149,10 @@ function ProjectView({ customer, project, cases, onChange }) {
   const highest = highestOf(cases)
   const flagged = ready.reduce((n, m) => n + (m.flagged_count || 0), 0)
   const last = cases[0]?.uploaded_at || project.created_at
+  const { can, why } = useAccess()
+  const [adding, setAdding] = useState(false)
+  const closed = project.status === 'closed'
+  const addWhy = closed ? 'The task is closed - reopen it to add evidence' : why('case:upload')
 
   return (
     <section className="page ov">
@@ -162,12 +167,18 @@ function ProjectView({ customer, project, cases, onChange }) {
             {project.name} <ProjectStatus project={project} />
           </h1>
           <div className="subtitle">
-            Project of {customer.name} · opened {fmtTime(project.created_at).slice(0, 10)}
+            Task of {customer.name} · opened {fmtTime(project.created_at).slice(0, 10)}
             {project.closed_at ? ` · closed ${fmtTime(project.closed_at).slice(0, 10)} by ${project.closed_by}` : ''}
             {' '}· last activity {ago(last)}
           </div>
         </div>
         <div className="cp-project-actions">
+          {/* Evidence goes in from the task it belongs to (2026-11-23): the upload panel,
+              with this task already chosen. */}
+          <button type="button" className="btn-primary" disabled={!!addWhy || !can('case:upload')}
+                  title={addWhy || undefined} onClick={() => setAdding(true)}>
+            + Add evidence
+          </button>
           <ProjectRename project={project} onChange={onChange} />
           <ProjectAction project={project} onChange={onChange} />
           <ProjectDelete project={project} />
@@ -176,9 +187,9 @@ function ProjectView({ customer, project, cases, onChange }) {
 
       <div className="cp-grid">
         <div className="panel">
-          <h2>Project</h2>
+          <h2>Task</h2>
           <dl className="cp-dl">
-            <dt>Project ID</dt>
+            <dt>Task ID</dt>
             <dd className="mono">{project.project_id}</dd>
             <dt>Customer</dt>
             <dd>{customer.name}</dd>
@@ -216,6 +227,12 @@ function ProjectView({ customer, project, cases, onChange }) {
           events add up to, read-only - decisions are made in each case's Attack events. */}
       <ProjectTimeline project={project} />
       <ProjectPath project={project} />
+
+      {adding && (
+        <UploadPanel mode="add" task={{ ...project, company_name: customer.name }}
+                     onClose={() => setAdding(false)}
+                     onDone={() => { setAdding(false); onChange() }} />
+      )}
     </section>
   )
 }
@@ -236,7 +253,7 @@ function ProjectTimeline({ project }) {
   }, [project.company_id, project.project_id])
   const n = data?.findings.length || 0
   return (
-    <Section icon="clock" tone={n ? 'danger' : 'muted'} title="Attack timeline of the project"
+    <Section icon="clock" tone={n ? 'danger' : 'muted'} title="Attack timeline of the task"
              sub={!data ? '' : data.undecided
                ? `Built once every suggestion of its cases is decided - ${fmtNum(data.undecided)} not decided yet`
                : `${fmtNum(n)} confirmed ${n === 1 ? 'group' : 'groups'} across ${fmtNum(data.cases.length)} `
@@ -248,7 +265,7 @@ function ProjectTimeline({ project }) {
       ) : data.undecided ? (
         <div className="empty">Decide the remaining suggestions in each case&apos;s Attack events first</div>
       ) : !n ? (
-        <div className="empty">No attack event was confirmed in this project</div>
+        <div className="empty">No attack event was confirmed in this task</div>
       ) : (
         <div className="cp-section-body">
           <AttackTimelineView rows={data.findings} tacticOrder={data.tactic_order} showCase
@@ -277,7 +294,7 @@ function ProjectPath({ project }) {
   const shared = edges.filter((e) => (e.cases || []).length > 1).length
   const waiting = !!data?.undecided
   return (
-    <Section icon="lateral-movement" tone={edges.length ? 'danger' : 'muted'} title="Attack path of the project"
+    <Section icon="lateral-movement" tone={edges.length ? 'danger' : 'muted'} title="Attack path of the task"
              sub={!data ? '' : waiting
                ? 'Drawn once every suggestion of its cases is decided'
                : `The confirmed attack events of its cases joined - ${fmtNum(edges.length)} `
@@ -290,7 +307,7 @@ function ProjectPath({ project }) {
       ) : waiting ? null : (
         <div className="cp-section-body">
           {edges.length ? <AttackGraph graph={data.graph} /> : <div className="empty">No confirmed attack event links two entities</div>}
-          <div className="section-label">Risk ranking, over the project&apos;s cases</div>
+          <div className="section-label">Risk ranking, over the task&apos;s cases</div>
           <RiskTables risk={data.risk || {}} />
         </div>
       )}
@@ -329,7 +346,7 @@ function ProjectAction({ project, onChange }) {
               disabled={busy || blocked || !can('customer:manage')}
               title={why('customer:manage') || (blocked ? `Cannot close yet: ${project.close_blocker}` : '')}
               onClick={run}>
-        {busy ? '...' : closing ? 'Close project' : 'Reopen project'}
+        {busy ? '...' : closing ? 'Close task' : 'Reopen task'}
       </button>
       {blocked && <div className="cell-sub">Cannot close yet: {project.close_blocker}</div>}
       {error && <div className="lc-error">{error}</div>}
@@ -364,7 +381,7 @@ function ProjectRename({ project, onChange }) {
   }
   return (
     <div className="cp-rename">
-      <input value={name} onChange={(e) => setName(e.target.value)} aria-label="Project name" autoFocus />
+      <input value={name} onChange={(e) => setName(e.target.value)} aria-label="Task name" autoFocus />
       <button type="button" className="btn-primary" disabled={!name.trim()} onClick={save}>Save</button>
       <button type="button" className="secondary" onClick={() => { setEditing(false); setError('') }}>Cancel</button>
       {error && <div className="lc-error">{error}</div>}
@@ -400,7 +417,7 @@ function ProjectDelete({ project }) {
     return (
       <button type="button" className="secondary danger-outline" disabled={!can('customer:delete')}
               title={why('customer:delete')} onClick={start}>
-        Delete project
+        Delete task
       </button>
     )
   }
@@ -412,11 +429,11 @@ function ProjectDelete({ project }) {
       ) : (
         <>
           <div>
-            Deletes the project <strong>{info.name}</strong> for good
+            Deletes the task <strong>{info.name}</strong> for good
             {info.cases
-              ? `: ${n(info.cases, 'case', 'cases')} (evidence files, events, findings, AI analyses, review logs and chains of custody), ${n(info.suggestions, 'suggestion', 'suggestions')} and ${n(info.decisions, 'analyst decision', 'analyst decisions')}.`
+              ? `: ${n(info.cases, 'case', 'cases')} (evidence files, events, findings, the AI's review of them, review logs and chains of custody), ${n(info.suggestions, 'suggestion', 'suggestions')} and ${n(info.decisions, 'analyst decision', 'analyst decisions')}.`
               : '. It holds no case.'}{' '}
-            Who deleted it and when, each case&apos;s record and the project&apos;s own log stay in the
+            Who deleted it and when, each case&apos;s record and the task&apos;s own log stay in the
             customer&apos;s deletion record.
           </div>
           {info.busy.length > 0 && (
@@ -432,7 +449,7 @@ function ProjectDelete({ project }) {
           <div className="delete-actions">
             <button className="danger" disabled={busy || info.busy.length > 0 || typed.trim() !== info.name.trim()}
                     onClick={confirm}>
-              {busy ? 'Deleting...' : 'Delete project for good'}
+              {busy ? 'Deleting...' : 'Delete task for good'}
             </button>
             <button className="secondary" disabled={busy} onClick={() => { setOpen(false); setTyped(''); setError('') }}>
               Cancel
@@ -466,9 +483,9 @@ function CaseProject({ m, projects, companyId, onChange }) {
   }
   return (
     <>
-      <select className="cp-case-project" value={m.project_id || ''} aria-label={`Project of ${m.original_filename}`}
+      <select className="cp-case-project" value={m.project_id || ''} aria-label={`Task of ${m.original_filename}`}
               disabled={!can('customer:manage') || locked || busy} title={reason} onChange={move}>
-        {!m.project_id && <option value="" disabled>No project</option>}
+        {!m.project_id && <option value="" disabled>No task</option>}
         {projects.map((p) => (
           <option key={p.project_id} value={p.project_id} disabled={p.status === 'closed' && p.project_id !== m.project_id}>
             {p.name}{p.status === 'closed' ? ' (closed)' : ''}
@@ -485,13 +502,13 @@ function ProjectsPanel({ companyId, projects, cases }) {
   return (
     <div className="panel">
       <h2>
-        Projects <span className="muted mono">{projects.length}</span>
+        Tasks <span className="muted mono">{projects.length}</span>
       </h2>
       <div className="table-scroll">
         <table className="ov-table">
           <thead>
             <tr>
-              <th>Project</th>
+              <th>Task</th>
               <th>Status</th>
               <th>Opened</th>
               <th>Closed</th>
@@ -505,7 +522,7 @@ function ProjectsPanel({ companyId, projects, cases }) {
             {!projects.length && (
               <tr>
                 <td colSpan={8} className="empty">
-                  No projects yet - choose or add one when uploading
+                  No tasks yet - start one with <a href="#/tasks/new">+ New task</a>
                 </td>
               </tr>
             )}
@@ -530,8 +547,8 @@ function ProjectsPanel({ companyId, projects, cases }) {
             {/* Cases from before a project was required (Q112): movable into one (P3). */}
             {unfiled > 0 && (
               <tr>
-                <td className="muted">No project</td>
-                <td colSpan={3} className="cell-sub">uploaded before a project was required</td>
+                <td className="muted">No task</td>
+                <td colSpan={3} className="cell-sub">uploaded before a task was required</td>
                 <td className="num mono">{unfiled}</td>
                 <td colSpan={3} />
               </tr>
@@ -556,7 +573,7 @@ function CasesPanel({ cases, showProject = false, projects = [], companyId, onCh
             <tr>
               <th>Uploaded</th>
               <th>File</th>
-              {showProject && <th>Project</th>}
+              {showProject && <th>Task</th>}
               <th>Uploaded by</th>
               <th>Severity</th>
               <th className="num">Flagged</th>
