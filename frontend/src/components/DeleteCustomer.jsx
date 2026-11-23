@@ -43,12 +43,12 @@ export default function DeleteCustomer({ companyId, colSpan, onDone }) {
                 {info.cases ? (
                   <>
                     : {n(info.cases, 'case', 'cases')} (evidence files, events, findings, AI analyses, review
-                    logs and chains of custody), {n(info.projects, 'project', 'projects')},{' '}
+                    logs and chains of custody), {n(info.projects, 'task', 'tasks')},{' '}
                     {n(info.suggestions, 'suggestion', 'suggestions')},{' '}
                     {n(info.decisions, 'analyst decision', 'analyst decisions')} and {n(info.fd_ids, 'FD id', 'FD ids')}.
                   </>
                 ) : (
-                  <>. It holds no case{info.projects ? `, and ${n(info.projects, 'project', 'projects')} goes with it` : ''}.</>
+                  <>. It holds no case{info.projects ? `, and ${n(info.projects, 'task', 'tasks')} goes with it` : ''}.</>
                 )}{' '}
                 Who deleted it and when{info.cases ? ", and each case's evidence digest," : ''} stay in the deletion record.
               </div>

@@ -20,7 +20,7 @@ const PEOPLE = [
   ['author_position', 'Your position (author)', 'e.g. Forensic Analyst'],
   ['approver_name', 'Reviewer / approver', 'name - or leave blank, fill in Word'],
   ['approver_position', "Approver's position", ''],
-  ['coordinator_name', 'Project coordinator', 'name - or leave blank'],
+  ['coordinator_name', 'Task coordinator', 'name - or leave blank'],
   ['coordinator_position', "Coordinator's position", ''],
 ]
 
@@ -166,11 +166,11 @@ export default function ReportPanel({ project, fromCase = false }) {
 
   const sub = !data ? '' : gate.open
     ? `Ready - ${gate.confirmed} confirmed finding${gate.confirmed === 1 ? '' : 's'}`
-      + (fromCase ? ' · one report per project, from every case in it' : '')
+      + (fromCase ? ' · one report per task, from every case in it' : '')
     : 'Waiting - see below'
   return (
     <Section icon="report" tone={drafts.length ? 'ok' : gate && !gate.open ? 'warn' : 'muted'}
-             title={fromCase ? `Report of ${project.name || 'the project'}` : 'Report'} sub={sub}>
+             title={fromCase ? `Report of ${project.name || 'the task'}` : 'Report'} sub={sub}>
       <div className="cp-section-body rp">
         {error && <div className="lc-error">{error}</div>}
         {done && <div className="status-line">{done}</div>}

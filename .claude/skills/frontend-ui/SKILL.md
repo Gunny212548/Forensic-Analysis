@@ -55,17 +55,19 @@ the `/static` mount, so `vite.config.js` sets `base: '/static/'` to match.
 
 ```
 frontend/src/
-  App.jsx              session gate + hash router (#/dashboard, #/upload,
+  App.jsx              session gate + hash router (#/dashboard, #/tasks[/new],
                        #/finding/<case>/<key>, #/reports|attack-graph|timeline
                        [/<case>[/<tab>]], and the menu routes of Sidebar.jsx);
-                       the old #/result/<case>[/<key>] redirects (gotcha #51);
+                       the old #/result/<case>[/<key>] redirects (gotcha #51),
+                       #/upload -> #/tasks/new (2026-11-23);
                        signed out -> #/login, and signing in always
                        lands on the Overview (the user's call, 2026-10-16)
   api.js               every call the UI makes, and nothing else
   format.js            fmtBytes/fmtTime/shortTs + the status & severity maps
   theme.js             light / dark, kept per browser in localStorage fa_theme
   pages/               Overview (#/dashboard[/<co>[/<pj>]], three levels) ·
-                       Upload · Cases · Reports (#/reports, every project's
+                       Tasks (#/tasks, every customer's projects - "tasks" on
+                       screen - + New task) · Cases · Reports (#/reports, every project's
                        report files to download; #/reports/<case> still
                        redirects) · CaseFlow (one
                        case as six steps, #/case/<id>/<step>, gotcha #52) ·
@@ -93,9 +95,17 @@ It replaced a hand-written 1,212-line `static/index.html`, whose URLs were
 kept unchanged so pasted case links survived the rewrite. Neither of its
 localStorage keys is read any more: `analyst-name` (the reviewer is the
 signed-in account, see `case-api` *Login*) and `fa_recent_uploads` (since IAI-28 the
-Upload page's "My recent uploads" are the cases whose `evidence.recorded_by`
-is the signed-in account, from `GET /api/cases` - they follow the analyst
-across browsers, and a case that no longer exists cannot linger). The
+Upload page's "My recent uploads" were the cases whose `evidence.recorded_by`
+is the signed-in account, from `GET /api/cases`; the Upload page and that list went on 2026-11-23 -
+the upload is `components/UploadPanel.jsx`, opened from Tasks and from a task's page).
+
+**The upload panel (2026-11-23).** `UploadPanel.jsx` slides in from the right: mode `new` (customer or a
+new one, task name, question, files, note - a manager's) or `add` (files and a note into one task -
+an analyst's too). Each file is one case, sent one after another; the first makes the customer and the
+task, the question is saved on it with `PUT /cases/{id}/question`. A new task's name may not be one the
+customer has (the upload finds a task by name and would file into it silently). **Copy a `FileList`
+before clearing its input**: it is live, and clearing `input.value` before React ran the state update
+emptied the files chosen with Browse (found on the first real try, 2026-11-23). The
 original was kept as `legacy/index.html.orig` until 2026-10-29; it is in git
 history now (`git show fb61af5:legacy/index.html.orig`).
 

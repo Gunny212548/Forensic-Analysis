@@ -105,7 +105,7 @@ export default function Findings({ param }) {
           <div className="subtitle">
             <span className="live-dot" /> {fmtNum(data.undecided_count)} not decided of {fmtNum(data.scope_total)} high
             and critical findings{scope ? ` - ${scope.name}` : ' - all customers'}
-            {scopeProject ? `, project ${scopeProject.name}` : ''}
+            {scopeProject ? `, task ${scopeProject.name}` : ''}
           </div>
         </div>
         <div className="actions">
@@ -161,8 +161,8 @@ export default function Findings({ param }) {
             ))}
           </select>
           {companyId && (
-            <select value={projectId} onChange={pick(setProjectId)} aria-label="Project">
-              <option value="">All projects</option>
+            <select value={projectId} onChange={pick(setProjectId)} aria-label="Task">
+              <option value="">All tasks</option>
               {projects.map((p) => (
                 <option value={p.project_id} key={p.project_id}>
                   {p.name}{p.status === 'closed' ? ' (closed)' : ''}

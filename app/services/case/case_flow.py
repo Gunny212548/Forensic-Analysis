@@ -196,7 +196,7 @@ def _report(findings: list[dict], unreviewed: list[dict], step: dict, manifest: 
         step.update(state=BLOCKED, reason=f"Gate closed: {len(unreviewed)} "
                                           f"{'suggestion' if len(unreviewed) == 1 else 'suggestions'} not decided")
     elif not (manifest or {}).get("project_id"):
-        step.update(state=ACTIVE, reason="Gate open - the written report is made per project; "
+        step.update(state=ACTIVE, reason="Gate open - the written report is made per task; "
                                          "move this case into one to make it")
     else:
         # The draft is the project's (docs/specs/forensic_report.md R-D1); imported here, report.py
@@ -205,4 +205,4 @@ def _report(findings: list[dict], unreviewed: list[dict], step: dict, manifest: 
         made = report.drafts(manifest["company_id"], manifest["project_id"])
         step.update(state=ACTIVE, reason=(
             f"Report draft {made[-1]['version']} made - the next is made here"
-            if made else "Make the report draft here, once every case of the project is decided"))
+            if made else "Make the report draft here, once every case of the task is decided"))

@@ -313,7 +313,7 @@ function IngestRecord({ caseId, status, reload, children }) {
           ))}
         </div>
       )}
-      <Section icon="findings" tone="info" title="Question" sub="What this investigation asks - kept on the project">
+      <Section icon="findings" tone="info" title="Question" sub="What this investigation asks - kept on the task">
         <div className="ing-body">
           <Question caseId={caseId} investigation={data.investigation} onSaved={saved} />
         </div>
@@ -520,7 +520,7 @@ function ReportStep({ caseId, manifest }) {
         />
       ) : (
         <Empty style={{ paddingTop: 14 }}>
-          A report is made for a project, from every case in it - move this case into one (Customers) first.
+          A report is made for a task, from every case in it - move this case into one (Customers) first.
         </Empty>
       )}
       <Section icon="threat-intel" title="Exports of this case" defaultOpen={false}

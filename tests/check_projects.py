@@ -243,6 +243,23 @@ foreign = storage.create_case("x.log", "log", 1, company_id=foreign_co["company_
                               project=storage.create_project(foreign_co["company_id"], "F", "check"))["case_id"]
 check("another customer's case is not moved in (404)",
       manager.post(f"/api/companies/{CO}/projects/{PJ}/cases", json={"case_id": foreign}).status_code == 404)
+
+print("the Tasks page: every customer's projects in one list (2026-11-23)")
+everyone = analyst.get("/api/projects")
+rows_all = everyone.json() if everyone.status_code == 200 else []
+want = {(c["company_id"], p["project_id"]) for c in storage.list_companies() for p in storage.list_projects(c["company_id"])}
+check(f"an analyst reads it, and it holds every project of every customer ({everyone.status_code}, {len(rows_all)})",
+      everyone.status_code == 200 and {(r["company_id"], r["project_id"]) for r in rows_all} == want)
+check("each row names its customer and carries its question and last activity",
+      all(r["company_name"] == storage.load_company(r["company_id"])["name"] and "question" in r
+          and r["last_activity"] for r in rows_all))
+check("Open first, then the latest activity",
+      [r["status"] for r in rows_all] == sorted((r["status"] for r in rows_all), key=lambda s: s != "open")
+      and all(a["last_activity"] >= b["last_activity"] for a, b in zip(rows_all, rows_all[1:]) if a["status"] == b["status"]))
+check("a row is the customer page's row for that project, plus the customer's name",
+      all({k: v for k, v in r.items() if k != "company_name"}
+          == next(p for p in projects.summary(r["company_id"]) if p["project_id"] == r["project_id"]) for r in rows_all))
+check("signed out it is refused", TestClient(app).get("/api/projects").status_code == 401)
 for key in [f["key"] for f in db.collapsed_findings(c2)]:
     manager.post(f"/api/cases/{c2}/review", json={"finding_key": key, "action": "accept"})
 check("(Phishing closes once its case is decided)",

@@ -92,7 +92,7 @@ export default function Overview({ companyId, projectId }) {
                 Customer: <strong>{scoped.name}</strong>
                 {project && (
                   <>
-                    {' '}· Project: <strong>{project.name}</strong>{' '}
+                    {' '}· Task: <strong>{project.name}</strong>{' '}
                     <Badge tone={project.status === 'closed' ? 'ok' : 'info'}>
                       {project.status === 'closed' ? 'Closed' : 'Open'}
                     </Badge>
@@ -129,13 +129,13 @@ export default function Overview({ companyId, projectId }) {
           {data.company_id && (
             <select
               className="ov-customer"
-              aria-label="Project"
+              aria-label="Task"
               value={data.project_id || ''}
               onChange={(e) => {
                 window.location.hash = `#/dashboard/${data.company_id}${e.target.value ? `/${e.target.value}` : ''}`
               }}
             >
-              <option value="">All projects</option>
+              <option value="">All tasks</option>
               {(data.project_options || []).map((p) => (
                 <option key={p.project_id} value={p.project_id}>
                   {p.name}{p.status === 'closed' ? ' (closed)' : ''}
@@ -146,8 +146,8 @@ export default function Overview({ companyId, projectId }) {
           <button type="button" className="secondary" onClick={load}>
             Refresh
           </button>
-          <a className="btn-primary" href="#/upload">
-            Upload log
+          <a className="btn-primary" href="#/tasks/new">
+            + New task
           </a>
         </div>
       </div>
@@ -167,7 +167,7 @@ export default function Overview({ companyId, projectId }) {
           {data.company_id ? (
             <StatTile icon="findings" tone="info"
                       value={fmtNum((data.by_project || []).filter((p) => p.status !== 'closed').length)}
-                      label={`Open projects of ${fmtNum((data.by_project || []).length)}`}
+                      label={`Open tasks of ${fmtNum((data.by_project || []).length)}`}
                       title="Investigations of this customer not closed yet" />
           ) : (
             <StatTile icon="customers" tone="info" value={fmtNum(t.customers)} label="Customers" />
@@ -456,15 +456,15 @@ function ByCustomer({ rows, areas, coverage }) {
 function ByProject({ companyId, rows, unfiled, areas }) {
   const areaName = Object.fromEntries(areas.map((a) => [a.id, a.name]))
   return (
-    <Section icon="cases" tone="info" title="Projects"
+    <Section icon="tasks" tone="info" title="Tasks"
              sub="Each investigation of this customer - open one for its own Overview">
       {!rows.length && !unfiled ? (
-        <div className="empty">No project yet - one is chosen or added when uploading</div>
+        <div className="empty">No task yet - start one with <a href="#/tasks/new">+ New task</a></div>
       ) : (
         <div className="table-scroll">
           <table className="ui-rows">
             <thead>
-              <tr><th>#</th><th>Project</th><th>Status</th><th>Not decided</th><th>Highest not decided</th>
+              <tr><th>#</th><th>Task</th><th>Status</th><th>Not decided</th><th>Highest not decided</th>
                 <th>Cases</th><th>Evidence</th></tr>
             </thead>
             <tbody>
@@ -521,8 +521,8 @@ function ByProject({ companyId, rows, unfiled, areas }) {
                 <tr>
                   <td className="ui-n" />
                   <td>
-                    <div className="muted">No project</div>
-                    <div className="ui-sub">uploaded before a project was required - move them into one</div>
+                    <div className="muted">No task</div>
+                    <div className="ui-sub">uploaded before a task was required - move them into one</div>
                   </td>
                   <td colSpan={3} />
                   <td className="ui-count">{fmtNum(unfiled)}</td>
