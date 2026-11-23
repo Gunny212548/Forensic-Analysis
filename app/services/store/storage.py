@@ -175,6 +175,12 @@ def _case_lock(case_id: str) -> threading.RLock:
         return _case_locks.setdefault(case_id, threading.RLock())
 
 
+# The same per-case lock, for a route that reads a case's state and writes from it in one step
+# (the thread pool runs sync routes side by side - gotcha #87). Reentrant: the manifest writes
+# inside take it again.
+case_lock = _case_lock
+
+
 def _replace_retry(tmp: Path, path: Path) -> None:
     # os.replace is atomic on POSIX. On Windows it fails with a sharing
     # violation while a reader has the target open, so wait that out briefly.
@@ -372,6 +378,11 @@ PROJECT_OPEN, PROJECT_CLOSED = "open", "closed"
 # One project is read, changed and written back by its question (investigation.py)
 # and its status (projects.py); both hold this, so neither drops the other's change.
 PROJECT_LOCK = threading.Lock()
+
+# A customer or a project is found by name and made if missing - idempotent, so the upload form's
+# inline "add new" never forks one. Held across both steps: sync routes run side by side in the
+# thread pool (gotcha #87), and two submits of one name would otherwise both miss and both make it.
+CREATE_LOCK = threading.Lock()
 
 
 def project_status(project: dict) -> str:

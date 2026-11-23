@@ -15,7 +15,7 @@ class CompanyIn(BaseModel):
 
 
 @router.get("")
-async def list_companies():
+def list_companies():
     return storage.list_companies()
 
 
@@ -28,20 +28,23 @@ def company_summary():
 
 
 @router.post("")
-async def create_company(payload: CompanyIn, request: Request):
+def create_company(payload: CompanyIn, request: Request):
     name = payload.name.strip()
     if not name:
         raise HTTPException(400, "Company name is required")
     # Idempotent by name (case-insensitive) so re-submitting the same
     # company from the upload form's inline "add new" doesn't fork it.
-    existing = storage.find_company_by_name(name)
-    if existing:
-        return existing
-    try:
-        authz.require(request.state.user, authz.CUSTOMERS)  # a new customer is a manager's (IAI-14)
-    except authz.Forbidden as exc:
-        raise HTTPException(403, str(exc))
-    return storage.create_company(name)
+    # Found and made under one lock: in the thread pool two submits of one name would otherwise
+    # both miss and make two customers (gotcha #87).
+    with storage.CREATE_LOCK:
+        existing = storage.find_company_by_name(name)
+        if existing:
+            return existing
+        try:
+            authz.require(request.state.user, authz.CUSTOMERS)  # a new customer is a manager's (IAI-14)
+        except authz.Forbidden as exc:
+            raise HTTPException(403, str(exc))
+        return storage.create_company(name)
 
 
 def _may_delete(request: Request, company_id: str) -> None:

@@ -14,7 +14,7 @@ def _session_view(user: dict) -> dict:
 
 
 @router.get("/config")
-async def login_config():
+def login_config():
     """What the login page needs before anyone is signed in."""
     return {"it_contact_url": config.IT_CONTACT_URL, "google": google_login.enabled()}
 
@@ -83,7 +83,7 @@ def logout(request: Request, response: Response):
 
 
 @router.get("/me")
-async def me(request: Request):
+def me(request: Request):
     # The middleware in main.py has already rejected a missing session.
     return _session_view(request.state.user)
 
