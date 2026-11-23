@@ -140,7 +140,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
       }
     }
     setBusy(false)
-    const href = ids ? `#/customers/${ids.companyId}/projects/${ids.projectId}` : null
+    const href = ids ? `#/tasks/${ids.companyId}/${ids.projectId}` : null
     // Everything went: open the task (a new one) or show it again with its new cases. A file
     // refused keeps the panel open, so the analyst sees which one and why.
     if (!refused && href) return onDone(href)

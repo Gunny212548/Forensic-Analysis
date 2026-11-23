@@ -103,7 +103,7 @@ export default function Tasks({ openNew = false }) {
                   return (
                     <tr key={r.project_id}>
                       <td>
-                        <a className="table-link" href={`#/customers/${r.company_id}/projects/${r.project_id}`}>{r.name}</a>
+                        <a className="table-link" href={`#/tasks/${r.company_id}/${r.project_id}`}>{r.name}</a>
                         <div className="cell-sub mono">{r.project_id}</div>
                       </td>
                       <td>{r.company_name}</td>

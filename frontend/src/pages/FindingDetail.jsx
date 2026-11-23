@@ -32,10 +32,11 @@ export default function FindingDetail({ caseId, findingKey }) {
           <div className="back-link">
             <a href="#/findings">Findings</a>
             {manifest?.company_name && <> › {manifest.company_name}</>}
-            {manifest?.original_filename && (
-              // Back to the case, on the step a finding is worked in.
-              <> › <a href={`#/case/${caseId}/attack-events`}>{manifest.original_filename}</a></>
-            )}
+            {manifest?.project_id ? (
+              // Back to its task, on the step a finding is worked in (docs/specs/task_flow.md).
+              <> › <a href={`#/tasks/${manifest.company_id}/${manifest.project_id}/attack-events`}>{manifest.project_name}</a>
+                {' '}› {manifest.original_filename}</>
+            ) : manifest?.original_filename && <> › {manifest.original_filename}</>}
           </div>
           <h1>Finding</h1>
           <div className="subtitle">

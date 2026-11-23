@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { getEvents } from '../api.js'
+import { getEvents, getTaskEvents } from '../api.js'
 import { LEVEL_EN, SEV_CLASS, fmtNum } from '../format.js'
 import { Empty, MitreTags } from './common.jsx'
 import ProfilePanel from './ProfilePanel.jsx'
@@ -14,7 +14,7 @@ import { useVirtualRows } from './useVirtualRows.js'
  *  default, the rule matches one click away. `order` "time" is the Timeline step:
  *  every event by event time, then row, and the rule matches too (file order is
  *  "row", where the matches come most severe first). */
-export default function EventsTable({ caseId, order = 'row' }) {
+export default function EventsTable({ caseId, task = null, order = 'row' }) {
   const [flagged, setFlagged] = useState(false)
   // The behaviour profile open above the table, if any: { kind, value }.
   const [profile, setProfile] = useState(null)
@@ -22,14 +22,20 @@ export default function EventsTable({ caseId, order = 'row' }) {
   const [win, setWin] = useState({ since: '', until: '' })
   const [winError, setWinError] = useState('')
 
+  // `task` ({ company_id, project_id }): the task's Timeline - every event of every case of it
+  // in event time, each naming its file (docs/specs/task_flow.md); else one case's events.
   const fetchPage = useCallback(
-    (offset, limit) => getEvents(caseId, { limit, offset, flagged, order, ...win }),
-    [caseId, flagged, order, win],
+    (offset, limit) => (task
+      ? getTaskEvents(task.company_id, task.project_id, { limit, offset, flagged, ...win })
+      : getEvents(caseId, { limit, offset, flagged, order, ...win })),
+    [caseId, task?.company_id, task?.project_id, flagged, order, win], // eslint-disable-line react-hooks/exhaustive-deps
   )
-  const v = useVirtualRows(fetchPage, (d) => d.events, `${caseId}|${flagged}|${order}|${win.since}|${win.until}`)
+  const scope = task ? `${task.company_id}/${task.project_id}` : caseId
+  const v = useVirtualRows(fetchPage, (d) => d.events, `${scope}|${flagged}|${order}|${win.since}|${win.until}`)
   const data = v.meta
 
-  const showProfile = (kind, value) => setProfile({ kind, value })
+  // A profile is the case's own (profiles.py): on a task, the case the clicked row came from.
+  const showProfile = (kind, value, rowCase) => setProfile({ kind, value, caseId: rowCase || caseId })
 
   // Read from the form at submit, like the login page: the inputs are uncontrolled,
   // and `key` gives them fresh defaults when the window is cleared.
@@ -120,7 +126,8 @@ export default function EventsTable({ caseId, order = 'row' }) {
         </Empty>
         {/* One line a row; the box scrolls both ways and its scrollbar is the whole list. */}
         <div className="events-scroll" ref={v.box} onScroll={v.onScroll}>
-          {flagged ? <FlaggedRows v={v} onProfile={showProfile} /> : <AllRows v={v} onProfile={showProfile} />}
+          {flagged ? <FlaggedRows v={v} onProfile={showProfile} showFile={!!task} />
+            : <AllRows v={v} onProfile={showProfile} showFile={!!task} />}
         </div>
       </>
     )
@@ -130,7 +137,7 @@ export default function EventsTable({ caseId, order = 'row' }) {
     <>
       {toggle}
       {profile && (
-        <ProfilePanel caseId={caseId} kind={profile.kind} value={profile.value} onClose={() => setProfile(null)} />
+        <ProfilePanel caseId={profile.caseId} kind={profile.kind} value={profile.value} onClose={() => setProfile(null)} />
       )}
       {body}
     </>
@@ -170,12 +177,13 @@ function SigmaMarks({ marks }) {
   )
 }
 
-function AllRows({ v, onProfile }) {
+function AllRows({ v, onProfile, showFile }) {
   return (
     <table className="events-table vlist">
       <thead>
         <tr>
           <th>time</th>
+          {showFile && <th>file</th>}
           <WhoHeads />
           <th>event</th>
           <th>verdict</th>
@@ -186,12 +194,13 @@ function AllRows({ v, onProfile }) {
       </thead>
       <VirtualBody
         v={v}
-        cols={10}
+        cols={showFile ? 11 : 10}
         row={(e, i, ref) => (
           <tr key={i} ref={ref} data-i={i}>
             {/* ts is the parsed GMT+7 event time; ts_raw is the source text,
                 shown only when nothing parsed (CLAUDE.md gotcha #21). */}
             <td>{e.ts || e.ts_raw || ''}</td>
+            {showFile && <FileCell e={e} />}
             <WhoCells e={e} onProfile={onProfile} />
             {/* Layer A: the event type, named by the server (db.EVENT_TYPES)
                 so the table and the MCP tools use the same words. */}
@@ -221,6 +230,15 @@ function AllRows({ v, onProfile }) {
   )
 }
 
+/** The evidence file a task's event came from; it opens that file's evidence panel. */
+function FileCell({ e }) {
+  return (
+    <td className="mono" title={e.case_file || e.case_id}>
+      {e.case_file || e.case_id || ''}
+    </td>
+  )
+}
+
 /** Where an event happened and who was in it - the same four columns in both tables. */
 function WhoHeads() {
   return (
@@ -243,7 +261,7 @@ function WhoCells({ e, onProfile }) {
       <td>
         {/* Opens the address's or account's behaviour profile above the table. */}
         {e.srcip ? (
-          <button type="button" className="link-btn mono" onClick={() => onProfile('source', e.srcip)}>
+          <button type="button" className="link-btn mono" onClick={() => onProfile('source', e.srcip, e.case_id)}>
             {e.srcip}
           </button>
         ) : (
@@ -253,7 +271,7 @@ function WhoCells({ e, onProfile }) {
       <td>{e.dstip || ''}</td>
       <td>
         {e.username ? (
-          <button type="button" className="link-btn mono" onClick={() => onProfile('account', e.username)}>
+          <button type="button" className="link-btn mono" onClick={() => onProfile('account', e.username, e.case_id)}>
             {e.username}
           </button>
         ) : (
@@ -265,12 +283,13 @@ function WhoCells({ e, onProfile }) {
 }
 
 /** One line per rule match: the event's time, where and who, then what the rule said. */
-function FlaggedRows({ v, onProfile }) {
+function FlaggedRows({ v, onProfile, showFile }) {
   return (
     <table className="events-table vlist">
       <thead>
         <tr>
           <th>time</th>
+          {showFile && <th>file</th>}
           <WhoHeads />
           <th>rule</th>
           <th>level</th>
@@ -281,10 +300,11 @@ function FlaggedRows({ v, onProfile }) {
       </thead>
       <VirtualBody
         v={v}
-        cols={10}
+        cols={showFile ? 11 : 10}
         row={(e, i, ref) => (
           <tr key={i} ref={ref} data-i={i}>
             <td>{e.ts || e.ts_raw || ''}</td>
+            {showFile && <FileCell e={e} />}
             <WhoCells e={e} onProfile={onProfile} />
             <td className="mono">{e.rid || ''}</td>
             <td className={SEV_CLASS[e.level] || ''}>{LEVEL_EN[e.level] || ''}</td>

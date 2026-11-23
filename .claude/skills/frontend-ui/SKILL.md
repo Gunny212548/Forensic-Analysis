@@ -9,7 +9,12 @@ Moved out of `CLAUDE.md` on 2026-11-04, word for word; `CLAUDE.md` keeps the one
 
 ## Overview (the dashboard)
 
-**The Overview has three levels since 2026-10-28 (the user, gotchas #50, #75)** -
+**Since 2026-11-23 the Overview has two levels** (`#/dashboard`, `#/dashboard/<co>`; gotcha #88): the
+third, one project's, is on the task page - its summary card above the steps and the rest folded
+under "Task dashboard" (`Overview.jsx` `TaskOverview`); a project row opens `#/tasks/<co>/<pj>` and
+`#/dashboard/<co>/<pj>` redirects there. What follows was written when it had three.
+
+**The Overview had three levels from 2026-10-28 (the user, gotchas #50, #75)** -
 `#/dashboard` (every customer), `#/dashboard/<co>` (one customer), `#/dashboard/<co>/<pj>`
 (one project). The first two are **overviews and nothing more**: three tiles (open cases of
 N, to review, customers - or the customer's open projects of N), the attention banner when
@@ -65,15 +70,20 @@ frontend/src/
   api.js               every call the UI makes, and nothing else
   format.js            fmtBytes/fmtTime/shortTs + the status & severity maps
   theme.js             light / dark, kept per browser in localStorage fa_theme
-  pages/               Overview (#/dashboard[/<co>[/<pj>]], three levels) ·
+  pages/               Overview (#/dashboard[/<co>], two levels; TaskOverview) ·
                        Tasks (#/tasks, every customer's projects - "tasks" on
-                       screen - + New task) · Cases · Reports (#/reports, every project's
+                       screen - + New task) · TaskPage (#/tasks/<co>/<pj>/<step>
+                       [/<case>]: the only working page, six steps over every
+                       case, gotcha #88) · Reports (#/reports, every project's
                        report files to download; #/reports/<case> still
-                       redirects) · CaseFlow (one
-                       case as six steps, #/case/<id>/<step>, gotcha #52) ·
-                       Findings · FindingDetail · Customers (Delete per row) ·
-                       CustomerDetail (also a project's page: close / reopen,
-                       rename, delete, move a case, timeline and path) ·
+                       redirects) · Findings · FindingDetail · Customers
+                       (Delete per row) · CustomerDetail (the customer's tasks
+                       and files, move a file into another task) ·
+                       [CaseFlow and Cases went on 2026-11-23: #/case/<id>[/<step>]
+                       and #/cases redirect, App.jsx caseAddress]
+                       EvidencePanel (components/: one file of a task in a side
+                       sheet - how it was read, custody, period, method and
+                       Re-process, events in file order, exports, Delete) ·
                        Users (the Settings menu item, admin) · Login ·
                        Placeholder (a menu page not built yet - none today)
   components/          Sidebar (app shell, FR-0, theme button) · StepBar
@@ -197,8 +207,11 @@ mockup chain `198.51.100.66 -> rds01 -> fs01 / sql01`. The risk ranking under
 the graph still counts the address and each `DOMAIN\user` spelling apart - it
 fed the narrative's prompt (retired, gotcha #86) and was left alone.
 
-**The Explore view (2026-11-23, the user's choice).** On the case page's Attack path step
-(`CaseFlow.jsx` `GraphAndRisk`) the graph is shown only as **Explore** - the Diagram / Explore
+**The Explore view (2026-11-23, the user's choice).** On the Attack path step - the task page's
+since gotcha #88 (`TaskPage.jsx` `TaskAttackPath`, the task's joined graph; the edge panel reads
+`GET .../projects/{pj}/graph/edge` and the task's findings through the `loadEdge` / `loadFindings`
+props, each finding group named by `refs: [{case_id, key}]`); written below for the case page it
+started on (`CaseFlow.jsx` `GraphAndRisk`, gone) - the graph is shown only as **Explore** - the Diagram / Explore
 switch was removed the same day at the user's word, so the SVG above is no longer on the case
 page (`components/AttackGraphExplore.jsx`): the same `GET /graph` data on a React Flow canvas
 (`@xyflow/react` 12.12.1, pinned, bundled into the one chunk, ~190 kB gzip with it -

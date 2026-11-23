@@ -43,6 +43,17 @@ GET  .../projects/{pj}/timeline | graph      the investigation across its cases:
                                              cases' graphs and risk joined (P4);
                                              both empty, with `undecided`, while any
                                              suggestion of its cases is not decided
+GET  .../projects/{pj}/flow                  the task page's six steps over every case
+                                             (case_flow.build_task, gotcha #88)
+GET  .../projects/{pj}/findings              every suggestion of every case, each with
+                                             case_id / case_file; per-case AI review
+                                             and review chain (task_views.findings)
+GET  .../projects/{pj}/events?only_flagged=&limit=&offset=&since=&until=
+                                             the task's Timeline: every case's events
+                                             in event time, each naming its file
+                                             (sort keys merged, then the page read)
+GET  .../projects/{pj}/graph/edge?src=&dst=  what happened on one edge of the task's
+                                             path, merged over its cases
 GET  .../projects/{pj}/report                the report gate, drafts and finals with
                                              their SHA-256 (docs/specs/forensic_report.md)
 POST .../projects/{pj}/report/draft          a Word draft (case:analyze): only when every
@@ -58,7 +69,8 @@ GET/POST /api/settings/report-skeleton[/{sha}] admin: the Word skeleton drafts a
                                              into; refused if it links outside the file
 GET  /api/cases[?company_id=] | /{id}        the case list (manifests) | one manifest
 GET  /api/cases/{id}/flow                    the six steps and each one's state,
-                                             computed on the server (gotcha #52)
+                                             computed on the server (gotcha #52); the
+                                             UI reads the task's since #88 - kept for MCP
 POST /api/cases/merge                        several line-log cases into one new case
                                              (services/ingest/merge.py; refused across
                                              customers or projects)

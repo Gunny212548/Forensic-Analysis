@@ -24,7 +24,8 @@ export default function DeleteCase({ manifest, onDeleted }) {
         onDeleted(manifest.case_id)
         return
       }
-      window.location.hash = manifest.company_id ? `#/customers/${manifest.company_id}` : '#/cases'
+      window.location.hash = manifest.project_id ? `#/tasks/${manifest.company_id}/${manifest.project_id}/cases`
+        : manifest.company_id ? `#/customers/${manifest.company_id}` : '#/tasks'
     } catch (err) {
       setError(err.message)
       setBusy(false)

@@ -28,7 +28,6 @@ import {
 import '@xyflow/react/dist/style.css'
 import { ICONS, LEVELS, ROLE, callout, levelOf } from './AttackGraph.jsx'
 import { MitreTags, RuleName } from './common.jsx'
-import { getFindings, getGraphEdge } from '../api.js'
 import { LEVEL_EN, eventTs, fmtNum } from '../format.js'
 
 const COL_GAP = 340 // between layers
@@ -277,23 +276,25 @@ const some = (list, all) => (list.length ? list.join(', ') + (all > list.length 
 /** What happened on one edge, as the evidence says it (GET /graph/edge): each kind of event in
  *  the order it first happened, and the findings behind the edge with the AI's account of each.
  *  Nothing here is inferred by the page. */
-function EdgeStory({ caseId, e, findings }) {
+function EdgeStory({ e, findings, loadEdge }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   useEffect(() => {
     let alive = true
     setData(null)
     setError('')
-    getGraphEdge(caseId, e.from, e.to)
+    loadEdge(e.from, e.to)
       .then((d) => alive && setData(d))
       .catch((err) => alive && setError(err.message))
     return () => {
       alive = false
     }
-  }, [caseId, e.from, e.to])
+  }, [loadEdge, e.from, e.to])
 
+  // A task's edge names each finding group by its case and key (`refs`, projects.graph).
   const byKey = findings?.byKey
-  const groups = (e.keys || []).map((k) => byKey?.get(k) || { key: k })
+  const groups = (e.refs || (e.keys || []).map((key) => ({ key }))).map(
+    (r) => byKey?.get(`${r.case_id || ''}|${r.key}`) || r)
 
   return (
     <>
@@ -301,6 +302,11 @@ function EdgeStory({ caseId, e, findings }) {
         <div className="agx-h">What happened</div>
         {error && <div className="agx-err">{error}</div>}
         {!data && !error && <div className="muted">Loading…</div>}
+        {data?.cases?.length > 1 && (
+          <div className="muted agx-note">
+            In {data.cases.length} files: {data.cases.map((c) => `${c.case_file || c.case_id} (${fmtNum(c.total)})`).join(', ')}
+          </div>
+        )}
         {data && (
           <ol className="agx-steps">
             {(data.summary || []).map((s, i) => (
@@ -346,10 +352,10 @@ function EdgeStory({ caseId, e, findings }) {
           {findings &&
             !findings.error &&
             groups.map((f) => (
-              <div key={f.key} className="agx-finding">
+              <div key={`${f.case_id || ''}|${f.key}`} className="agx-finding">
                 <div className="agx-edge-row-head">
                   {f.level && <LevelTag level={f.level} />}
-                  <a className="agx-mono" href={`#/finding/${caseId}/${encodeURIComponent(f.key)}`}>
+                  <a className="agx-mono" href={`#/finding/${f.case_id}/${encodeURIComponent(f.key)}`}>
                     {f.fd || 'Open finding'}
                   </a>
                   {f.review?.status && (
@@ -385,7 +391,7 @@ function EdgeStory({ caseId, e, findings }) {
 
 /** One edge in the side panel: its level, when it happened, techniques, the accounts on it -
  *  each as the API gave it - and then what happened on it (EdgeStory). */
-function EdgeFacts({ e, caseId, findings }) {
+function EdgeFacts({ e, loadEdge, findings }) {
   const level = levelOf(e)
   return (
     <>
@@ -416,12 +422,12 @@ function EdgeFacts({ e, caseId, findings }) {
           </span>
         </div>
       )}
-      {caseId ? <EdgeStory caseId={caseId} e={e} findings={findings} /> : <div className="agx-label-text">{e.label}</div>}
+      {loadEdge ? <EdgeStory e={e} findings={findings} loadEdge={loadEdge} /> : <div className="agx-label-text">{e.label}</div>}
     </>
   )
 }
 
-function SidePanel({ sel, graph, caseId, findings, onSelect, onClose }) {
+function SidePanel({ sel, graph, loadEdge, findings, onSelect, onClose }) {
   useEffect(() => {
     const onKey = (ev) => ev.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
@@ -451,7 +457,7 @@ function SidePanel({ sel, graph, caseId, findings, onSelect, onClose }) {
               {e.to}
             </button>
           </div>
-          <EdgeFacts e={e} caseId={caseId} findings={findings} />
+          <EdgeFacts e={e} loadEdge={loadEdge} findings={findings} />
         </div>
       </aside>
     )
@@ -518,24 +524,25 @@ function SidePanel({ sel, graph, caseId, findings, onSelect, onClose }) {
   )
 }
 
-function Explore({ graph, caseId }) {
+function Explore({ graph, loadEdge, loadFindings }) {
   const [nodes, setNodes, onNodesChange] = useNodesState([])
   const [hover, setHover] = useState(null)
   const [sel, setSel] = useState(null)
   // The case's findings, fetched the first time an edge is opened: each edge names the finding
   // groups behind it (`keys`), and the panel shows their FD id, decision and the AI's account.
   const [findings, setFindings] = useState(null)
-  const wantFindings = !!caseId && sel?.type === 'edge'
+  const wantFindings = !!loadFindings && sel?.type === 'edge'
   useEffect(() => {
     if (!wantFindings || findings) return
     let alive = true
-    getFindings(caseId)
-      .then((d) => alive && setFindings({ byKey: new Map((d.findings || []).map((f) => [f.key, f])) }))
+    loadFindings()
+      .then((d) => alive && setFindings({
+        byKey: new Map((d.findings || []).map((f) => [`${f.case_id || ''}|${f.key}`, f])) }))
       .catch((err) => alive && setFindings({ error: err.message }))
     return () => {
       alive = false
     }
-  }, [wantFindings, findings, caseId])
+  }, [wantFindings, findings, loadFindings])
 
   // Neighbours of the hovered node (or the selected one), so the rest can step back.
   const focusId = hover || (sel?.type === 'node' ? sel.id : null)
@@ -659,13 +666,15 @@ function Explore({ graph, caseId }) {
         </Panel>
       </ReactFlow>
       {sel && (
-        <SidePanel sel={sel} graph={graph} caseId={caseId} findings={findings} onSelect={setSel} onClose={close} />
+        <SidePanel sel={sel} graph={graph} loadEdge={loadEdge} findings={findings} onSelect={setSel} onClose={close} />
       )}
     </>
   )
 }
 
-export default function AttackGraphExplore({ graph, caseId }) {
+/** `loadEdge(from, to)` answers what happened on an edge (a task's GET .../graph/edge) and
+ *  `loadFindings()` the findings its groups are (each with `case_id`); both optional. */
+export default function AttackGraphExplore({ graph, loadEdge = null, loadFindings = null }) {
   // Nodes in the order the edges name them (build_graph sorts edges worst first), each with the
   // role the SVG gives it: no edge in - source, no edge out - sink, both - pivot.
   const prepared = useMemo(() => {
@@ -692,7 +701,7 @@ export default function AttackGraphExplore({ graph, caseId }) {
   return (
     <div className="agx-wrap">
       <ReactFlowProvider>
-        <Explore graph={prepared} caseId={caseId} />
+        <Explore graph={prepared} loadEdge={loadEdge} loadFindings={loadFindings} />
       </ReactFlowProvider>
     </div>
   )

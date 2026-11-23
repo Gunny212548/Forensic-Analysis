@@ -1,10 +1,10 @@
 import asyncio
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from ..services.access import authz
-from ..services.case import customer_delete, overview, projects
+from ..services.case import case_flow, customer_delete, overview, projects, task_views
 from ..services.store import storage
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
@@ -168,6 +168,60 @@ def project_timeline(company_id: str, project_id: str):
 def project_graph(company_id: str, project_id: str):
     try:
         return projects.graph(company_id, project_id)
+    except LookupError:
+        raise HTTPException(404, "Task not found")
+
+
+# The task page (docs/specs/task_flow.md): every case of the task read as one. Read-only for every
+# role; decisions are still sent to each case (POST /api/cases/{id}/review). Sync: case DuckDBs.
+@router.get("/{company_id}/projects/{project_id}/flow")
+def task_flow(company_id: str, project_id: str):
+    """The task's six steps and where it stands on each, over every case (case_flow.build_task)."""
+    try:
+        return case_flow.build_task(company_id, project_id)
+    except LookupError:
+        raise HTTPException(404, "Task not found")
+
+
+@router.get("/{company_id}/projects/{project_id}/findings")
+def task_findings(company_id: str, project_id: str):
+    """Every suggestion of every case of the task, each naming its case (task_views.findings)."""
+    try:
+        return task_views.findings(company_id, project_id)
+    except LookupError:
+        raise HTTPException(404, "Task not found")
+
+
+@router.get("/{company_id}/projects/{project_id}/events")
+def task_events(
+    company_id: str,
+    project_id: str,
+    only_flagged: bool = False,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0, le=500_000),
+    since: str | None = None,
+    until: str | None = None,
+):
+    """The task's Timeline: the events of every case in event time, each naming its case and
+    file (task_views.events). `since` / `until` as on a case's /events, GMT+7."""
+    from .cases import _when  # the one parser of the analyst's time window
+    lo, hi = _when(since, "since"), _when(until, "until", upper=True)
+    try:
+        return task_views.events(company_id, project_id, only_flagged, limit, offset, lo, hi)
+    except LookupError:
+        raise HTTPException(404, "Task not found")
+
+
+@router.get("/{company_id}/projects/{project_id}/graph/edge")
+def task_graph_edge(
+    company_id: str,
+    project_id: str,
+    src: str = Query(..., min_length=1, max_length=300),
+    dst: str = Query(..., min_length=1, max_length=300),
+):
+    """What happened on one edge of the task's attack path, over every case (task_views.edge_story)."""
+    try:
+        return task_views.edge_story(company_id, project_id, src, dst)
     except LookupError:
         raise HTTPException(404, "Task not found")
 

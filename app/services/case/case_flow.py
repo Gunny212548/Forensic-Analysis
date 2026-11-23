@@ -205,4 +205,76 @@ def _report(findings: list[dict], unreviewed: list[dict], step: dict, manifest: 
         made = report.drafts(manifest["company_id"], manifest["project_id"])
         step.update(state=ACTIVE, reason=(
             f"Report draft {made[-1]['version']} made - the next is made here"
-            if made else "Make the report draft here, once every case of the task is decided"))
+            if made else "Every suggestion decided - make the report draft here"))
+
+
+# The task's six steps (docs/specs/task_flow.md, 2026-11-23): the work happens on the task, a case is
+# only the evidence file - so its first step lists the cases, and the others run over all of them.
+TASK_STEPS = [{**STEPS[0], "id": "cases", "title": "Cases"}] + STEPS[1:]
+TASK_STEP_IDS = [s["id"] for s in TASK_STEPS]
+
+
+def build_task(company_id: str, project_id: str) -> dict:
+    """The task as six steps and where it stands on each, over every case of it: a step is
+    computed as a case's is, from the suggestions of all the cases together."""
+    from . import projects
+    from ..store import storage
+    project = storage.load_project(company_id, project_id)
+    if project is None:
+        raise LookupError(project_id)
+    manifests = sorted(projects.cases_of(company_id, project_id), key=lambda m: m.get("uploaded_at") or "")
+    steps = {s["id"]: {**s, "state": NOT_STARTED, "remaining": None, "total": None, "reason": "",
+                       "warnings": []}
+             for s in TASK_STEPS}
+    _cases_step(manifests, steps["cases"])
+
+    ready = [m for m in manifests if m.get("status") == "ready"]
+    if ready:
+        rows = sum(m.get("total_rows") or 0 for m in ready)
+        steps["timeline"].update(state=DONE, reason=f"{rows:,} events of {_plural(len(ready), 'case')} in time order")
+    findings = []
+    for m in manifests:
+        if case_views.holds_findings(m):
+            findings += case_views.findings_view(m["case_id"], m)
+    if any(case_views.holds_findings(m) for m in manifests):
+        unreviewed = [f for f in findings if f["review"]["status"] == review.UNREVIEWED]
+        confirmed = [f for f in findings if f["review"]["status"] in CONFIRMED]
+        _attack_events(findings, unreviewed, steps["attack-events"])
+        _attack_timeline(findings, unreviewed, confirmed, steps["attack-timeline"])
+        _attack_path(findings, unreviewed, confirmed, steps["attack-path"])
+        _report(findings, unreviewed, steps["report"],
+                {"company_id": company_id, "project_id": project_id})
+
+    ordered = [steps[i] for i in TASK_STEP_IDS]
+    # A task with no evidence yet, or with a file still being read, opens on its Cases.
+    recommended = next((s["id"] for s in ordered if s["state"] in (ACTIVE, BLOCKED, NOT_STARTED)), "report")
+    return {"company_id": company_id, "project_id": project_id, "steps": ordered, "recommended": recommended}
+
+
+def _cases_step(manifests: list[dict], step: dict) -> None:
+    """The task's evidence: done when every file is processed and can be relied on; a file
+    still being read makes it active, a failed or unreadable one blocked. A case's own
+    Ingest reasons and warnings are listed under it, naming the file."""
+    if not manifests:
+        step.update(state=NOT_STARTED, total=0, reason="No evidence yet - add the first file")
+        return
+    states = []
+    for m in manifests:
+        one = {"state": NOT_STARTED, "reason": "", "warnings": []}
+        _ingest(m["case_id"], m, one)
+        name = m.get("original_filename") or m["case_id"]
+        states.append((name, one))
+        step["warnings"] += [f"{name}: {w}" for w in one["warnings"]]
+    blocked = [(n, s) for n, s in states if s["state"] == BLOCKED]
+    active = [(n, s) for n, s in states if s["state"] == ACTIVE]
+    step.update(total=len(manifests), remaining=len(blocked) + len(active))
+    if blocked:
+        n, s = blocked[0]
+        more = f" (+{len(blocked) - 1} more)" if len(blocked) > 1 else ""
+        step.update(state=BLOCKED, reason=f"{n}: {s['reason']}{more}")
+    elif active:
+        n, s = active[0]
+        step.update(state=ACTIVE, reason=f"{n}: {s['reason']}" + (f" (+{len(active) - 1} more)" if len(active) > 1 else ""))
+    else:
+        rows = sum(m.get("total_rows") or 0 for m in manifests)
+        step.update(state=DONE, reason=f"{_plural(len(manifests), 'file')} processed, {rows:,} events read")

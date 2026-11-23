@@ -390,6 +390,43 @@ EVENT_TYPES = {
 
 # A Windows event with no type of ours: its raw text starts "<id> <provider>:"
 # (winevent.timeline_row), and the table names it so instead of leaving it blank.
+def time_keys(case_id: str, limit: int, flagged: bool = False, since=None, until=None) -> list[tuple]:
+    """The first `limit` events (or rule-match lines, `flagged`) of the case in time order,
+    as sort keys only: (ts, row_id) or (ts, row_id, rid). A task's Timeline merges these
+    across its cases and then reads the rows of one page (task_views.events) - the full
+    rows of every event before the page would cost the layer C facts of each."""
+    if not db_path(case_id).exists():
+        return []
+    cond, params = time_window(since, until, "r.ts")
+    sql = ("SELECT r.ts, r.row_id, f.rid FROM findings f JOIN raw_events r USING (row_id) "
+           f"WHERE {cond} ORDER BY r.ts NULLS LAST, r.row_id, f.rid LIMIT ?" if flagged
+           else f"SELECT r.ts, r.row_id FROM raw_events r WHERE {cond} ORDER BY r.ts NULLS LAST, r.row_id LIMIT ?")
+    con = connect(case_id, read_only=True)
+    try:
+        return con.execute(sql, [*params, limit]).fetchall()
+    finally:
+        con.close()
+
+
+def finding_lines(case_id: str, lines: list[tuple[int, str]]) -> list[dict]:
+    """The rule-match lines (row_id, rid) asked for, as list_findings shows a line."""
+    if not lines or not db_path(case_id).exists():
+        return []
+    con = connect(case_id, read_only=True)
+    try:
+        rows = con.execute(FINDING_SELECT + " WHERE r.row_id IN (SELECT unnest(?))",
+                           [sorted({r for r, _ in lines})]).fetchall()
+    finally:
+        con.close()
+    want = set(lines)
+    out = [dict(zip(FINDING_COLS, r)) for r in rows]
+    out = [row for row in out if (row["row_id"], row["rid"]) in want]
+    for row in out:
+        row["level"] = level_of(row["lvl"])
+        row["ts"] = _fmt_ts(row["ts"]) or None
+    return out
+
+
 _WIN_UNTYPED = re.compile(r"^(\d{1,5}) ([\w.-]+): ")
 
 _EVENT_COLS = ["row_id", "ts", "ts_raw", "srcip", "dstip", "dstport", "username", "hostname",

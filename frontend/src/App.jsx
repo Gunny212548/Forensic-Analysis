@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react'
-import { AUTH_REQUIRED, getMe, listFindings, logout } from './api.js'
+import { AUTH_REQUIRED, getCase, getMe, listFindings, logout } from './api.js'
 import Overview from './pages/Overview.jsx'
 import Tasks from './pages/Tasks.jsx'
 import Customers from './pages/Customers.jsx'
 import Findings from './pages/Findings.jsx'
 import CustomerDetail from './pages/CustomerDetail.jsx'
-import CaseFlow from './pages/CaseFlow.jsx'
-import Cases from './pages/Cases.jsx'
+import TaskPage from './pages/TaskPage.jsx'
 import Reports from './pages/Reports.jsx'
 import FindingDetail from './pages/FindingDetail.jsx'
 import Placeholder from './pages/Placeholder.jsx'
@@ -18,7 +17,9 @@ import { UserContext } from './permissions.js'
 const MENU = NAV_GROUPS.flatMap((g) => g.items)
 // The case page's older addresses, kept so links pasted into tickets still open.
 // #/upload: the Upload page became the Tasks page's upload panel (2026-11-23).
-const LEGACY = ['result', 'reports', 'timeline', 'attack-graph', 'upload']
+// #/case and #/cases: there is no case page or case list since 2026-11-23 - the work happens on
+// the task, and a case's address opens its task (docs/specs/task_flow.md).
+const LEGACY = ['result', 'reports', 'timeline', 'attack-graph', 'upload', 'cases']
 const PAGES = [...MENU.map((it) => it.route), 'case', 'finding', ...LEGACY]
 
 // Where each tab of the old Reports page lives now (docs/specs/case_flow_design.md R13).
@@ -31,13 +32,32 @@ const REPORTS_TAB_STEP = {
   findings: 'attack-events',
 }
 
-// Revision 1's case steps (IAI-89) -> the step holding their content since
-// story 1 (docs/specs/story1_case_flow_steps.md).
-const OLD_STEPS = {
+// A case step's address -> the task step holding its content (docs/specs/task_flow.md);
+// revision 1's case steps (IAI-89) too. Ingest, or none, opens the file's evidence panel.
+const CASE_STEP_TO_TASK = {
   triage: 'attack-events',
   investigate: 'attack-path',
   respond: 'attack-events',
   analyse: 'report',
+  timeline: 'timeline',
+  'attack-events': 'attack-events',
+  'attack-timeline': 'attack-timeline',
+  'attack-path': 'attack-path',
+  report: 'report',
+}
+
+/** Where an old case address goes: its task's step, or the file's evidence panel; a case in
+ *  no task (before Q112) has nowhere to be analysed, so its customer's page, to move it. */
+async function caseAddress(caseId, step) {
+  try {
+    const m = await getCase(caseId)
+    if (!m.project_id) return m.company_id ? `#/customers/${m.company_id}` : '#/tasks'
+    const base = `#/tasks/${m.company_id}/${m.project_id}`
+    const to = CASE_STEP_TO_TASK[step]
+    return to ? `${base}/${to}` : `${base}/cases/${encodeURIComponent(caseId)}`
+  } catch {
+    return '#/tasks'
+  }
 }
 
 function parseHash() {
@@ -143,7 +163,7 @@ export default function App() {
     const go = (hash) => window.location.replace(hash)
     if (page === 'result') {
       const { caseId, findingKey } = splitResult(param)
-      if (!caseId) go('#/cases')
+      if (!caseId) go('#/tasks')
       else if (findingKey) go(`#/finding/${caseId}/${encodeURIComponent(findingKey)}`)
       else go(`#/case/${caseId}`)
     }
@@ -151,15 +171,24 @@ export default function App() {
       const [caseId, tab] = param.split('/')
       const step =
         page === 'reports' ? REPORTS_TAB_STEP[tab] : page === 'timeline' ? 'timeline' : 'attack-path'
-      go(caseId ? `#/case/${caseId}${step ? `/${step}` : ''}` : '#/cases')
+      go(caseId ? `#/case/${caseId}${step ? `/${step}` : ''}` : '#/tasks')
     }
-    if (page === 'case' && !param) go('#/cases')
+    if (page === 'cases') go('#/tasks')
+    if (page === 'case' && !param) go('#/tasks')
+    let dead = false
     if (page === 'case' && param) {
       const [caseId, step] = param.split('/')
-      if (OLD_STEPS[step]) go(`#/case/${caseId}/${OLD_STEPS[step]}`)
+      caseAddress(caseId, step).then((hash) => !dead && go(hash))
     }
+    // A task's page was #/customers/<co>/projects/<pj>, and its figures #/dashboard/<co>/<pj>.
+    const parts = param.split('/')
+    if (page === 'customers' && parts[1] === 'projects' && parts[2]) go(`#/tasks/${parts[0]}/${parts[2]}`)
+    if (page === 'dashboard' && parts[1]) go(`#/tasks/${parts[0]}/${parts[1]}`)
     if (page === 'finding' && !splitResult(param).findingKey) go('#/findings')
     if (page === 'upload') go('#/tasks/new')
+    return () => {
+      dead = true
+    }
   }, [page, param])
 
   const placeholder = MENU.find((it) => it.route === page && it.ready === false)
@@ -179,8 +208,7 @@ export default function App() {
     <UserContext.Provider value={user}>
     <div className="app">
       <Sidebar
-        active={page === 'case' ? 'cases' : page === 'finding' ? 'findings'
-          : page === 'customers' && param.includes('/projects/') ? 'tasks' : page}
+        active={page === 'finding' ? 'findings' : page}
         counts={{ findings: openFindings }}
         user={user}
         onLogout={signOut}
@@ -188,24 +216,25 @@ export default function App() {
 
       <main className="layout">
         {page === 'dashboard' && (
-          // #/dashboard, #/dashboard/<customer> or #/dashboard/<customer>/<project>
-          <Overview companyId={param.split('/')[0] || null} projectId={param.split('/')[1] || null} />
+          // #/dashboard or #/dashboard/<customer>; a task's figures are on its page (Q-T1).
+          <Overview companyId={param.split('/')[0] || null} />
         )}
-        {page === 'tasks' && <Tasks openNew={param === 'new'} key={param} />}
+        {page === 'tasks' && (!param || param === 'new') && <Tasks openNew={param === 'new'} key={param} />}
+        {page === 'tasks' && param && param !== 'new' && (() => {
+          // #/tasks/<customer>/<project>[/<step>[/<case id>]]: keyed by the task only, so moving
+          // between steps, or opening a file's panel, keeps the page in place.
+          const [co, pj, step, cid] = param.split('/')
+          return (
+            <TaskPage companyId={co} projectId={pj} stepId={step || null}
+                      caseId={step === 'cases' && cid ? decodeURIComponent(cid) : null} key={`${co}/${pj}`} />
+          )
+        })()}
         {page === 'findings' && <Findings param={param || null} key={param} />}
         {page === 'customers' && !param && <Customers />}
-        {page === 'customers' && param && (
-          // #/customers/<id> or #/customers/<id>/projects/<project id>
-          <CustomerDetail companyId={param.split('/')[0]} projectId={param.split('/')[2]} key={param} />
+        {page === 'customers' && param && !param.includes('/projects/') && (
+          <CustomerDetail companyId={param.split('/')[0]} key={param} />
         )}
-        {page === 'cases' && <Cases />}
         {page === 'reports' && !param && <Reports />}
-        {page === 'case' && param && (
-          // #/case/<case>/<step>. Keyed by the case only, so moving between
-          // steps keeps the page - and a running analysis - in place.
-          <CaseFlow caseId={param.split('/')[0]} stepId={param.split('/')[1] || null}
-                    key={param.split('/')[0]} />
-        )}
         {page === 'finding' && splitResult(param).findingKey && (
           <FindingDetail {...splitResult(param)} key={param} />
         )}
