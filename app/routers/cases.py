@@ -495,6 +495,23 @@ def get_case_graph(case_id: str):
     return case_views.attack_path(case_id)
 
 
+@router.get("/{case_id}/graph/edge")
+async def get_case_graph_edge(
+    case_id: str,
+    src: str = Query(..., min_length=1, max_length=300, description="the edge's `from`, as /graph names it"),
+    dst: str = Query(..., min_length=1, max_length=300, description="the edge's `to`, as /graph names it"),
+):
+    """What happened on one edge of the attack graph: each kind of event on it, in the order it
+    first happened (the Explore view's side panel). The confirmed groups only, as /graph; empty,
+    with `undecided`, until every suggestion is decided."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Case not found")
+    if not case_views.holds_findings(manifest):
+        raise HTTPException(409, f"Case is not ready yet (status: {manifest.get('status')})")
+    return await asyncio.to_thread(case_views.edge_story, case_id, src, dst)
+
+
 @router.post("/{case_id}/lifecycle")
 async def change_lifecycle(case_id: str, request: Request, body: dict = Body(...)):
     """One status change or assignment on a tracked finding (lifecycle.py).

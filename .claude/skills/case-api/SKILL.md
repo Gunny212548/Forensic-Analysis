@@ -110,7 +110,15 @@ GET  /api/cases/{id}/graph                   the Attack path step: db.build_grap
                                              risk_scores of the confirmed groups;
                                              empty, with `undecided`, until every
                                              suggestion is decided (gotcha #10);
-                                             edges to the computer reached (#80)
+                                             edges to the computer reached (#80); each
+                                             edge's first / last time and `keys` (the
+                                             finding groups behind it)
+GET  /api/cases/{id}/graph/edge?src=&dst=    what happened on one edge (the Explore
+                                             panel): `summary` by kind of event in the
+                                             order each first happened, `total` distinct
+                                             events (db.edge_events) - no event list (the
+                                             user, 2026-11-23); confirmed groups only,
+                                             `undecided` as /graph
 POST /api/cases/{id}/analyze                 db.build_graph (SQL) of the confirmed
                                              groups + SQL top-N distinct → the
                                              LLM (Ollama now) for the narrative,

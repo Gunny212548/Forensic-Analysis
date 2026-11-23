@@ -755,6 +755,101 @@
   .ag-label.ag-medium text, .ag-arrow.ag-medium path { fill: var(--info); }
   .ag-label.ag-low text, .ag-arrow.ag-low path { fill: var(--text-2); }
 
+  /* The attack graph's Explore view (AttackGraphExplore.jsx): the same graph on a React Flow
+     canvas, never exported. Same role and level colours as the SVG, every one a token. */
+  .agx-hint { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 12px; }
+  .agx-wrap { position: relative; height: min(72vh, 760px); min-height: 420px; overflow: hidden;
+    background: var(--panel); border: 1px solid var(--panel-border); border-radius: 4px; }
+  .agx-wrap .agx-flow { background: var(--panel); font-family: var(--sans); color: var(--text); }
+  .agx-wrap .agx-bg { color: var(--panel-border); }
+  .agx-node { display: flex; align-items: flex-start; gap: 10px; width: 220px; padding: 10px 12px;
+    background: var(--panel); border: 1px solid var(--panel-border); border-radius: 8px;
+    box-shadow: 0 1px 3px var(--shadow); cursor: pointer; transition: opacity .15s, box-shadow .15s; }
+  .agx-node:hover, .agx-node.is-focus { box-shadow: 0 4px 14px var(--shadow); }
+  .react-flow__node.selected .agx-node { box-shadow: 0 0 0 2px var(--text-2), 0 4px 14px var(--shadow); }
+  .agx-node.is-dim { opacity: .3; }
+  .agx-source { border-left: 3px solid var(--danger); }
+  .agx-pivot { border-left: 3px solid var(--warn); }
+  .agx-sink { border-left: 3px solid var(--info); }
+  .agx-disc { flex: 0 0 auto; width: 34px; height: 34px; padding: 6px; border-radius: 50%; border: 2px solid;
+    fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .agx-source .agx-disc, .agx-disc.agx-source { background: var(--danger-tint); border-color: var(--danger); stroke: var(--danger); }
+  .agx-pivot .agx-disc, .agx-disc.agx-pivot { background: var(--warn-tint); border-color: var(--warn); stroke: var(--warn); }
+  .agx-sink .agx-disc, .agx-disc.agx-sink { background: var(--info-tint); border-color: var(--info); stroke: var(--info); }
+  .agx-disc.agx-source, .agx-disc.agx-pivot, .agx-disc.agx-sink { border-left-width: 2px; }
+  .agx-node-text { min-width: 0; flex: 1; }
+  .agx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .agx-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .agx-callout { display: inline-block; margin-top: 6px; padding: 1px 8px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600; color: var(--on-solid); }
+  .agx-callout.ag-callout-feed { background: var(--danger); }
+  .agx-callout.ag-callout-ext { background: var(--warn); }
+  .agx-wrap .agx-handle { width: 6px; height: 6px; min-width: 0; min-height: 0; border: 0; background: var(--panel-border); opacity: 0; }
+  .agx-edge { transition: opacity .15s; }
+  .agx-edge.is-dim { opacity: .12; }
+  .agx-wrap .react-flow__edge-textbg { stroke: var(--panel-border); stroke-width: 1; }
+  .agx-wrap .agx-controls { border: 1px solid var(--panel-border); border-radius: 4px; overflow: hidden; box-shadow: none; }
+  .agx-wrap .agx-controls button { background: var(--panel); border-bottom: 1px solid var(--line); color: var(--text); }
+  .agx-wrap .agx-controls button:hover { background: var(--subtle); }
+  .agx-wrap .agx-controls button svg { fill: currentColor; }
+  .agx-wrap .agx-minimap { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 4px; }
+  .agx-wrap .agx-minimap .react-flow__minimap-mask { fill: var(--subtle); fill-opacity: .7; }
+  .agx-legend { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; font-size: 11.5px; color: var(--text-2);
+    background: var(--panel); border: 1px solid var(--panel-border); border-radius: 4px; }
+  .agx-legend-row { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .agx-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .agx-legend-dot { width: 9px; height: 9px; border-radius: 50%; }
+  .agx-legend-line { width: 16px; height: 2px; border-radius: 1px; }
+  /* The side panel: inside the canvas, so the page around it does not move. */
+  .agx-panel { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; display: flex; flex-direction: column;
+    width: min(360px, 100%); background: var(--panel); border-left: 1px solid var(--panel-border);
+    box-shadow: -6px 0 18px var(--shadow); }
+  .agx-panel-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .agx-panel-titles { min-width: 0; flex: 1; font-size: 11.5px; }
+  .agx-panel-title { font-size: 13.5px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+  .agx-close { all: unset; cursor: pointer; font-size: 20px; line-height: 1; padding: 2px 8px; border-radius: 3px; color: var(--text-2); }
+  .agx-close:hover { background: var(--subtle); color: var(--text); }
+  .agx-close:focus-visible { outline: 2px solid var(--accent); }
+  .agx-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; }
+  .agx-path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .agx-row { display: flex; align-items: center; gap: 8px; }
+  .agx-tags { flex-wrap: wrap; }
+  .agx-count { color: var(--text-2); font-family: var(--mono); font-size: 11.5px; }
+  .agx-label-text { color: var(--text); line-height: 1.5; overflow-wrap: anywhere; }
+  .agx-kv { display: flex; gap: 10px; }
+  .agx-kv > span:first-child { flex: 0 0 64px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .03em; padding-top: 1px; }
+  .agx-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  .agx-mono { font-family: var(--mono); }
+  .agx-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .agx-section { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .agx-h { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+  .agx-edge-row { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px;
+    border: 1px solid var(--panel-border); border-radius: 4px; }
+  .agx-edge-row:hover { background: var(--subtle); }
+  .agx-edge-row:focus-visible { outline: 2px solid var(--accent); }
+  .agx-edge-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .agx-edge-row-label { color: var(--text-2); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+  /* The edge panel: what happened on the edge (2026-11-23). */
+  .agx-panel.is-wide { width: min(460px, 100%); }
+  .agx-err { color: var(--danger); }
+  .agx-note { font-size: 11px; }
+  .agx-step-when { color: var(--text-2); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
+  .agx-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+  .agx-steps li { padding-left: 2px; }
+  .agx-steps li::marker { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .agx-step-head { display: flex; align-items: baseline; gap: 8px; color: var(--text); }
+  .agx-step-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
+  .agx-finding { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; }
+  .agx-finding-rule { color: var(--text); overflow-wrap: anywhere; }
+  .agx-decision { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: var(--subtle); color: var(--text-2); }
+  .agx-dec-accepted, .agx-dec-modified { background: var(--ok-tint); color: var(--ok); }
+  .agx-dec-rejected { background: var(--danger-tint); color: var(--danger); }
+  .agx-ai { color: var(--text); line-height: 1.5; font-size: 12px; overflow-wrap: anywhere; }
+  .agx-ai-tag { display: inline-block; margin-right: 4px; padding: 0 6px; border-radius: 3px; font-size: 10px; font-weight: 600;
+    background: var(--subtle); color: var(--text-2); vertical-align: 1px; }
+  @media (prefers-reduced-motion: reduce) { .agx-node, .agx-edge { transition: none; } }
+
   /* Result-page workspace: sidebar tabs + content pane, instead of one long scroll */
   .ws { display: flex; gap: 20px; align-items: flex-start; }
   .ws-nav { display: flex; flex-direction: column; gap: 2px; flex: 0 0 196px; position: sticky; top: 22px; }

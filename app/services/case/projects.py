@@ -309,14 +309,20 @@ def graph(company_id: str, project_id: str) -> dict:
         for e in graph["edges"]:
             k = (e["from"], e["to"])
             have = edges.get(k)
+            # `keys` are one case's finding groups (the case page's Explore panel reads them), so
+            # a project's edge does not carry them; its first / last span every case.
+            e = {x: v for x, v in e.items() if x != "keys"}
+            times = [t for t in (e.get("first"), e.get("last"), (have or {}).get("first"), (have or {}).get("last")) if t]
+            span = {"first": min(times), "last": max(times)} if times else {}
             if have is None or e["lvl"] > have["lvl"]:
                 merged = {**e, "cases": (have or {}).get("cases", []),
                           "count": e["count"] + ((have or {}).get("count") or 0),
-                          "rules": sorted(set(e["rules"]) | set((have or {}).get("rules", [])))}
+                          "rules": sorted(set(e["rules"]) | set((have or {}).get("rules", []))), **span}
                 edges[k] = merged
             else:
                 have["count"] += e["count"]
                 have["rules"] = sorted(set(have["rules"]) | set(e["rules"]))
+                have.update(span)
             if case not in edges[k]["cases"]:
                 edges[k]["cases"].append(case)
         for role, items in db.risk_scores(m["case_id"], keys=keys).items():

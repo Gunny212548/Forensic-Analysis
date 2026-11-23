@@ -184,6 +184,16 @@ export async function getGraph(caseId) {
   return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}/graph`), 'Could not load the attack graph')
 }
 
+/** What happened on one edge of the attack graph (`from` -> `to` as /graph names them): each
+ *  kind of event on it, in the order it first happened. */
+export async function getGraphEdge(caseId, src, dst) {
+  const q = new URLSearchParams({ src, dst })
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/graph/edge?${q}`),
+    'Could not load the events on this edge',
+  )
+}
+
 export async function getFindings(caseId) {
   return jsonOrThrow(
     await fetch(`/api/cases/${encodeURIComponent(caseId)}/findings`),

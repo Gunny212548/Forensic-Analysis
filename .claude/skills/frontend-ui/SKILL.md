@@ -186,6 +186,30 @@ mockup chain `198.51.100.66 -> rds01 -> fs01 / sql01`. The risk ranking under
 the graph still counts the address and each `DOMAIN\user` spelling apart - it
 feeds the narrative's prompt and was left alone.
 
+**The Explore view (2026-11-23, the user's choice).** On the case page's Attack path step
+(`CaseFlow.jsx` `GraphAndRisk`) the graph is shown only as **Explore** - the Diagram / Explore
+switch was removed the same day at the user's word, so the SVG above is no longer on the case
+page (`components/AttackGraphExplore.jsx`): the same `GET /graph` data on a React Flow canvas
+(`@xyflow/react` 12.12.1, pinned, bundled into the one chunk, ~190 kB gzip with it -
+`vite.config.js` `chunkSizeWarningLimit`). Only the case page has it; the project page and
+`ReportPanel` keep the SVG alone, and `svgExport.js` never sees the canvas. It adds nothing to
+the graph: cards with the SVG's role colours, icons and callouts (exported from
+`AttackGraph.jsx`), edges coloured by level with the first technique as their label; hover a
+node and the rest steps back, click a node for its about line and its edges in and out (each
+with its time span), click an edge for **what happened on it** (the user, 2026-11-23: "tell me
+what happened on the edge I clicked"): its level, first -> last time and how long, techniques,
+accounts, then from `GET /graph/edge` the kinds of event in the order each first happened
+(e.g. Sign-in failed x420 -> Sign-in succeeded x1, with programs, ports, accounts), the finding
+groups behind the edge (`keys`, from `GET /findings`: FD id linking to the finding page, rule,
+decision, and the AI's *What happened* - labelled AI, it explains, the decision is the badge,
+gotcha #72) - all as the API gave them; a kind with no `action` (firewall lines) reads
+"Traffic". No list of the events themselves: it was built and taken out the same day at the
+user's word - the finding page holds them. The layout is its own, deterministic: layers by longest path (a chain gets as many
+columns as it has steps, where the SVG has three roles), barycenter ordering, and an edge that
+skips columns gets a lane of placeholders and is routed through it rather than under the cards
+between. A dragged node keeps its place; its edges then draw as a plain curve. Styles are
+`.agx-*` in `styles.css`, every colour a token.
+
 Two things the rewrite changed on purpose:
 - **`escapeHtml()` is gone.** The old page concatenated `innerHTML`, so every
   filename, company name and rule description had to be escaped by hand. The

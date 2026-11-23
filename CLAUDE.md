@@ -247,7 +247,9 @@ strands nothing. Every check and the parity baseline gave the same answers on 2.
 - **Say a figure once on a page**, and the dashboard counts as the case page counts.
 - The attack graph is a **static SVG with no library** - it is screenshotted into reports:
   columns by role, edge labels anchored past the source node, a node says only what the
-  evidence does (gotchas #10, #80).
+  evidence does (gotchas #10, #80). The case page's Attack path step shows it only as
+  **Explore** (`AttackGraphExplore.jsx`, `@xyflow/react`): the same graph on a canvas to drag,
+  zoom and click through - never exported; the project page and the report keep the SVG (2026-11-23).
 - No `window.prompt()` / `alert()`; never gate a submit button on React state that autofill
   feeds (Chrome fills without input events).
 - Two instances on `localhost` share the `fa_session` cookie across ports and log each other
