@@ -18,6 +18,9 @@ export default defineConfig({
     // One chunk. The whole app is ~1500 lines and an analyst opens it over a
     // LAN or an air-gapped host - a dozen small requests buy nothing here,
     // and a single file is easier to reason about when the page has to work.
+    // The attack graph's Explore view (@xyflow/react) took it from ~430 kB to ~620 kB
+    // (~190 kB gzip); still one file, so the warning starts above that.
+    chunkSizeWarningLimit: 800,
     rollupOptions: {
       output: {
         manualChunks: undefined,

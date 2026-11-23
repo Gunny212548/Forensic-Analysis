@@ -7,7 +7,7 @@ import { Badge, BigTotal, FactTiles, Section, SummaryCard, TotalRow } from '../c
 import StepBar, { stepHref } from '../components/StepBar.jsx'
 import EventsTable from '../components/EventsTable.jsx'
 import ReviewPanel from '../components/ReviewPanel.jsx'
-import AttackGraph from '../components/AttackGraph.jsx'
+import AttackGraphExplore from '../components/AttackGraphExplore.jsx'
 import AttackTimelineView from '../components/AttackTimelineView.jsx'
 import MappingNote, { filesByLogSource } from '../components/Mapping.jsx'
 import Evidence from '../components/Evidence.jsx'
@@ -473,6 +473,8 @@ function AttackTimeline({ caseId }) {
 function GraphAndRisk({ caseId }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
+  // The case page shows the graph only as Explore (the user, 2026-11-23); the static SVG
+  // (AttackGraph.jsx) stays for the project page and the report.
   useEffect(() => {
     let alive = true
     getGraph(caseId)
@@ -496,7 +498,12 @@ function GraphAndRisk({ caseId }) {
     <>
       <div className="section-label">Attack graph</div>
       {data.graph?.edges?.length ? (
-        <AttackGraph graph={data.graph} />
+        <>
+          <div className="agx-hint">
+            <span className="muted">Drag, zoom, hover a node to follow its edges, click for details.</span>
+          </div>
+          <AttackGraphExplore graph={data.graph} caseId={caseId} />
+        </>
       ) : (
         <Empty>No edges - no confirmed attack event links two entities.</Empty>
       )}

@@ -35,10 +35,10 @@ const TECH_W = 7 // IBM Plex Mono 600 at 11px
 const TEXT_W = 6.1 // IBM Plex Sans at 11px, a little generous
 const PILL_CHAR_W = 6.3 // IBM Plex Sans 600 at 10.5px, a little generous
 
-const ROLE = ['source', 'pivot', 'sink']
+export const ROLE = ['source', 'pivot', 'sink']
 const ROLE_HEAD = ['SOURCES', 'PIVOTS (SOURCE + SINK)', 'SINKS']
-const LEVELS = ['critical', 'high', 'medium', 'low']
-const levelOf = (e) => (LEVELS.includes(e.level) ? e.level : 'low')
+export const LEVELS = ['critical', 'high', 'medium', 'low']
+export const levelOf = (e) => (LEVELS.includes(e.level) ? e.level : 'low')
 const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 // A label as at most two lines of `n` characters, broken at a space when one is near.
 function wrap(s, n) {
@@ -49,7 +49,7 @@ function wrap(s, n) {
 }
 
 // 24 x 24 stroke icons, drawn in the circle (icons.jsx's style).
-const ICONS = {
+export const ICONS = {
   address: (
     <>
       <path d="M12 21s-6-5.6-6-11a6 6 0 1 1 12 0c0 5.4-6 11-6 11z" />
@@ -126,7 +126,7 @@ function layout(edges) {
 
 /** The callout under a node - what the evidence says that matters to the path, in one bubble
  *  pointing at it: red when a feed lists the address, amber when it is only external. */
-function callout(node) {
+export function callout(node) {
   const parts = []
   const why = []
   if (node.external) {

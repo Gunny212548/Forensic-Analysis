@@ -902,19 +902,9 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) ->
         rows = con.execute(
             f"""
             SELECT src, dst, dst_host, rid, username,
-                   max(lvl), count(*), arg_min(mitre, row_id), min(row_id)
-            FROM (
-                SELECT coalesce(hs.host, r.srcip)                           AS src,
-                       coalesce(hd.host, r.dstip, r.hostname, r.username)  AS dst,
-                       hd.host IS NOT NULL OR (r.dstip IS NULL AND r.hostname IS NOT NULL) AS dst_host,
-                       f.rid, r.username, f.lvl, f.mitre, r.row_id
-                FROM findings f
-                JOIN raw_events r USING (row_id)
-                LEFT JOIN host_addr hs ON hs.addr = r.srcip
-                LEFT JOIN host_addr hd ON hd.addr = r.dstip
-                WHERE r.srcip IS NOT NULL{kept}
-            )
-            WHERE dst IS NOT NULL AND src <> dst
+                   max(lvl), count(*), arg_min(mitre, row_id), min(row_id),
+                   min(ts), max(ts), list(DISTINCT fkey ORDER BY fkey)
+            FROM ({_graph_rows_sql(con, kept)})
             GROUP BY src, dst, dst_host, rid, username
             ORDER BY 1, 2, 4, 5 NULLS FIRST
             """
@@ -929,10 +919,20 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) ->
     # parallel lines between the same two nodes.
     pairs: dict[tuple[str, str], dict[str, dict]] = {}
     accounts_of: dict[tuple[str, str], dict[str, dict[str, int]]] = {}
+    # When each pair's events happened, and the finding groups behind it (finding_key) - the
+    # side panel of the Explore view opens those groups (2026-11-23).
+    span: dict[tuple[str, str], list] = {}
+    keys_of: dict[tuple[str, str], set[str]] = {}
     hosts = set(own.values())
-    for src, dst, dst_host, rid, user, lvl, n, mitre, first in rows:
+    for src, dst, dst_host, rid, user, lvl, n, mitre, first, ts_min, ts_max, fkeys in rows:
         if dst_host:
             hosts.add(dst)
+        s = span.setdefault((src, dst), [None, None])
+        if ts_min is not None and (s[0] is None or ts_min < s[0]):
+            s[0] = ts_min
+        if ts_max is not None and (s[1] is None or ts_max > s[1]):
+            s[1] = ts_max
+        keys_of.setdefault((src, dst), set()).update(fkeys or [])
         h = pairs.setdefault((src, dst), {}).setdefault(
             rid, {"rid": rid, "lvl": lvl, "n": 0, "mitre": list(mitre or []), "first": first})
         h["lvl"] = max(h["lvl"], lvl)
@@ -975,6 +975,9 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) ->
             # A spray's edge holds hundreds: the ten with most events, and how many there were.
             "accounts": accounts[:10],
             "account_count": len(accounts),
+            "first": _fmt_ts(span[(src, dst)][0]) or None,
+            "last": _fmt_ts(span[(src, dst)][1]) or None,
+            "keys": sorted(keys_of.get((src, dst), ())),
         })
 
     # Most severe first, so if a busy case overflows the edge budget it is
@@ -995,6 +998,66 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) ->
               **node_facts(n, n in targets and n not in hosts, listed.get(n), addresses.get(n))}
              for n in names]
     return {"nodes": nodes, "edges": edges}
+
+
+def _graph_rows_sql(con, kept: str) -> str:
+    """One row per (finding, event) the attack graph draws, with the edge it belongs to: `src`
+    and `dst` as build_graph names them (an address as its host when host_addr ties it to one,
+    gotcha #80) and the finding's key (`fkey`, finding_key's spelling). Needs host_addr
+    (_host_addresses) and, with `kept`, kept_keys (_kept_sql) in the connection."""
+    k_src, k_user = entity_sql(con)
+    return f"""
+        SELECT * FROM (
+            SELECT coalesce(hs.host, r.srcip)                           AS src,
+                   coalesce(hd.host, r.dstip, r.hostname, r.username)  AS dst,
+                   hd.host IS NOT NULL OR (r.dstip IS NULL AND r.hostname IS NOT NULL) AS dst_host,
+                   f.rid, r.username, f.lvl, f.mitre, r.row_id, r.ts,
+                   f.rid || '|' || coalesce({k_src}, '') || '|' || coalesce({k_user}, '') AS fkey
+            FROM findings f
+            JOIN raw_events r USING (row_id)
+            LEFT JOIN host_addr hs ON hs.addr = r.srcip
+            LEFT JOIN host_addr hd ON hd.addr = r.dstip
+            WHERE r.srcip IS NOT NULL{kept}
+        )
+        WHERE dst IS NOT NULL AND src <> dst"""
+
+
+def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None) -> dict:
+    """What happened on one edge of the attack graph (src -> dst as build_graph names them):
+    each kind of event on it, in the order it first happened, with the programs, ports,
+    accounts and verdicts it carried. With `keys`, only those finding groups (the confirmed
+    ones, as build_graph is drawn). {"total": distinct events, "summary": [...]}."""
+    if not db_path(case_id).exists() or keys == []:
+        return {"total": 0, "summary": []}
+    con = connect(case_id, read_only=True)
+    try:
+        kept = _kept_sql(con, keys)
+        _host_addresses(con)
+        con.execute(
+            f"CREATE OR REPLACE TEMP TABLE edge_rows AS SELECT DISTINCT row_id FROM ({_graph_rows_sql(con, kept)}) "
+            "WHERE src = ? AND dst = ?", [src, dst])
+        total = con.execute("SELECT count(*) FROM edge_rows").fetchone()[0]
+        steps = con.execute(
+            """
+            SELECT r.action, count(*), min(r.ts), max(r.ts),
+                   list(DISTINCT r.program ORDER BY r.program) FILTER (WHERE r.program IS NOT NULL),
+                   list(DISTINCT r.dstport ORDER BY r.dstport) FILTER (WHERE r.dstport IS NOT NULL),
+                   count(DISTINCT r.username),
+                   list(DISTINCT r.verdict ORDER BY r.verdict) FILTER (WHERE r.verdict IS NOT NULL)
+            FROM edge_rows e
+            JOIN raw_events r USING (row_id)
+            GROUP BY r.action
+            ORDER BY min(r.ts) NULLS LAST, r.action NULLS LAST
+            """).fetchall()
+    finally:
+        con.close()
+    summary = [{"event": EVENT_TYPES.get(a, a) if a else None, "action": a, "count": n,
+                "first": _fmt_ts(t0) or None, "last": _fmt_ts(t1) or None,
+                "programs": (progs or [])[:5], "program_count": len(progs or []),
+                "ports": (ports or [])[:8], "port_count": len(ports or []),
+                "account_count": users, "verdicts": verdicts or []}
+               for a, n, t0, t1, progs, ports, users, verdicts in steps]
+    return {"total": total, "summary": summary}
 
 
 def _host_addresses(con) -> dict[str, str]:

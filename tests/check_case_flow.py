@@ -267,6 +267,33 @@ def main() -> int:
                 ok &= n.get("kind") in ("account", "host") and \
                     (n.get("about") or "").split(" · ")[0] == n.get("kind")
         check(ok, f"every node names its kind and, for an address, internal or external ({nodes[:3]})")
+
+        print("what happened on one edge (/graph/edge, the Explore view's panel)")
+        edges = body.get("graph", {}).get("edges") or []
+        keys = {f_["key"] for f_ in fs}
+        check(all(e.get("first") and e.get("last") and e["first"] <= e["last"] and e.get("keys")
+                  and set(e["keys"]) <= keys for e in edges),
+              "every edge says when it happened and names the confirmed groups behind it")
+        e0 = edges[0]
+        page = c.get(f"/api/cases/{Z}/graph/edge", params={"src": e0["from"], "dst": e0["to"]}).json()
+        # The edge's own events, each once: a finding row per rule, so an event two rules matched
+        # counts twice in the edge's `count` and once here.
+        flagged = c.get(f"/api/cases/{Z}/events", params={"only_flagged": "true", "limit": 1000}).json()["events"]
+        once = {r["row_id"] for r in flagged if r["rid"] in e0["rules"]}
+        check(page["undecided"] == 0 and 0 < page["total"] <= e0["count"] and page["total"] <= len(once),
+              f"{e0['from']} -> {e0['to']}: {page['total']} events, each once ({e0['count']} rule matches)")
+        check(sum(s["count"] for s in page["summary"]) == page["total"]
+              and [s["first"] for s in page["summary"]] == sorted(s["first"] for s in page["summary"])
+              and page["summary"][0]["first"] == e0["first"]
+              and max(s["last"] for s in page["summary"]) == e0["last"],
+              f"...summed up by kind of event, in the order each first happened ({[s['event'] for s in page['summary']]})")
+        check("rows" not in page, "...and no event list (the user, 2026-11-23: no events section)")
+        none = c.get(f"/api/cases/{Z}/graph/edge", params={"src": e0["from"], "dst": "no-such-node"}).json()
+        check(none["total"] == 0 and not none["summary"], "an edge that is not drawn holds nothing")
+        check(c.get(f"/api/cases/{Z}/graph/edge", params={"src": e0["from"]}).status_code == 422,
+              "an edge needs both ends")
+        check(c.get("/api/cases/nope/graph/edge", params={"src": "a", "dst": "b"}).status_code == 404,
+              "/graph/edge of an unknown case is 404")
         check(c.get("/api/cases/nope/flow").status_code == 404, "/flow of an unknown case is 404")
         check(c.get("/api/cases/nope/graph").status_code == 404, "/graph of an unknown case is 404")
 

@@ -181,6 +181,16 @@ def attack_path(case_id: str) -> dict:
             "undecided": 0, "confirmed": len(confirmed)}
 
 
+def edge_story(case_id: str, src: str, dst: str) -> dict:
+    """What happened on one edge of the attack path, by kind of event (db.edge_events) - of the
+    confirmed groups only, as the graph is drawn. `undecided` while a suggestion is not
+    decided, and nothing then (the path waits for every decision)."""
+    confirmed, undecided = decided(case_id)
+    if undecided:
+        return {"undecided": undecided, "total": 0, "summary": []}
+    return {"undecided": 0, "from": src, "to": dst, **db.edge_events(case_id, src, dst, keys=confirmed)}
+
+
 def created_at(case_id: str, manifest: dict) -> str | None:
     """When the case's findings were created - the first time the rule
     engine finished on it (custody `processed`), else the upload time. MTTC
