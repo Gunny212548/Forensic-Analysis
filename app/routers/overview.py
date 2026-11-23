@@ -14,5 +14,5 @@ def get_overview(company_id: str | None = None, project_id: str | None = None):
         raise HTTPException(404, "Customer not found")
     # One investigation's dashboard (docs/specs/projects.md P2): a project is a customer's.
     if project_id is not None and (company_id is None or storage.load_project(company_id, project_id) is None):
-        raise HTTPException(404, "Project not found for this customer")
+        raise HTTPException(404, "Task not found for this customer")
     return overview.build(company_id, project_id)

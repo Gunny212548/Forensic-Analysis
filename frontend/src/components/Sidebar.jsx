@@ -19,7 +19,8 @@ export const NAV_GROUPS = [
     tone: 'accent',
     items: [
       { route: 'dashboard', label: 'Overview' },
-      { route: 'upload', label: 'Upload' },
+      // A task is a project of a customer; uploading happens in its panel (2026-11-23).
+      { route: 'tasks', label: 'Tasks' },
       { route: 'cases', label: 'Cases' },
       { route: 'findings', label: 'Findings' },
       { route: 'reports', label: 'Reports' },

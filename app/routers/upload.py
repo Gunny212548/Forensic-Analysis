@@ -83,7 +83,7 @@ def upload_log(
     # Asked before anything is created: a new customer must not be left behind by
     # an upload refused for want of a project.
     if not (project_id or project_name.strip()):
-        raise HTTPException(400, "A project is required - every case belongs to one investigation of its customer")
+        raise HTTPException(400, "A task is required - every case belongs to one investigation (task) of its customer")
 
     # FR-2.1: every case belongs to exactly one customer, so an upload without
     # one is refused here and not only greyed out in the UI - the API is also
@@ -110,7 +110,7 @@ def upload_log(
     if project_id:
         project = storage.load_project(company["company_id"], project_id)
         if project is None:
-            raise HTTPException(409, "Project not found for this customer")
+            raise HTTPException(409, "Task not found for this customer")
     elif project_name.strip():
         # Inline "add new project", idempotent by name like the customer.
         with storage.CREATE_LOCK:
@@ -120,7 +120,7 @@ def upload_log(
                 project = storage.create_project(company["company_id"], project_name, user["email"])
     # A closed investigation stays as it was reported (Q111): reopen it first.
     if storage.project_status(project) == storage.PROJECT_CLOSED:
-        raise HTTPException(409, f"Project \"{project['name']}\" is closed - reopen it to add evidence")
+        raise HTTPException(409, f"Task \"{project['name']}\" is closed - reopen it to add evidence")
 
     manifest = storage.create_case(
         original_filename=filename,

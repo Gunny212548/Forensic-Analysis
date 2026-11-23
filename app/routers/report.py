@@ -29,10 +29,10 @@ def _require(request: Request, action: str) -> dict:
 
 def _project(company_id: str, project_id: str) -> dict:
     if not (storage.valid_company_id(company_id) and storage.valid_project_id(project_id)):
-        raise HTTPException(404, "Project not found")
+        raise HTTPException(404, "Task not found")
     project = storage.load_project(company_id, project_id)
     if project is None or project.get("company_id", company_id) != company_id:
-        raise HTTPException(404, "Project not found")
+        raise HTTPException(404, "Task not found")
     return project
 
 

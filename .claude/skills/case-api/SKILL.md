@@ -27,7 +27,11 @@ GET  /api/companies/summary                  Customers page: open/closed cases (
                                              highest open severity, last
                                              activity (overview.customers())
 GET  /api/companies/{id}/projects            the customer's projects with status and
-                                             what each holds, Open first (projects.py)
+                                             what each holds, its question and last
+                                             activity, Open first (projects.py)
+GET  /api/projects                           every customer's projects in one list,
+                                             each naming its customer - the Tasks page
+                                             (a project is a "task" on screen, 2026-11-23)
 POST .../projects/{pj}/close | reopen        manager / admin; close only when every
                                              case is processed and every suggestion
                                              decided (gotcha #75)
