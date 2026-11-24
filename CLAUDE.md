@@ -382,6 +382,10 @@ one; update that table whenever a step changes.
 - **There is no "incident"**: the collapsed finding (`rid|srcip|username`, gotcha #19) is the
   only unit, ids `FD-YYYY-seq`; grouping survives only as related findings.
 - **Every datum comes from an upload** - no live feed, integration or ingest API key.
+- **The Overview is called "Dashboard" on screen** (the user, 2026-11-24: "Overview ในความหมายของผมคือ
+  Dashboard") - the menu and the page title; the code (`Overview.jsx`, `overview.py`), `#/dashboard`,
+  `/api/overview` and the docs still say Overview. It is always **one customer's** - there is no Dashboard
+  of every customer together (the user, same day): with none chosen it shows a card per customer, each with its own figures, never summed.
 - **A project is called a "task" on screen** (the user, 2026-11-23, after ARTEX): the Tasks menu lists every
   customer's (`GET /api/projects`); "+ New task" opens the upload panel (`UploadPanel.jsx`), which makes the
   customer and the task from the first file; "+ Add evidence" on a task's page adds more. The Upload page is

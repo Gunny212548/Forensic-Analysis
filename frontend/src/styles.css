@@ -1214,3 +1214,87 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
   .up-err { color: var(--danger); font-size: 12px; }
   .up-formats summary { cursor: pointer; font-weight: 600; font-size: 12.5px; }
   .up-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); }
+
+/* The Dashboard's charts (pages/Overview.jsx Charts, 2026-11-24). Plain SVG and CSS; every
+   colour a token, so both themes hold. Marks thin, a 2px surface gap between stacked
+   segments, grid hairlines one step off the surface, text in text tokens only. */
+.ov-row-even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.ov-chart { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.ov-chart-plot { position: relative; }
+.ov-columns { width: 100%; height: auto; display: block; }
+.ov-grid { stroke: var(--line); stroke-width: 1; }
+.ov-tick { fill: var(--muted); font-size: 11px; font-family: var(--mono); }
+.ov-hit { fill: transparent; }
+.ov-band { fill: transparent; pointer-events: none; }
+.ov-band-on { fill: var(--subtle); }
+.ov-col-critical { fill: var(--danger); }
+.ov-col-high { fill: var(--warn); }
+.ov-col-medium { fill: var(--info); }
+.ov-col-low { fill: var(--low); }
+.ov-tip {
+  position: absolute; top: 4px; transform: translateX(-50%); pointer-events: none;
+  background: var(--panel); border: 1px solid var(--panel-border); border-radius: 8px;
+  box-shadow: 0 4px 14px var(--shadow); padding: 6px 10px; font-size: 12px; color: var(--text);
+  white-space: nowrap; z-index: 2;
+}
+.ov-tip i, .ov-legend i {
+  display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px;
+}
+.ov-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--text-2); }
+.ov-seg { display: flex; gap: 2px; height: 28px; }
+.ov-seg span {
+  border-radius: 4px; min-width: 6px; display: flex; align-items: center; padding-left: 8px;
+  font-size: 12px; font-weight: 600; color: var(--on-solid); overflow: visible; white-space: nowrap;
+}
+.ov-seg-confirmed { background: var(--danger); }
+.ov-seg-rejected { background: var(--low); }
+.ov-seg-undecided { background: var(--info); }
+.ov-hbars { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.ov-hbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 12px; align-items: center; }
+.ov-hbar-name { font-size: 13px; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-hbar-track { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ov-hbar-bar { flex: 1; min-width: 0; }
+.ov-hbar-fill { display: block; height: 12px; border-radius: 0 4px 4px 0; background: var(--info); min-width: 2px; }
+.ov-hbar-n { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ov-hbar-zero .ov-hbar-name, .ov-hbar-zero .ov-hbar-n { color: var(--muted); }
+.ov-hbar-zero .ov-hbar-fill { background: var(--panel-border); }
+@media (max-width: 900px) { .ov-row-even { grid-template-columns: minmax(0, 1fr); } }
+/* The Dashboard with no customer chosen: a card per customer, each with its own figures
+   (2026-11-24) - never one customer's added to another's. */
+.ov-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; }
+.ov-card {
+  display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; border-radius: 14px;
+  background: var(--panel); border: 1px solid var(--panel-border); color: var(--text);
+  text-decoration: none; box-shadow: 0 1px 2px var(--shadow); transition: border-color .15s, box-shadow .15s;
+}
+.ov-card:hover { border-color: var(--accent); box-shadow: 0 6px 18px var(--shadow); }
+.ov-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ov-card-head { display: flex; align-items: center; gap: 12px; }
+.ov-card-title { flex: 1; min-width: 0; }
+.ov-card-name { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ov-card-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ov-card-figs > div {
+  display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--subtle);
+}
+.ov-card-figs strong { font-size: 22px; font-weight: 600; line-height: 1.1; color: var(--tone, var(--text)); }
+.ov-card-figs span { font-size: 11px; color: var(--text-2); text-transform: uppercase; letter-spacing: .03em; }
+.ov-card-line { display: flex; flex-direction: column; gap: 6px; }
+.ov-card-label { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-2); }
+.ov-card-meter { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.ov-card-meter span { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
+.ov-card-facts { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: 13px; }
+.ov-card-facts dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .03em; padding-top: 2px; }
+.ov-card-facts dd { margin: 0; color: var(--text); min-width: 0; }
+.ov-card-more { margin-top: auto; font-size: 13px; font-weight: 600; color: var(--accent); text-align: right; }
+
+/* A chart's panel head, as the folding sections' (icon tile, title, line under it). */
+.ov-chart-panel { display: flex; flex-direction: column; }
+.ov-chart-head { display: flex; align-items: flex-start; gap: 12px; }
+.ov-chart-head h2 { margin: 0; }
+.ov-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ov-seg-rows { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.ov-seg-rows > div { display: flex; justify-content: space-between; color: var(--text); }
+.ov-seg-rows > div.muted { color: var(--muted); }
+.ov-seg-rows i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
+.ov-card-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+.ov-nowrap { white-space: nowrap; }

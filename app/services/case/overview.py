@@ -149,7 +149,7 @@ def _case_facts(case_id: str) -> dict:
         if aid is None:
             continue
         a = area_facts.setdefault(aid, {"total": {}, "new": {}, "open": 0, "open_lv": {}, "days": {},
-                                        "undecided": 0})
+                                        "days_lv": {}, "undecided": 0})
         c = areas.chip(f["level"])
         a["total"][c] = a["total"].get(c, 0) + 1
         if state.get(f["key"], {}).get("status", review.UNREVIEWED) == review.UNREVIEWED:
@@ -164,6 +164,8 @@ def _case_facts(case_id: str) -> dict:
         if f.get("ts_min"):
             day = str(f["ts_min"])[:10]
             a["days"][day] = a["days"].get(day, 0) + 1
+            # The Dashboard's chart splits the same days by level (2026-11-24).
+            a["days_lv"][(day, c)] = a["days_lv"].get((day, c), 0) + 1
 
     # What needs attention: a custody chain that no longer verifies, or whose last
     # integrity check failed (a later passing check clears it), and an altered
@@ -287,7 +289,7 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
     tech_customers: dict[str, set] = {}
     entity_agg: dict[tuple, dict] = {}
     area_agg = {aid: {"total": Counter(), "new": Counter(), "open": 0, "open_lv": Counter(),
-                      "days": Counter(), "undecided": 0, "cases": Counter()}
+                      "days": Counter(), "days_lv": Counter(), "undecided": 0, "cases": Counter()}
                 for aid in areas.AREA_IDS}
     created_days: Counter = Counter()      # (date, level) -> workflow findings created
     mttc_total, mttc_n = 0.0, 0
@@ -306,7 +308,8 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
     def customer_row(cid, name):
         return by_customer.setdefault(cid, {"company_id": cid, "name": name, "cases": 0, "ready": 0,
                                             "unreviewed": 0, "reviewable": 0, "open_cases": 0,
-                                            "open_max_lvl": None, "areas": Counter()})
+                                            "open_max_lvl": None, "areas": Counter(), "confirmed": 0,
+                                            "last_upload": None})
 
     for c in companies:
         customer_row(c["company_id"], c["name"])
@@ -324,6 +327,8 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
         customer = m.get("company_name") or "No customer"
         crow = customer_row(m.get("company_id"), customer)
         crow["cases"] += 1
+        if m.get("uploaded_at") and (crow["last_upload"] or "") < m["uploaded_at"]:
+            crow["last_upload"] = m["uploaded_at"]
         if m.get("status") == "ready":
             crow["ready"] += 1
         totals["cases"] += 1
@@ -387,6 +392,7 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
                 crow["open_max_lvl"] = lvl
         # The same per project (the customer's Overview lists its projects as the All
         # customers view lists customers): suggestions per area, and coverage below.
+        crow["confirmed"] += sum(d[review.ACCEPTED] + d[review.MODIFIED] for d in facts["rules"].values())
         prow = project_extra.setdefault(m.get("project_id"), {"areas": Counter(), "cov": {}})
         for aid, a in facts["areas"].items():
             crow["areas"][aid] += sum(a["total"].values())
@@ -430,6 +436,7 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
             agg["open"] += a["open"]
             agg["open_lv"].update(a["open_lv"])
             agg["days"].update(a["days"])
+            agg["days_lv"].update(a["days_lv"])
             agg["undecided"] += a["undecided"]
             agg["cases"][m["case_id"]] += sum(a["total"].values())
         for e in facts["entities"]:
@@ -550,6 +557,13 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
     # suggestions are mostly rejected is one to re-tune. Ties by rule id, so the list
     # does not reorder between loads.
     top_rules = []
+    # Every suggestion by the analyst's decision, the Dashboard's decisions bar - the
+    # same counts the top rules split per rule, so they add up to "reviewable".
+    decided = Counter()
+    for r in rule_agg.values():
+        decided.update(r["decisions"])
+    decisions = {"accepted": decided[review.ACCEPTED], "modified": decided[review.MODIFIED],
+                 "rejected": decided[review.REJECTED], "undecided": decided[review.UNREVIEWED]}
     for rid, r in sorted(rule_agg.items(), key=lambda x: (-sum(x[1]["decisions"].values()), x[0]))[:10]:
         d = r["decisions"]
         top_rules.append({"rid": rid, "label": rules.RULE_LABELS.get(rid, rid),
@@ -572,6 +586,26 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
             p["coverage"] = sorted((_coverage_row(company_id, agg["customer"], product, agg)
                                     for product, agg in extra["cov"].items()),
                                    key=lambda r: r["product_name"].lower())
+    # Where each task stands, the Dashboard's "Tasks by stage" (2026-11-24; "open cases by
+    # stage" of a SOC dashboard): from what the Tasks page already counts, not the task
+    # page's six steps - build_task reads every finding of every case, too slow for every task.
+    if project_id is not None:
+        task_rows = []
+    elif company_id is not None:
+        task_rows = project_rows
+    else:
+        from . import projects as projects_mod
+        task_rows = [r for c in companies for r in projects_mod.summary(c["company_id"])]
+    stage_count = Counter(task_stage(r) for r in task_rows)
+    # Each customer's own tasks, for its card on the Dashboard's customer list (2026-11-24) -
+    # one customer's figures beside another's, never added together.
+    for r in customer_rows:
+        mine = [t for t in task_rows if t.get("company_id") == r["company_id"]] if r["company_id"] else []
+        r["tasks"] = len(mine)
+        r["open_tasks"] = sum(1 for t in mine if t["status"] != "closed")
+        mine_stages = Counter(task_stage(t) for t in mine)
+        r["task_stages"] = {sid: mine_stages[sid] for sid, _ in TASK_STAGES if mine_stages[sid]}
+    task_stages = [{"id": sid, "name": name, "tasks": stage_count[sid]} for sid, name in TASK_STAGES]
     return {
         "generated_at": now.isoformat(),
         # What the page is scoped to, and what it can be scoped to.
@@ -598,7 +632,14 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
             "critical_undecided": critical_undecided,
             "failed_cases": totals["failed"],
             "awaiting_review": totals["awaiting_review"],
+            "tasks": len(task_rows), "open_tasks": sum(1 for r in task_rows if r["status"] != "closed"),
+            "confirmed": decisions["accepted"] + decisions["modified"],
         },
+        "decisions": decisions,
+        "task_stages": task_stages,
+        # The area trends added up and split by level, on the same axis (trend_days).
+        "trend_levels": {c: [sum(area_agg[aid]["days_lv"][(d, c)] for aid in areas.AREA_IDS) for d in trend_days]
+                         for c in areas.CHIPS},
         "failed_case": failed_case,
         "attention": attention,
         "review_case": review_case[0] if review_case else None,
@@ -630,6 +671,27 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
                                          "flagged_count", "uploaded_at", "size_bytes", "progress")}
                   for m in manifests],
     }
+
+
+# A task's stage on the Dashboard, in the order the work goes (gotcha #88's steps, folded):
+# no evidence, evidence not ready (being read, or failed), suggestions to decide, every one
+# decided (the report can be drafted), closed.
+TASK_STAGES = (("no-evidence", "No evidence yet"), ("evidence", "Evidence not ready"),
+               ("deciding", "Deciding attack events"), ("report", "Ready for the report"),
+               ("closed", "Closed"))
+
+
+def task_stage(row: dict) -> str:
+    """One of TASK_STAGES for a projects.summary row."""
+    if row.get("status") == "closed":
+        return "closed"
+    if not row.get("cases"):
+        return "no-evidence"
+    if (row.get("ready") or 0) < row["cases"]:
+        return "evidence"
+    if row.get("unreviewed"):
+        return "deciding"
+    return "report"
 
 
 def lvl_bucket(lvl: int | None) -> str | None:

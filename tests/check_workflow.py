@@ -453,6 +453,12 @@ def main() -> int:
                   and r["areas"] == {a["id"]: sum(a["total"].values()) for a in one["areas"] if sum(a["total"].values())},
                   f"{r['name']}'s row says what its own Overview says")
             check([x["company_id"] for x in one["by_customer"]] == [cid], "scoped, only that customer's row")
+            check(r["tasks"] == one["totals"]["tasks"] == len(storage.list_projects(cid))
+                  and r["open_tasks"] == one["totals"]["open_tasks"]
+                  and sum(r["task_stages"].values()) == r["tasks"]
+                  and r["confirmed"] == one["totals"]["confirmed"]
+                  and r["last_upload"] == one["totals"]["last_upload"],
+                  f"{r['name']}'s card: its tasks, stages, confirmed and last upload, as its own Dashboard")
         lv = {"critical": 5, "high": 4, "medium": 3, "low": 2, "informational": 1, None: 0}
         check([-lv[r["highest"]] for r in bc] == sorted(-lv[r["highest"]] for r in bc),
               "worst suggestion not decided first")
@@ -499,6 +505,38 @@ def main() -> int:
         check(all(r["undecided"] == sum(1 for x in every if x["rid"] == r["rid"]
                                         and x["review"]["status"] == "Unreviewed") for r in tr),
               "not decided as the cases say")
+
+        print("Dashboard: decisions, suggestions by day and level, tasks by stage (2026-11-24)")
+        dec = ov["decisions"]
+        check(sum(dec.values()) == ov["totals"]["reviewable"] and dec["undecided"] == ov["totals"]["unreviewed"],
+              f"the decisions add up to every suggestion, not decided as the To review figure ({dec})")
+        check(ov["totals"]["confirmed"] == dec["accepted"] + dec["modified"]
+              == sum(1 for x in every if x["review"]["status"] in ("Accepted", "Modified")),
+              "confirmed = accepted + modified, as the cases say")
+        tl = ov["trend_levels"]
+        check(set(tl) == set(areas_mod.CHIPS) and all(len(v) == len(ov["trend_days"]) for v in tl.values()),
+              "a series per level on the shared day axis")
+        check([sum(v[i] for v in tl.values()) for i in range(len(ov["trend_days"]))]
+              == [sum(a["trend"][i] for a in ar) for i in range(len(ov["trend_days"]))],
+              "split by level, each day adds up to the area trends")
+        ts = ov["task_stages"]
+        check([s["id"] for s in ts] == [sid for sid, _ in overview_mod.TASK_STAGES]
+              and sum(s["tasks"] for s in ts) == ov["totals"]["tasks"]
+              == sum(len(storage.list_projects(x["company_id"])) for x in storage.list_companies()),
+              f"every task in one stage ({[(s['id'], s['tasks']) for s in ts]})")
+        check(ov["totals"]["open_tasks"] == ov["totals"]["tasks"] - next(s["tasks"] for s in ts if s["id"] == "closed"),
+              "open tasks are the ones not closed")
+        check([overview_mod.task_stage(r) for r in (
+                  {"status": "closed", "cases": 2}, {"status": "open", "cases": 0},
+                  {"status": "open", "cases": 2, "ready": 1}, {"status": "open", "cases": 2, "ready": 2, "unreviewed": 3},
+                  {"status": "open", "cases": 2, "ready": 2, "unreviewed": 0})]
+              == ["closed", "no-evidence", "evidence", "deciding", "report"],
+              "a task's stage: closed, no evidence, evidence not ready, deciding, ready for the report")
+        for cid in (W, OTHER):
+            one = c.get("/api/overview", params={"company_id": cid}).json()
+            check(one["totals"]["tasks"] == len(one["by_project"])
+                  and sum(s["tasks"] for s in one["task_stages"]) == len(one["by_project"]),
+                  "scoped to one customer, its own tasks")
 
         print("Overview: top affected accounts name their computers and sources")
         from app.services.store import db as db_mod
