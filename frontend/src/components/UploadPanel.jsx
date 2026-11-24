@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { checkUpload, listCompanies, listProjects, putQuestion, uploadFile } from '../api.js'
+import { checkUpload, listCompanies, listProjects, uploadFile } from '../api.js'
 import { useAccess } from '../permissions.js'
 import { fmtBytes } from '../format.js'
 
@@ -36,7 +36,6 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
   const [newCompany, setNewCompany] = useState('')
   const [taskNames, setTaskNames] = useState([])
   const [name, setName] = useState('')
-  const [question, setQuestion] = useState('')
   const [note, setNote] = useState('')
   const [files, setFiles] = useState([]) // {id, file, pct, state: waiting|uploading|done|refused, msg}
   const [limits, setLimits] = useState(null)
@@ -104,7 +103,6 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
     // the ids it answers with. Until one succeeds the names are sent again - the server
     // finds a customer and a task by name, so a refused first file makes no second task.
     let ids = isNew ? null : { companyId: task.company_id, projectId: task.project_id }
-    let questionSaved = !isNew || !question.trim()
     let done = 0
     let refused = 0
     for (const f of files) {
@@ -123,15 +121,6 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
           onProgress: (p) => update(f.id, { pct: Math.round(p * 100) }),
         })
         ids = { companyId: data.company_id, projectId: data.project_id }
-        if (!questionSaved) {
-          try {
-            await putQuestion(data.case_id, { question: question.trim() })
-            questionSaved = true
-          } catch (err) {
-            setError(`The task was made, but its question was not saved: ${err.message}`)
-            questionSaved = true
-          }
-        }
         update(f.id, { state: 'done', pct: 100, msg: data.case_id })
         done += 1
       } catch (err) {
@@ -162,7 +151,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
             <h2 id="up-title">{isNew ? 'New task' : 'Add evidence'}</h2>
             <div className="subtitle">
               {isNew
-                ? 'One investigation of a customer: what it must answer, and the evidence to answer it with.'
+                ? 'One investigation of a customer, and its evidence files.'
                 : <>To <strong>{task.name}</strong> · {task.company_name}</>}
             </div>
           </div>
@@ -194,11 +183,6 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
                 <input id="up-name" type="text" placeholder="e.g. RDS01 intrusion" value={name} disabled={busy}
                        onChange={(e) => setName(e.target.value)} />
                 <span className="field-hint">How the team will find it in Tasks</span>
-              </div>
-              <div className="up-field">
-                <label htmlFor="up-question">Question <span className="muted">(optional now - the report needs it)</span></label>
-                <textarea id="up-question" value={question} disabled={busy} onChange={(e) => setQuestion(e.target.value)}
-                          placeholder="What the investigation must answer, e.g. Who entered RDS01 and where did they go?" />
               </div>
             </>
           )}

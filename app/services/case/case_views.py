@@ -77,10 +77,10 @@ def ingest_view(case_id: str, manifest: dict) -> dict:
 
 def ingest_warnings(manifest: dict) -> list[str]:
     """What the Ingest step lists under itself. Warnings, never blocks (D8, D9)."""
+    # No "no question recorded" warning: the question left the screens on 2026-11-24 (the user:
+    # "จะไม่มีในส่วนของ คำถาม"), so nothing on screen could answer it. PUT /question still takes
+    # one and the report draft shows "-" without it (not a gate since 2026-11-03, report.gate).
     out = []
-    if not investigation.answered(manifest):
-        # Not a gate since 2026-11-03 (the user; report.gate): the draft says "-" without one.
-        out.append("No question recorded for this investigation - the report draft will show '-' for it")
     if provenance.reprocess_needed(manifest):
         out.append("A declared time zone or clock offset has not been applied yet - re-process to apply it")
     for d in manifest.get("duplicate_of") or []:

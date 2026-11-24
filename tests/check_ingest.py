@@ -121,7 +121,7 @@ def main() -> int:
               "the processed line carries code and rule-set digests")
         check(method1.get("duckdb") and method1.get("profiles"), f"and DuckDB version and profiles ({method1.get('profiles')})")
         w = ingest(M)["warnings"]
-        check(any("No question" in x for x in w), "warning: no question recorded")
+        check(not any("No question" in x for x in w), "no warning for a question not recorded (off the screens)")
         check(any("3 events state no time zone" in x for x in w), "warning: 3 events assumed GMT+7")
         check(not any("provenance not recorded" in x for x in w), "no warning for where-from fields left empty")
         fl = c.get(f"/api/cases/{M}/flow").json()
@@ -156,7 +156,6 @@ def main() -> int:
         r = c.put(f"/api/cases/{L}/question", json={"question": "What did the firewall see?"})
         check(r.status_code == 200 and r.json()["scope"] == "case", "a case without a project: its own question")
         check("question" in actions(L), "and the change is a custody line of that case")
-        check(not any("No question" in x for x in ingest(M)["warnings"]), "the no-question warning is gone")
 
         print("provenance")
         bad = [({"source_timezone": "+7"}, 400, "a zone that is not +HH:MM"),

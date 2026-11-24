@@ -267,25 +267,10 @@ export async function getCustody(caseId) {
 }
 
 /** Re-hashes the preserved file server-side and records the check. */
-/** The Ingest step's own facts (story 3): question, provenance per evidence
+/** The Ingest step's own facts (story 3): provenance per evidence
  *  item, time settings applied, duplicates, reproducibility record, warnings. */
 export async function getIngest(caseId) {
   return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}/ingest`), 'Could not load the ingest record')
-}
-
-async function putJson(url, body, fallback) {
-  const resp = await fetch(url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  return jsonOrThrow(resp, fallback)
-}
-
-/** The question of the investigation the case belongs to (its project's, or
- *  its own without one). Only the fields sent change. */
-export async function putQuestion(caseId, body) {
-  return putJson(`/api/cases/${encodeURIComponent(caseId)}/question`, body, 'Could not save the question')
 }
 
 /** Send the suggestions that have no AI advice yet to the model again (triage.py, C-D4). */

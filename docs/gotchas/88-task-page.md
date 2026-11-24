@@ -13,8 +13,20 @@ page, and a case is only an evidence file.
   the Cases step is the cases' Ingest states, the worst first.
 - The Overview's third level is the task page's summary card and its folded "Task dashboard"
   (`Overview.jsx` `TaskOverview`); the Overview has two levels. The Cases menu is gone.
-- The question is edited through the first case's `PUT /cases/{id}/question`, which writes it on the
-  task (gotcha #58); before the first file the task's own question is shown.
+- **No question on screen** (the user, 2026-11-24: "จะไม่มีในส่วนของ คำถาม"): not in the New task
+  panel, the task page or the Tasks list, and no "No question recorded" warning (`case_views.ingest_warnings`).
+  `PUT /cases/{id}/question` and the project log stay; the report draft shows "-" without one.
+- Every Overview link to a case goes straight to its task (`Overview.jsx` `caseLinker`, from the
+  overview's `cases`, which carry `company_id` / `project_id`): an evidence problem or a failed file
+  opens its evidence panel, an area card / top rule / decision its task's Attack events.
+- **An edge's accounts are a set over its cases, never a sum** (2026-11-24): a Windows sign-in is
+  logged on the host and on the DC, so the same account is on one edge in two cases, spelled
+  `CORP\adm.hd` in one and `adm.hd@corp.local` in the other. The edge panel summed each case's count
+  (two cases with 1 and 2 accounts, one shared: 3, not 2) and `projects.graph` kept the most severe
+  case's accounts alone. Now `db.edge_events(with_accounts=True)` and `build_graph(tally_out=True)`
+  hand out the accounts themselves, keyed by `db.account_key`, and the task joins them; the label is
+  rebuilt from the joined set (`db.accounts_label`). Within one case the panel now counts as the
+  graph does too: spellings are one account, and the edge's own target is not one of them.
 - `GET /cases/{id}/flow`, `/graph` and `/graph/edge` stay for MCP and the checks; the UI no longer calls them.
 
 ## Traps

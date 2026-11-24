@@ -12,6 +12,21 @@ const SEV_TONE = { critical: 'danger', high: 'warn', medium: 'info', low: 'muted
 const ROLE_EN = { sources: 'source', destinations: 'destination', accounts: 'account' }
 const ROLE_ICON = { sources: 'server', destinations: 'globe', accounts: 'user' }
 
+/** Where a link to a case goes (gotcha #88): its task's step, or - no step - the file's
+ *  evidence panel on the task; a case in no task opens its customer's page, to move it into
+ *  one. Read from the overview's own case list, so no link goes through the old
+ *  #/case/<id> redirect (it asked the server for the case first). */
+function caseLinker(cases) {
+  const at = new Map((cases || []).map((m) => [m.case_id, m]))
+  return (caseId, step) => {
+    const m = at.get(caseId)
+    if (!m) return '#/tasks'
+    if (!m.project_id) return m.company_id ? `#/customers/${m.company_id}` : '#/tasks'
+    const base = `#/tasks/${m.company_id}/${m.project_id}`
+    return step ? `${base}/${step}` : `${base}/cases/${encodeURIComponent(caseId)}`
+  }
+}
+
 /** The Overview, redesigned 2026-10-19 at the user's request and laid out like
  *  SOCRadar's report since 2026-10-27 (CLAUDE.md). It answers three
  *  questions in this order: what is waiting for me (the attention row), how are
@@ -51,12 +66,13 @@ export default function Overview({ companyId }) {
   )
   // Drill-downs keep the customer this page is scoped to.
   const scope = data.company_id ? `&company_id=${encodeURIComponent(data.company_id)}` : ''
+  const caseHref = caseLinker(data.cases)
   const todo = [
     { n: t.critical_undecided, label: 'critical findings not decided',
       href: `#/findings/severity=critical&decision=Unreviewed${scope}` },
-    { n: t.failed_cases, label: 'cases failed', href: data.failed_case ? `#/case/${data.failed_case}/ingest` : '#/tasks' },
+    { n: t.failed_cases, label: 'cases failed', href: data.failed_case ? caseHref(data.failed_case) : '#/tasks' },
     { n: data.attention.length, label: 'evidence problems',
-      href: data.attention.length ? `#/case/${data.attention[0].case_id}/ingest` : '#/tasks' },
+      href: data.attention.length ? caseHref(data.attention[0].case_id) : '#/tasks' },
   ].filter((x) => x.n > 0)
   // Red when it is a critical finding nobody has decided, a failed case or tampered evidence.
   const bad = t.critical_undecided > 0 || t.failed_cases > 0 || data.attention.length > 0
@@ -153,7 +169,7 @@ export default function Overview({ companyId }) {
         <ul className="attn-alert" role="alert">
           {data.attention.slice(0, 5).map((a) => (
             <li key={`${a.case_id}|${a.reason}`}>
-              <a href={`#/case/${a.case_id}/ingest`}>{a.file}</a> <span className="cust-tag">{a.customer}</span> - {a.reason}
+              <a href={caseHref(a.case_id)}>{a.file}</a> <span className="cust-tag">{a.customer}</span> - {a.reason}
             </li>
           ))}
         </ul>
@@ -358,7 +374,7 @@ function coveragePeriod(r) {
  *  last event, how many days between them hold an event and the gaps - a quiet day
  *  can be a log not collected (NIST SP 800-92 §2.3), so it is read before trusting
  *  one. Under it, every file whose reading needs attention (the Ingest step's test). */
-function Coverage({ rows, attention }) {
+function Coverage({ rows, attention, caseHref }) {
   const gaps = (r) => {
     if (!r.gap_days) return 'none'
     const g = r.longest_gap
@@ -411,7 +427,7 @@ function Coverage({ rows, attention }) {
           <ul className="ov-attn-files">
             {attention.slice(0, 10).map((a, i) => (
               <li key={i}>
-                <a className="table-link" href={`#/case/${a.case_id}/ingest`}>{a.file}</a>
+                <a className="table-link" href={caseHref(a.case_id)}>{a.file}</a>
                 <span className="cust-tag cust-tag-after">{a.customer}</span> - {a.reason}
               </li>
             ))}
@@ -449,7 +465,7 @@ function Tactics({ tactics }) {
 /** The rules that suggested most, with what the analysts decided of their
  *  suggestions - a rule whose suggestions are mostly rejected is one to re-tune.
  *  A rule opens the case holding most of its suggestions, on Attack events. */
-function TopRules({ rules }) {
+function TopRules({ rules, caseHref }) {
   return (
     <Section icon="findings" tone="info" title="Top rules"
              sub="The rules that suggested most, and what analysts decided - many rejected is a rule worth re-tuning">
@@ -468,7 +484,7 @@ function TopRules({ rules }) {
                   <td className="ui-n">{i + 1}</td>
                   <td>
                     <div className="ui-main">
-                      <a className="table-link mono" href={`#/case/${r.case_id}/attack-events`}>{r.rid}</a> · {r.label}
+                      <a className="table-link mono" href={caseHref(r.case_id, 'attack-events')}>{r.rid}</a> · {r.label}
                     </div>
                     <div className="ui-sub">{r.customers.join(', ')}</div>
                   </td>
@@ -491,7 +507,7 @@ function TopRules({ rules }) {
  *  has not decided. Coloured by
  *  the worst level the area holds, grey and dimmed when it holds nothing. It
  *  opens the case holding most of them, on Attack events. */
-function OverviewArea({ area, days, all }) {
+function OverviewArea({ area, days, all, caseHref }) {
   const n = SEVS.reduce((k, s) => k + (area.total[s] || 0), 0)
   const worst = SEVS.find((s) => area.total[s])
   const levels = SEVS.filter((s) => area.total[s]).map((s) => `${fmtNum(area.total[s])} ${s}`)
@@ -500,7 +516,7 @@ function OverviewArea({ area, days, all }) {
     : `${levels.join(', ')} · ${area.undecided ? `${fmtNum(area.undecided)} not decided` : 'all decided'}`
   return (
     <AreaCard
-      href={area.case_id ? `#/case/${area.case_id}/attack-events` : undefined}
+      href={area.case_id ? caseHref(area.case_id, 'attack-events') : undefined}
       title={area.cases > 1 ? `${area.about} - in ${area.cases} cases; opens the one with the most` : area.about}
       icon={area.id}
       tone={SEV_TONE[worst] || 'muted'}
@@ -653,6 +669,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
     SEVS.map((s) => [s, data.areas.reduce((n, a) => n + (a.total[s] || 0), 0)]),
   )
   const scope = `&company_id=${encodeURIComponent(companyId)}&project_id=${encodeURIComponent(projectId)}`
+  const caseHref = caseLinker(data.cases)
   const sevAll = SEVS.reduce((n, s) => n + sevTotals[s], 0)
   const highest = SEVS.find((s) => sevTotals[s] > 0)
   const firstSeen = data.trend_days.map((d, i) => data.areas.reduce((n, a) => n + (a.trend[i] || 0), 0))
@@ -694,7 +711,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
       <Section icon="dashboard" tone="muted" title="Task dashboard" defaultOpen={false}
                sub="Evidence coverage, detection areas, ATT&CK tactics, severity, top affected, top rules, urgent findings, activity">
         <div className="ov ov-folded">
-          <Coverage rows={data.coverage || []} attention={data.attention_files || []} />
+          <Coverage rows={data.coverage || []} attention={data.attention_files || []} caseHref={caseHref} />
 
           <section aria-label="Detection areas">
             <div className="area-title">
@@ -703,7 +720,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
             </div>
             <div className="ui-area-grid">
               {data.areas.map((a) => (
-                <OverviewArea key={a.id} area={a} days={data.trend_days} all={sevAll} />
+                <OverviewArea key={a.id} area={a} days={data.trend_days} all={sevAll} caseHref={caseHref} />
               ))}
             </div>
           </section>
@@ -744,7 +761,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
             </div>
           </div>
 
-          <TopRules rules={data.top_rules || []} />
+          <TopRules rules={data.top_rules || []} caseHref={caseHref} />
 
           <Section
             icon="alert"
@@ -808,7 +825,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
               <ul className="activity ov-activity-list">
                 {data.recent.slice(0, 5).map((r, i) => (
                   <li key={i} className={`act-${r.level || 'muted'}`}>
-                    <a href={`#/case/${r.case_id}`}>{r.text}</a>
+                    <a href={caseHref(r.case_id, r.kind === 'upload' ? undefined : 'attack-events')}>{r.text}</a>
                     {r.customer && <span className="cust-tag cust-tag-after">{r.customer}</span>}
                     <div className="mono muted">{ago(r.ts)}</div>
                   </li>

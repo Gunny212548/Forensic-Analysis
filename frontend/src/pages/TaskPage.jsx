@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  changeProject, deleteProject, getIngest, getProjectDeletion, getProjectGraph, getProjectTimeline,
+  changeProject, deleteProject, getProjectDeletion, getProjectGraph, getProjectTimeline,
   getTaskFindings, getTaskFlow, getTaskGraphEdge, listCases, listCompanies, listProjects, renameProject,
 } from '../api.js'
 import { ago, fmtNum, fmtTime } from '../format.js'
 import { Empty, SeverityPill, StatusBadge } from '../components/common.jsx'
-import { Badge, Section } from '../components/cards.jsx'
+import { Badge } from '../components/cards.jsx'
 import StepBar, { taskStepHref } from '../components/StepBar.jsx'
 import EventsTable from '../components/EventsTable.jsx'
 import ReviewPanel from '../components/ReviewPanel.jsx'
 import AttackGraphExplore from '../components/AttackGraphExplore.jsx'
 import AttackTimelineView from '../components/AttackTimelineView.jsx'
 import EvidencePanel from '../components/EvidencePanel.jsx'
-import Question from '../components/Question.jsx'
 import ReportPanel from '../components/ReportPanel.jsx'
 import UploadPanel from '../components/UploadPanel.jsx'
 import { RiskTables } from '../components/RiskTables.jsx'
@@ -106,8 +105,10 @@ export default function TaskPage({ companyId, projectId, stepId, caseId }) {
         <TaskActions project={project} onAdd={() => setAdding(true)} onChange={changed} />
       </div>
 
-      <TaskQuestion project={project} cases={cases} onSaved={changed} />
-      <TaskOverview companyId={companyId} projectId={projectId} version={version} />
+      {/* Asked again when a file's status changes too: while files were processed the card kept
+          its first answer ("Files processed 3 / 5" beside a Cases list of five ready, 2026-11-24). */}
+      <TaskOverview companyId={companyId} projectId={projectId}
+                    version={`${version}|${cases.map((m) => m.status).join(',')}`} />
       <StepBar hrefOf={hrefOf} flow={flow} current={stepId} />
 
       {step && (
@@ -301,33 +302,6 @@ function TaskAttackPath({ project, hrefOf }) {
       <div className="section-label">Risk ranking, over the task&apos;s files</div>
       <RiskTables risk={data.risk || {}} />
     </>
-  )
-}
-
-/** The investigation's question, kept on the task (gotcha #58): edited through one of its
- *  cases' question route, which writes it on the task. Before the first file, the question
- *  given in the New task panel is shown. */
-function TaskQuestion({ project, cases, onSaved }) {
-  const first = cases[0]?.case_id
-  const [inv, setInv] = useState(null)
-  const [error, setError] = useState('')
-  const load = useCallback(() => {
-    if (!first) return
-    getIngest(first).then((d) => { setInv(d.investigation); setError('') }, (err) => setError(err.message))
-  }, [first])
-  useEffect(() => {
-    load()
-  }, [load])
-  const text = inv?.question?.question || project.question
-  return (
-    <Section icon="findings" tone={text ? 'info' : 'warn'} title="Question" defaultOpen={!text}
-             sub={text || 'No question recorded - the report draft will show "-" for it'}>
-      <div className="ing-body">
-        {error && <Empty>{error}</Empty>}
-        {!first && <Empty>The question can be written once the first file is in the task.</Empty>}
-        {first && inv && <Question caseId={first} investigation={inv} onSaved={() => { load(); onSaved() }} />}
-      </div>
-    </Section>
   )
 }
 

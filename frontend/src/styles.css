@@ -972,10 +972,8 @@
     .sidebar-user .link-button { margin: 0 0 0 auto; }
   }
 
-  /* The Ingest step's question (story 3, Question.jsx). */
+  /* A form's width (Users.jsx; it was the Ingest step's question form until 2026-11-24). */
   .ing-form { max-width: 820px; }
-  .ing-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
-  .ing-question { font-size: 14px; color: var(--text); white-space: pre-wrap; }
 
 /* Deleting a case (DeleteCase.jsx): the confirmation sits in the header. */
 button.danger { background: var(--danger); border-color: var(--danger); color: var(--on-solid); }
@@ -1188,7 +1186,6 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
   .seg button:focus-visible { outline: 2px solid var(--accent); }
   .seg-n { margin-left: 6px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
   .tasks-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  .tasks-question { max-width: 320px; color: var(--text-2); }
   .up-layer { position: fixed; inset: 0; z-index: 50; }
   /* The evidence panel (EvidencePanel.jsx): a file of a task, wider than the upload panel - its tables. */
   .up-sheet.ev-sheet { width: min(980px, 100%); }

@@ -47,7 +47,7 @@ export default function Tasks({ openNew = false }) {
         <div>
           <h1>Tasks</h1>
           <div className="subtitle">
-            One task is one investigation of a customer: its question, its cases, the analyst&apos;s decisions and
+            One task is one investigation of a customer: its evidence files, the analyst&apos;s decisions and
             its report.
           </div>
         </div>
@@ -89,7 +89,6 @@ export default function Tasks({ openNew = false }) {
                 <tr>
                   <th>Task</th>
                   <th>Customer</th>
-                  <th>Question</th>
                   <th>Status</th>
                   <th className="num">Cases</th>
                   <th>Decided</th>
@@ -107,7 +106,6 @@ export default function Tasks({ openNew = false }) {
                         <div className="cell-sub mono">{r.project_id}</div>
                       </td>
                       <td>{r.company_name}</td>
-                      <td className="tasks-question">{r.question || <span className="muted">No question yet</span>}</td>
                       <td>
                         <span className={`chip ${r.status === 'open' ? 'chip-info' : 'chip-ok'}`}>
                           {r.status === 'open' ? 'Open' : 'Closed'}

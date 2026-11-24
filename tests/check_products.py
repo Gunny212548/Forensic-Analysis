@@ -133,7 +133,6 @@ def unit() -> None:
 def end_to_end(scratch: Path) -> None:
     import duckdb
 
-    os.environ["DATA_DIR"] = str(scratch / "store")
     from app.services.detection import intel, rules
     from app.services.ingest import pipeline
     from app.services.store import db, storage
@@ -182,6 +181,9 @@ def main() -> int:
     sys.path.insert(0, args.repo)
     scratch = Path(args.scratch)
     scratch.mkdir(parents=True, exist_ok=True)
+    # Before anything imports app/: config reads DATA_DIR once, at import, and unit() imports it -
+    # set in end_to_end() it came too late, and the case went into the real store (2026-11-24).
+    os.environ["DATA_DIR"] = str(scratch / "store")
     unit()
     uc = scratch / "usecase"
     subprocess.run([sys.executable, str(Path(__file__).with_name("gen_usecase.py")), str(uc)],

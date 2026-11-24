@@ -158,7 +158,7 @@ def edge_story(company_id: str, project_id: str, src: str, dst: str) -> dict:
         keys = decisions[m["case_id"]][0]
         if not keys:
             continue
-        story = db.edge_events(m["case_id"], src, dst, keys=keys)
+        story = db.edge_events(m["case_id"], src, dst, keys=keys, with_accounts=True)
         if not story["total"]:
             continue
         total += story["total"]
@@ -176,8 +176,12 @@ def edge_story(company_id: str, project_id: str, src: str, dst: str) -> dict:
                 union = sorted(set(have[k]) | set(s[k]), key=str)
                 have[n] = max(have[n] + s[n] - len(set(have[k]) & set(s[k])), len(union))
                 have[k] = union[:5 if k == "programs" else 8]
-            # Accounts are counted per case; the same account in two cases is counted in each.
-            have["account_count"] += s["account_count"]
+            # One account however many cases saw it: a Windows sign-in is logged on the host and
+            # on the DC, so summing each case's count counted it twice (2026-11-24).
+            have["account_keys"] = sorted(set(have["account_keys"]) | set(s["account_keys"]))
+            have["account_count"] = len(have["account_keys"])
             have["verdicts"] = sorted(set(have["verdicts"]) | set(s["verdicts"]))
+    for s in merged.values():
+        del s["account_keys"]  # a spray holds hundreds; the panel shows the count
     summary = sorted(merged.values(), key=lambda s: (s["first"] is None, s["first"] or "", s["action"] or ""))
     return {"undecided": 0, "from": src, "to": dst, "total": total, "summary": summary, "cases": per_case}

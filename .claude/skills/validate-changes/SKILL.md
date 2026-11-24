@@ -7,6 +7,50 @@ description: Which test proves what in the forensic analyzer: every tests/check_
 
 Moved out of `CLAUDE.md` on 2026-11-04, word for word; `CLAUDE.md` keeps the one-line rules and the gotcha index. **Before changing code a gotcha names, read `docs/gotchas/NN-*.md`.** If this file and the code disagree, the code is the fact - fix this file (doc-keeper).
 
+## How to test without filling the disk (the user, 2026-11-24)
+
+Test runs had left 62 GB behind: a container, image and volume per branch (`forensic-tasks`,
+`forensic-alltest`, `forensic-ux`, ...) that were never removed, stores the parity uploads filled
+(one 4.5 GB, the others 35 GB together), and a 21 GB build cache. All of it was deleted on 2026-11-24,
+and the worktree copies with it. The rules since:
+
+1. **One test container: `forensic-dev`** (`docker-compose.dev.yml`, 127.0.0.1:8092), mounting the
+   main repo's `app/ tools/ tests/ docs/`. No container, image or worktree per branch. What it tests
+   is what the main working tree holds - check the branch first (another session may switch it).
+2. **Every check through `tests/run_checks.py`**: each check's scratch is deleted as soon as it ends,
+   its output printed only when it fails (`--keep` to read a failure's scratch). It refuses to run if a
+   `check_*.py` is not listed in it, so a new check is never silently skipped - give it its arguments there.
+   A check that writes into the real `DATA_DIR` fails there too: `check_products` did until 2026-11-24 (it
+   set `DATA_DIR` after `unit()` had imported the app, which reads it once - a "Products Co" case in
+   whatever store it ran in, 8091's included). Set `DATA_DIR` before the first `app` import.
+   ```bash
+   docker compose -p forensic-dev -f docker-compose.yml -f docker-compose.dev.yml up -d
+   docker exec -w /app forensic-dev-forensic-analyzer-1 python tests/run_checks.py        # all 21
+   docker exec -w /app forensic-dev-forensic-analyzer-1 python tests/run_checks.py ingest projects
+   docker compose -p forensic-dev -f docker-compose.yml -f docker-compose.dev.yml stop    # when done
+   ```
+3. **Stop it when the run is done** - a run takes ~7 min and ~6.7 GB of RAM while it lasts (DuckDB, the
+   same on the host); stopped, it takes none.
+4. **After a parity run, `down -v`** (`docker compose -p forensic-dev ... down -v`): its store is
+   throwaway, and the hundred uploads per run are what filled the disk. The account goes with it -
+   make one again before the next parity run (`tools/create_user.py`).
+5. **A check run on the host** puts its scratch in the session's scratchpad and deletes it after.
+   On the host `check_mcp` (Linux `flock`), `check_windows` / `check_windows_rules` (`evtx`,
+   `/opt/sigma`) fail for the host's reason - 3 SigmaHQ-4688 FAILs on 2026-11-24, the same on the
+   code before - and the host's DuckDB (1.5.5 that day) is not the pinned 2.0.0.
+6. **A rebuild (`--build`) only when `requirements.txt` / the Dockerfile changed**: the build cache was
+   pruned, so the next one downloads npm, pip and the SigmaHQ archive again.
+
+The image of 2026-11-24 was built at 4e0fbdd (story 6 round 2): it has `/opt/sigma`, DuckDB 2.0.0 and a
+`static/` of that commit - the UI is checked through `npm run dev` against 8092, not that bundle.
+
+**The figures of the full run on 2026-11-24** (branch `task-workspace` + that day's changes, 21 checks,
+all PASS): workflow 156, report 122, projects 91, mcp 70, windows_rules 69, google_login 67, authz 65,
+case_flow 56, windows 55, ingest 53, triage 50, jobs 45, auth 38, customer_isolation 32, products 31,
+profiles 29, firewall_rules 24, checkpoint_le 18, identify 17, manifest_atomic 5, rule_meta OK - 1,093
+`ok` lines. The 1,142 written down on 2026-11-23 was a total only and is not reconciled against these:
+compare a run with this table, check by check.
+
 ## Checks
 
 `tests/gen_usecase.py` generates a synthetic attack scenario whose every rule hit is
