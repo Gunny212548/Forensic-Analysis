@@ -308,12 +308,14 @@ inv = storage.create_project(CO, "Intrusion", "check")
 IV = inv["project_id"]
 
 
-def timed_case(rows: list[tuple[str, str, str, str, list[str]]]) -> str:
-    """A ready case of the Intrusion project: rows of (ts, rid, srcip, dstip, mitre)."""
-    cid = storage.create_case("t.log", "log", 1, company_id=CO, project=inv)["case_id"]
+def timed_case(rows: list[tuple], project: dict | None = None) -> str:
+    """A ready case of the Intrusion project (or `project`): rows of
+    (ts, rid, srcip, dstip, mitre[, username])."""
+    cid = storage.create_case("t.log", "log", 1, company_id=CO, project=project or inv)["case_id"]
     con = db.init(cid)
-    for i, (ts, rid, src, dst, mitre) in enumerate(rows):
-        con.execute("INSERT INTO raw_events (row_id, ts, srcip, dstip) VALUES (?, ?, ?, ?)", [i, ts, src, dst])
+    for i, (ts, rid, src, dst, mitre, *user) in enumerate(rows):
+        con.execute("INSERT INTO raw_events (row_id, ts, srcip, dstip, username) VALUES (?, ?, ?, ?, ?)",
+                    [i, ts, src, dst, user[0] if user else None])
         con.execute("INSERT INTO findings (row_id, rid, lvl, descr, mitre) VALUES (?, ?, 5, 'x', ?)", [i, rid, mitre])
     con.close()
     storage.update_case(cid, status="ready")
@@ -397,6 +399,27 @@ check(f"an edge of the task's path says what happened on it in every case ({edge
       edge["undecided"] == 0 and edge["total"] == 2 and {c["case_id"] for c in edge["cases"]} == {firewall, hosts})
 check("and its finding groups are named by case",
       {(r["case_id"], r["key"].split("|")[0]) for r in shared[0]["refs"]} == {(firewall, "R2002"), (hosts, "R3001")})
+
+# An edge's accounts over two cases (2026-11-24): a Windows sign-in is logged on the host and on
+# the DC, spelled DOMAIN\user in one and user@REALM in the other. The panel summed each case's
+# count (here 3) and the edge kept the first case's accounts alone (here 1).
+acc = storage.create_project(CO, "Accounts", "check")
+acc_cases = [timed_case([("2026-05-04 10:00:00", "R2002", "203.0.113.7", "10.0.0.30", ["T1110"], "CORP\\adm.hd")], acc),
+             timed_case([("2026-05-04 10:05:00", "R2002", "203.0.113.7", "10.0.0.30", ["T1110"], "adm.hd@corp.local"),
+                         ("2026-05-04 10:06:00", "R2002", "203.0.113.7", "10.0.0.30", ["T1110"], "svc_sql")], acc)]
+for cid in acc_cases:
+    for f in db.collapsed_findings(cid):
+        manager.post(f"/api/cases/{cid}/review", json={"finding_key": f["key"], "action": "accept"})
+ag = analyst.get(f"/api/companies/{CO}/projects/{acc['project_id']}/graph").json()["graph"]["edges"]
+ae = next((e for e in ag if (e["from"], e["to"]) == ("203.0.113.7", "10.0.0.30")), {})
+check(f"an edge's accounts are joined over its cases, one account however it is spelled ({ae.get('accounts')})",
+      ae.get("accounts") == ["adm.hd", "svc_sql"] and ae.get("account_count") == 2
+      and "· as adm.hd +1 accounts" in ae.get("label", "")
+      and "account_tally" not in ae and "rule_label" not in ae)
+ap = analyst.get(f"/api/companies/{CO}/projects/{acc['project_id']}/graph/edge",
+                 params={"src": "203.0.113.7", "dst": "10.0.0.30"}).json()
+check(f"...and the edge panel counts them the same ({[s.get('account_count') for s in ap['summary']]})",
+      [s["account_count"] for s in ap["summary"]] == [2] and "account_keys" not in ap["summary"][0])
 whole = manager.get("/api/overview", params={"company_id": CO}).json()
 row = next(p for p in whole["by_project"] if p["project_id"] == IV)
 one = manager.get("/api/overview", params={"company_id": CO, "project_id": IV}).json()

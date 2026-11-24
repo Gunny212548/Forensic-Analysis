@@ -304,6 +304,7 @@ def graph(company_id: str, project_id: str) -> dict:
     from the confirmed groups only, and empty while any case of the project has a
     suggestion not decided - as on the case's Attack path step (the user, 2026-10-28)."""
     edges: dict[tuple, dict] = {}
+    tallies: dict[tuple, dict] = {}        # (from, to) -> account -> spelling -> events
     about: dict[str, dict] = {}
     risk: dict[str, dict] = {}
     cases = _analysed(company_id, project_id)
@@ -316,7 +317,7 @@ def graph(company_id: str, project_id: str) -> dict:
         keys = decisions[m["case_id"]][0]
         # By id: two cases may carry the same file name (two exports both "log.csv").
         case = {"case_id": m["case_id"], "file": m.get("original_filename")}
-        graph = db.build_graph(m["case_id"], keys=keys)
+        graph = db.build_graph(m["case_id"], keys=keys, tally_out=True)
         # A node's facts (IAI-61): the case that says most - one where a feed lists the address,
         # or the node is a target (an account), beats one that does not.
         for node in graph["nodes"]:
@@ -329,7 +330,13 @@ def graph(company_id: str, project_id: str) -> dict:
             # `keys` are one case's finding groups; the task's edge names each as (case, key) in
             # `refs` - the Explore panel lists them. Its first / last span every case.
             refs = [{"case_id": m["case_id"], "key": k} for k in e.get("keys") or []]
-            e = {x: v for x, v in e.items() if x != "keys"}
+            # Each account's spellings over every case, so the same account in two cases is one
+            # (2026-11-24: it was the most severe case's accounts alone).
+            joined = tallies.setdefault(k, {})
+            for acct, spellings in (e.get("account_tally") or {}).items():
+                for name, n in spellings.items():
+                    joined.setdefault(acct, {})[name] = joined.get(acct, {}).get(name, 0) + n
+            e = {x: v for x, v in e.items() if x not in ("keys", "account_tally")}
             times = [t for t in (e.get("first"), e.get("last"), (have or {}).get("first"), (have or {}).get("last")) if t]
             span = {"first": min(times), "last": max(times)} if times else {}
             if have is None or e["lvl"] > have["lvl"]:
@@ -356,6 +363,9 @@ def graph(company_id: str, project_id: str) -> dict:
                 r["cases"] += 1
     kept = sorted(edges.values(), key=lambda e: (-e["lvl"], -e["count"], e["from"], e["to"]))[:GRAPH_EDGES]
     for e in kept:
+        accounts = db.tally_accounts(tallies.get((e["from"], e["to"]), {}))
+        e["accounts"], e["account_count"] = accounts[:10], len(accounts)
+        e["label"] = e.pop("rule_label") + db.accounts_label(accounts)
         if len(e["cases"]) > 1:
             e["label"] = f"{e['label']} - in {len(e['cases'])} cases"
     names: list[str] = []

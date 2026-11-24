@@ -347,7 +347,7 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #82 Sign in with Google (docs/specs/google_login.md): the `hd` claim not the parameter, bound to `sub` not the email, redirect URI from `PUBLIC_URL`, the ID token straight from Google's token endpoint (OIDC §3.1.3.7 step 6); the whole domain may sign in, so removing an account is not a ban - disable is.
 - #48 Work is queued, durable and bounded (`jobs.py`); manifests are written atomically. **One process only.**
 - #87 A route that awaits nothing is a plain `def` (the thread pool): 26 `async def` routes did DuckDB / file work on the event loop - `/api/health` waited 1.4 s median behind four `/findings` reads, 0.004 s after; a check-then-write in a `def` route needs a lock (`storage.CREATE_LOCK`, `storage.case_lock`) - without one, simultaneous creates made two customers.
-- #58 Ingest: question on the project (hash-chained log), provenance / declared time off the screen since 2026-10-27 (the user: too much, then not needed; `PUT /provenance` still takes them), a declared zone / clock offset applied only on re-process (`POST /reprocess`), a method record on every `processed` line, duplicates named within a customer.
+- #58 Ingest: question on the project (hash-chained log; off the screens since 2026-11-24, gotcha #88), provenance / declared time off the screen since 2026-10-27 (the user: too much, then not needed; `PUT /provenance` still takes them), a declared zone / clock offset applied only on re-process (`POST /reprocess`), a method record on every `processed` line, duplicates named within a customer.
 
 **AI** (`triage.py`, `llm.py`, `report_summary.py`, `veris.py`)
 - #86 The case narrative (`/analyze`, `analysis.py`, `grounding.py`, MCP `get_analysis`, `bench_llm.py`) was retired on 2026-11-23: no screen showed it, it read rejected suggestions and went stale silently; the report summary replaces it. #5, #13, #36 and #37 below are its history - #13's lesson (hand the model the fact) still holds for triage.
@@ -442,8 +442,10 @@ cd frontend && npm run dev               # hot reload, /api proxied to 8091
 # --build only after requirements.txt / Dockerfile change. Needs its own account.
 docker compose -p forensic-dev -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 docker exec -it forensic-dev-forensic-analyzer-1 python tools/create_user.py add you@example.com --name "..."
-docker exec -w /app forensic-dev-forensic-analyzer-1 python tests/check_mcp.py /tmp/mcp --repo /app
+docker exec -w /app forensic-dev-forensic-analyzer-1 python tests/run_checks.py   # every check, scratch deleted
 cd frontend && FA_API=http://127.0.0.1:8092 npm run dev   # UI hot reload against it
+docker compose -p forensic-dev -f docker-compose.yml -f docker-compose.dev.yml stop      # when done
+docker compose -p forensic-dev -f docker-compose.yml -f docker-compose.dev.yml down -v   # after parity
 
 # every /api call needs a session cookie now
 curl -s -c /tmp/fa.jar -H 'Content-Type: application/json' \
@@ -468,9 +470,12 @@ Unix-style paths in `docker exec`/`docker cp` need `MSYS_NO_PATHCONV=1`.
   the corpus. `check_parity.py` is stdlib only, needs `FA_EMAIL` / `FA_PASSWORD`, uploads to
   customer "Parity check", and is run against the dev container (`--url
   http://127.0.0.1:8092`) with the AI review off - with it on, a hundred uploads take hours.
-- **Run every `tests/check_*.py` before a rule change is merged.** The skill says which check
-  covers which layer and how each must be run (some need the container, a scratch
-  `AUTH_DIR`, Ollama, or inputs outside the repo).
+- **Run every `tests/check_*.py` before a rule change is merged** - through `tests/run_checks.py`
+  in the one test container, `forensic-dev`. The skill says which check covers which layer and how
+  each must be run (some need the container, a scratch `AUTH_DIR`, Ollama, or inputs outside the repo).
+- **Tests must not fill the disk** (the user, 2026-11-24; 62 GB was cleaned up that day): no container,
+  image or worktree per branch; every check's scratch deleted when it ends; the test container stopped
+  when the run is done and `down -v` after a parity run; host scratch deleted after the run.
 - The baseline is `tests/baseline.json`, not a number in prose. `--update` merges; when a run
   claims everything matches, reconcile its totals against the previous run before believing
   it. A silent drop to 0 findings is gotcha #2 / #7; a plausible wrong finding is gotcha #22.

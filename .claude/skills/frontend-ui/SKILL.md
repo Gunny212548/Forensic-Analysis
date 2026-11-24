@@ -92,7 +92,7 @@ frontend/src/
                        EventsTable · ReviewPanel (Attack events, by area and
                        rule) · AiReview · FindingEvents · RuleCard (Sigma/ADS)
                        Evidence (custody) · Mapping (how each file was read) ·
-                       Period · Question · Reprocess · ProfilePanel · Veris ·
+                       Period · Reprocess · ProfilePanel · Veris ·
                        DeleteCase · DeleteCustomer · AttackGraph ·
                        AttackTimelineView (a case's and a project's) · RiskTables
                        (the risk ranking; analysis.jsx's narrative parts went
@@ -111,9 +111,9 @@ is the signed-in account, from `GET /api/cases`; the Upload page and that list w
 the upload is `components/UploadPanel.jsx`, opened from Tasks and from a task's page).
 
 **The upload panel (2026-11-23).** `UploadPanel.jsx` slides in from the right: mode `new` (customer or a
-new one, task name, question, files, note - a manager's) or `add` (files and a note into one task -
+new one, task name, files, note - a manager's) or `add` (files and a note into one task -
 an analyst's too). Each file is one case, sent one after another; the first makes the customer and the
-task, the question is saved on it with `PUT /cases/{id}/question`. A new task's name may not be one the
+task. No question since 2026-11-24 (the user; `Question.jsx` deleted, gotcha #88). A new task's name may not be one the
 customer has (the upload finds a task by name and would file into it silently). **Copy a `FileList`
 before clearing its input**: it is live, and clearing `input.value` before React ran the state update
 emptied the files chosen with Browse (found on the first real try, 2026-11-23). The

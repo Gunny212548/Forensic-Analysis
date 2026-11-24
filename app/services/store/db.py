@@ -859,7 +859,29 @@ def _kept_sql(con, keys: list[str] | None) -> str:
             f" IN (SELECT k FROM kept_keys)")
 
 
-def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) -> dict:
+def account_key(user: str) -> tuple[str, str]:
+    """(the account, the spelling): Sysmon writes DOMAIN\\user, a 4769 user@REALM, the Security
+    log the bare name - one account, keyed on the bare name in lower case."""
+    name = user.rsplit("\\", 1)[-1]
+    return name.split("@")[0].lower(), name
+
+
+def tally_accounts(tally: dict[str, dict[str, int]]) -> list[str]:
+    """An edge's accounts from {account: {spelling: events}}: each in the spelling most of its
+    events use, the account with most events first (ties by name)."""
+    named = [(min(s.items(), key=lambda x: (-x[1], x[0]))[0], sum(s.values())) for s in tally.values()]
+    return [a for a, _ in sorted(named, key=lambda a: (-a[1], a[0]))]
+
+
+def accounts_label(accounts: list[str]) -> str:
+    """The end of an edge's label: " · as adm.hd +4 accounts"."""
+    if not accounts:
+        return ""
+    return f" · as {accounts[0]}" + (f" +{len(accounts) - 1} accounts" if len(accounts) > 1 else "")
+
+
+def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
+                tally_out: bool = False) -> dict:
     """Build the attack graph directly from findings, in SQL.
 
     The graph is not interpretation - it is structure that already exists in
@@ -880,6 +902,8 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) ->
     when the case's Windows events tie it to that one computer
     (_host_addresses, gotcha #80): RDS01's 10.20.0.40 opening FS01 is then
     RDS01 -> FS01, the pivot it is, not two unrelated nodes.
+
+    `tally_out` adds `account_tally` and `rule_label` to each edge, for joining cases.
     """
     if not db_path(case_id).exists() or keys == []:
         return {"nodes": [], "edges": []}
@@ -930,10 +954,8 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) ->
         if first < h["first"]:
             h["mitre"], h["first"] = list(mitre or []), first
         if user and user != dst:
-            # Sysmon writes DOMAIN\user, a 4769 user@REALM, the Security log the bare name: one
-            # account, shown in the spelling most of its events use.
-            name = user.rsplit("\\", 1)[-1]
-            spellings = accounts_of.setdefault((src, dst), {}).setdefault(name.split("@")[0].lower(), {})
+            key, name = account_key(user)
+            spellings = accounts_of.setdefault((src, dst), {}).setdefault(key, {})
             spellings[name] = spellings.get(name, 0) + n
 
     edges = []
@@ -942,18 +964,16 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) ->
         parts = [f"{RULE_LABELS.get(h['rid'], h['rid'])} x{h['n']}" for h in hits[:2]]
         if len(hits) > 2:
             parts.append(f"+{len(hits) - 2} more")
-        named = [(min(s.items(), key=lambda x: (-x[1], x[0]))[0], sum(s.values()))
-                 for s in accounts_of.get((src, dst), {}).values()]
-        accounts = [a for a, _ in sorted(named, key=lambda a: (-a[1], a[0]))]
-        label = " / ".join(parts)
-        if accounts:
-            label += f" · as {accounts[0]}" + (f" +{len(accounts) - 1} accounts" if len(accounts) > 1 else "")
+        tally = accounts_of.get((src, dst), {})
+        accounts = tally_accounts(tally)
+        rule_label = " / ".join(parts)
+        label = rule_label + accounts_label(accounts)
         mitre: list[str] = []
         for h in hits:
             for m in h["mitre"]:
                 if m and m not in mitre:
                     mitre.append(m)
-        edges.append({
+        edge = {
             "from": src,
             "to": dst,
             "label": label,
@@ -968,7 +988,13 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None) ->
             "first": _fmt_ts(span[(src, dst)][0]) or None,
             "last": _fmt_ts(span[(src, dst)][1]) or None,
             "keys": sorted(keys_of.get((src, dst), ())),
-        })
+        }
+        if tally_out:
+            # For joining cases (projects.graph): every account with its spellings' event
+            # counts, and the label without the accounts, to be relabelled once joined.
+            edge["account_tally"] = tally
+            edge["rule_label"] = rule_label
+        edges.append(edge)
 
     # Most severe first, so if a busy case overflows the edge budget it is
     # the informational noise that falls off, never the attack.
@@ -1012,11 +1038,16 @@ def _graph_rows_sql(con, kept: str) -> str:
         WHERE dst IS NOT NULL AND src <> dst"""
 
 
-def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None) -> dict:
+def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None,
+                with_accounts: bool = False) -> dict:
     """What happened on one edge of the attack graph (src -> dst as build_graph names them):
     each kind of event on it, in the order it first happened, with the programs, ports,
     accounts and verdicts it carried. With `keys`, only those finding groups (the confirmed
-    ones, as build_graph is drawn). {"total": distinct events, "summary": [...]}."""
+    ones, as build_graph is drawn). {"total": distinct events, "summary": [...]}.
+
+    Accounts are counted as build_graph counts them (account_key: DOMAIN\\user and user@REALM
+    are one; the edge's own target is not one of its accounts). `with_accounts` adds each
+    step's `account_keys`, so a task can join cases without counting an account twice."""
     if not db_path(case_id).exists() or keys == []:
         return {"total": 0, "summary": []}
     con = connect(case_id, read_only=True)
@@ -1032,21 +1063,26 @@ def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None)
             SELECT r.action, count(*), min(r.ts), max(r.ts),
                    list(DISTINCT r.program ORDER BY r.program) FILTER (WHERE r.program IS NOT NULL),
                    list(DISTINCT r.dstport ORDER BY r.dstport) FILTER (WHERE r.dstport IS NOT NULL),
-                   count(DISTINCT r.username),
+                   list(DISTINCT r.username) FILTER (WHERE r.username IS NOT NULL AND r.username <> ?),
                    list(DISTINCT r.verdict ORDER BY r.verdict) FILTER (WHERE r.verdict IS NOT NULL)
             FROM edge_rows e
             JOIN raw_events r USING (row_id)
             GROUP BY r.action
             ORDER BY min(r.ts) NULLS LAST, r.action NULLS LAST
-            """).fetchall()
+            """, [dst]).fetchall()
     finally:
         con.close()
-    summary = [{"event": EVENT_TYPES.get(a, a) if a else None, "action": a, "count": n,
+    summary = []
+    for a, n, t0, t1, progs, ports, users, verdicts in steps:
+        accounts = sorted({account_key(u)[0] for u in users or []})
+        step = {"event": EVENT_TYPES.get(a, a) if a else None, "action": a, "count": n,
                 "first": _fmt_ts(t0) or None, "last": _fmt_ts(t1) or None,
                 "programs": (progs or [])[:5], "program_count": len(progs or []),
                 "ports": (ports or [])[:8], "port_count": len(ports or []),
-                "account_count": users, "verdicts": verdicts or []}
-               for a, n, t0, t1, progs, ports, users, verdicts in steps]
+                "account_count": len(accounts), "verdicts": verdicts or []}
+        if with_accounts:
+            step["account_keys"] = accounts
+        summary.append(step)
     return {"total": total, "summary": summary}
 
 

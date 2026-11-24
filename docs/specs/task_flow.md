@@ -103,11 +103,17 @@ Done:
 Next:
 1. ~~Read the full check suite's result~~ - done 2026-11-23: all 21 checks pass on the branch (ok 1,142,
    0 FAIL; projects 89, workflow 156, report 122). Re-run after any further change.
-2. Restore the test worktree: `D:/forensic-analyzer-tasks` is detached at 47cb5df with this branch's
-   `app/` + `tests/` diff applied and `task_views.py` copied in (`git -C D:/forensic-analyzer-tasks checkout
-   -- . && rm app/services/case/task_views.py`, then back to its branch) once the browser checks are done.
+2. ~~Restore the test worktree~~ - gone 2026-11-24: every worktree copy and the `forensic-tasks`
+   container (with its "RDS01 intrusion" test store) were deleted at the user's word; tests run in the one
+   `forensic-dev` container on the main repo (validate-changes skill). A browser check needs a task
+   uploaded to it again.
 3. A code review of the diff, then show the user, then commit + merge into `main` on their word.
-4. Open points to raise with the user: the question can only be edited once the task has a file (no
-   project-level question route - add `PUT .../projects/{pj}/question`?); an edge's account count is
-   summed per case; the Overview's attention links still go through `#/case/<id>/ingest` (they redirect).
+4. Open points raised 2026-11-24. Answered: **no question on screen** (the user: "จะไม่มีในส่วนของ
+   คำถาม" - removed from the New task panel, the task page and Tasks, its warning dropped) and **fix
+   the attention links** (every Overview link to a case now goes straight to its task, `caseLinker`).
+   And **an edge's accounts joined over its cases** (the user: "แก้เลย"): the panel summed each
+   case's count and the edge kept the most severe case's accounts alone; now one account however
+   many cases saw it or however it is spelled (`db.account_key`). All three on this branch, not
+   committed; checks ingest / projects / workflow / case_flow pass on the host (windows_rules' 3
+   SigmaHQ-4688 FAILs are the host's - no `/opt/sigma` - and fail the same on the code before).
 5. Then Manage LLM (`docs/specs/manage_llm.md`).

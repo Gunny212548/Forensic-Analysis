@@ -120,8 +120,7 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
 }
 
 /** The file's warnings, its custody, the period it covers, the rules per product, the
- *  lines drawn, SigmaHQ and the method with Re-process - the case page's Ingest record.
- *  The question is the task's, in its header. */
+ *  lines drawn, SigmaHQ and the method with Re-process - the case page's Ingest record. */
 function IngestRecord({ caseId, status, reload }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
@@ -149,8 +148,7 @@ function IngestRecord({ caseId, status, reload }) {
   const firsts = periods.map((p) => p.first).filter(Boolean).sort()
   const lasts = periods.map((p) => p.last).filter(Boolean).sort()
   const lineRules = Object.keys(data.lines || {})
-  // The question's warning is the task's (its header asks it), not this file's.
-  const warnings = data.warnings.filter((w) => !w.startsWith('No question recorded'))
+  const warnings = data.warnings
   return (
     <>
       {warnings.length > 0 && (
