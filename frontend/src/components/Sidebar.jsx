@@ -7,8 +7,8 @@ import Icon from './icons.jsx'
  *  page that is still a placeholder, so the menu says so instead of the
  *  analyst finding out by clicking.
  *
- *  Overview keeps the #/dashboard URL: it is today's case list, and links
- *  pasted into tickets before the rename still land there. */
+ *  The Dashboard (called Overview until 2026-11-24, the user: "Overview ในความหมายของผมคือ
+ *  Dashboard") keeps the #/dashboard URL; the code still names it Overview. */
 export const NAV_GROUPS = [
   // In the order of the work (docs/specs/case_flow_design.md, D4): Timeline, Attack
   // Graph and ATT&CK Map are steps of a case now, not menu pages. Reports came back on
@@ -18,7 +18,7 @@ export const NAV_GROUPS = [
     label: 'Work',
     tone: 'accent',
     items: [
-      { route: 'dashboard', label: 'Overview' },
+      { route: 'dashboard', label: 'Dashboard' },
       // A task is a project of a customer; uploading happens in its panel (2026-11-23).
       { route: 'tasks', label: 'Tasks' },
       { route: 'findings', label: 'Findings' },

@@ -9,6 +9,16 @@ Moved out of `CLAUDE.md` on 2026-11-04, word for word; `CLAUDE.md` keeps the one
 
 ## Overview (the dashboard)
 
+**On screen it is "Dashboard" since 2026-11-24** (the user: "Overview ในความหมายของผมคือ Dashboard") - the
+menu item and the page title. Code, `#/dashboard`, `/api/overview` and these docs keep "Overview".
+Since the same day it is a dashboard with charts at both levels (gotcha #50's last entry): four
+tiles, Suggestions by day (stacked by level), Analyst decisions (segmented bar), Detection areas and
+Tasks by stage (bars), ATT&CK tactics, Top rules + Top affected, then the By customer / Tasks table -
+`Overview.jsx` `Charts`, `LevelColumns`, `DecisionBar`, `HBars`; `.ov-*` chart styles at the end of
+styles.css. The task page's folded "Task dashboard" is unchanged. **Never every customer together**
+(the user, 2026-11-24): `#/dashboard` alone is `ChooseCustomer` - a `CustomerCard` per customer, its own figures
+from `by_customer`, never summed; the levels below that describe an all-customers view are history.
+
 **Since 2026-11-23 the Overview has two levels** (`#/dashboard`, `#/dashboard/<co>`; gotcha #88): the
 third, one project's, is on the task page - its summary card above the steps and the rest folded
 under "Task dashboard" (`Overview.jsx` `TaskOverview`); a project row opens `#/tasks/<co>/<pj>` and

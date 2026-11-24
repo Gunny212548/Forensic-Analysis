@@ -22,3 +22,6 @@ docs/standards/files/*.htm
 docs/standards/files/*.html
 # archify diagram output (generated, local only)
 .archify/
+
+# llm-wiki, project-local (the user, 2026-11-24)
+.wiki/

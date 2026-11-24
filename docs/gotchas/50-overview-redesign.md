@@ -107,3 +107,37 @@ Open cases, Customers) -> **Detection areas** (six cards) -> findings per day
   tactics, severity, top affected, top rules, urgent findings and activity show only once a
   customer is chosen. Not the cut-down page rejected above: that cut the one Overview there was;
   every detail is still a click away, on the customer's own Overview.
+- **2026-11-24: the Overview is the Dashboard, with charts** (the user: "Overview ในความหมายของผมคือ
+  Dashboard", then "อยากให้เป็น dashboard มีกราฟและตัวเลขภาพรวม" - reversing 2026-10-28's "each
+  customer's overview and nothing more" for both levels). "Dashboard" on screen (menu, title); code,
+  `#/dashboard` and `/api/overview` keep Overview. Both levels (every customer, one customer) now show,
+  under the header: tiles **Open tasks of N** (a task is the unit since gotcha #88 - it replaced "open
+  cases"), **To review**, **Confirmed attack events** (accepted + modified), and Customers when
+  unscoped; the banner; then the charts - **Suggestions by day** (columns stacked by Sigma level over
+  `trend_days`, `trend_levels` from the area trends split by level, hover a day for its levels),
+  **Analyst decisions** (one segmented bar: confirmed / rejected / not decided as shares, "N of M
+  decided" - the counts are on the tiles, said once), **Detection areas** (bars, an area opens the task
+  holding most of it), **Tasks by stage** (`overview.task_stage` from the Tasks page's own counts: no
+  evidence / evidence not ready / deciding / ready for the report / closed - not `build_task`, which
+  reads every finding of every case), ATT&CK tactics, Top rules beside Top affected; By customer / the
+  customer's Tasks table last. Plain SVG / CSS, every colour a token. Why these: a SOC dashboard leads
+  with what needs a decision, then work by stage, then where the attacks are (Vectra, FanRuan, DFIR-IRIS,
+  TheHive - read 2026-11-24). Still left out: MTTx, EPS, a geo map, compliance, a 0-10 score.
+  `check_workflow.py` asserts each figure adds up (decisions = suggestions, levels per day = the area
+  trends, every task in one stage).
+- **2026-11-24, later: no Dashboard of every customer together** (the user: "จะไม่มี Dashboard ที่เอา
+  ข้อมูลลูกค้ามารวมกัน"). `#/dashboard` with no customer shows the customers' names only (from
+  `GET /api/companies`, no figure), and a name opens `#/dashboard/<co>`; the customer select has no "All
+  customers". The By customer table and the Customers tile went with it. Nothing chooses a customer for
+  the analyst (no remembered choice, no redirect - the IAI-88 lesson). `GET /api/overview` without
+  `company_id` still answers (check_workflow reads it) but no screen calls it. **Do not bring back a
+  view that adds customers' figures together.**
+- **2026-11-24, last: "ทำให้สวยกว่านี้ และ #/dashboard บอกรายละเอียดมากขึ้น"** (the user). `#/dashboard` is a
+  **card per customer**, each with that customer's own figures only (`by_customer` gained `tasks`,
+  `open_tasks`, `task_stages`, `confirmed`, `last_upload`): the worst suggestion not decided, open tasks /
+  to review / confirmed, a decided meter, its tasks by stage, its areas, its evidence and period, its
+  last upload - side by side, never summed (the rule above stands). One customer's Dashboard: chart
+  panels headed like the folding sections (icon tile), decisions and tasks by stage stacked beside the
+  day chart, detection areas beside top affected, then tactics and top rules full width; the customer is
+  no longer named on every chevron / rule / entity (the page is one customer's); a SigmaHQ id is cut to
+  its first block on the top rules (whole on hover); day-chart ticks are whole numbers.
