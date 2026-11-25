@@ -99,7 +99,7 @@ GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 # the host through Ollama's OpenAI-compatible surface, which has no API key,
 # no rate limit and no per-minute output-token reservation - so every knob
 # that exists to survive Groq's OTPM cap is bypassed for it (see
-# llm._chat / _is_local). Defaults to the legacy ANALYSIS_PROVIDER value
+# llm._chat). Defaults to the legacy ANALYSIS_PROVIDER value
 # so an existing deployment behaves exactly as before. With neither set it is
 # the local model, in use since 2026-10-12 (case data never leaves the machine).
 LLM_PROVIDER = (os.environ.get("LLM_PROVIDER") or ANALYSIS_PROVIDER or "ollama").strip().lower()
@@ -133,6 +133,11 @@ OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "600"))
 # limit. Asking for more than the cap does not raise it - it just means the
 # response stops mid-JSON with finish_reason=length. Stay under it.
 MAX_COMPLETION_TOKENS = int(os.environ.get("MAX_COMPLETION_TOKENS", "950"))
+# Kept apart from MAX_COMPLETION_TOKENS, which is replaced below when the provider is Ollama: a
+# hosted OpenAI-compatible endpoint chosen on the LLM page gets this budget (llm_settings.py).
+OPENAI_MAX_COMPLETION_TOKENS = MAX_COMPLETION_TOKENS
+# How long a hosted endpoint gets (Groq's 90 s); a local one gets OLLAMA_TIMEOUT.
+LLM_REMOTE_TIMEOUT = float(os.environ.get("GROQ_TIMEOUT", "90"))
 
 # --- local (Ollama) budget -------------------------------------------------
 # The number above is Groq's constraint: 950 output tokens is where

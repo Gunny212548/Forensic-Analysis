@@ -43,7 +43,7 @@ def main():
     q = (storage.load_project(m["company_id"], m["project_id"]) or {}).get("question")
     question = q.get("question") if isinstance(q, dict) else q
     groups, edges = t["findings"], g["graph"]["edges"]
-    print(f"{len(groups)} confirmed groups, {len(edges)} edges, model {rs.config.LLM_MODEL}")
+    print(f"{len(groups)} confirmed groups, {len(edges)} edges, model {rs.llm.model()}")
     texts = []
     for run in range(1, a.runs + 1):
         out = rs.draft(question, groups, edges)

@@ -5,6 +5,8 @@ export const ICON = {
   // menu
   dashboard: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   upload: 'M12 16V4M7 9l5-5 5 5M4 20h16',
+  // A chip: the AI's model profiles (the LLM menu, 2026-11-24).
+  llm: 'M7 7h10v10H7zM10 10h4v4h-4zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4',
   // A clipboard with a check: one investigation and its work (the Tasks menu).
   tasks: 'M9 3h6v3H9zM7 5H5v16h14V5h-2M9 13l2 2 4-4',
   cases: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',

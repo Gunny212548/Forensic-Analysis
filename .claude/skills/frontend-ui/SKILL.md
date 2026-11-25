@@ -94,7 +94,9 @@ frontend/src/
                        EvidencePanel (components/: one file of a task in a side
                        sheet - how it was read, custody, period, method and
                        Re-process, events in file order, exports, Delete) ·
-                       Users (the Settings menu item, admin) · Login ·
+                       Users (the Settings menu item, admin: accounts and
+                       ReportSkeleton) · Llm (#/llm, Manage > LLM, admin: model
+                       profiles as cards + a side-sheet editor, gotcha #89) · Login ·
                        Placeholder (a menu page not built yet - none today)
   components/          Sidebar (app shell, FR-0, theme button) · StepBar
                        cards.jsx (summary card, area card, stat tile, folding

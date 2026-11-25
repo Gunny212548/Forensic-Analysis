@@ -1,0 +1,430 @@
+"""The AI's model profiles - the LLM page (docs/specs/manage_llm.md, gotcha #89).
+
+Like ARTEX's manager (the user, 2026-11-24: "อยากได้ตัวจัดการแบบ ARTEX", profiles chosen over a
+pool and retries): any number of profiles - an Ollama or any OpenAI-compatible endpoint (Groq,
+LM Studio, vLLM, ...), its model, an optional API key, the context window, the answer's budget,
+thinking on or off - and one of them active. One model for both of the AI's uses: the review of
+suggestions (triage.py) and the report's Thai summary (report_summary.py). No profile active:
+`.env` decides, as before (config.LLM_PROVIDER and its OLLAMA_* / GROQ_*).
+
+Where it lives (the user, 2026-11-24): in AUTH_DIR, beside users.json and session_secret, apart
+from customer data (gotcha #41). `llm/profiles.json` holds the profiles and their keys (read by
+the app only; a key is never returned to the page), `llm/health.json` each profile's last test
+or call, and every change is a line of the hash-chained `llm/log.jsonl`, which never holds a key.
+
+An endpoint off this PC and its network sends customer log lines to whoever runs it - until now
+customer data stayed on this PC. That happens when such a profile is **active**, so activating
+one (or changing the one that is active) needs `confirm_remote` (the user: warn and confirm), and
+the log line says it was confirmed.
+"""
+
+import ipaddress
+import json
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+import httpx
+
+from ... import config
+from ..store import hashchain
+
+KINDS = ("ollama", "openai")
+KIND_NAMES = {"ollama": "Ollama", "openai": "OpenAI-compatible"}
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+LOCK = threading.Lock()
+_cache: dict = {"stamp": None, "store": None}
+_health: dict = {}          # profile id -> {ok, at, error, seconds, by}; mirrored to health.json
+
+
+class Refused(Exception):
+    """A setting that cannot be saved, with the reason the page shows (400)."""
+
+
+class NotFound(Refused):
+    pass
+
+
+class Conflict(Refused):
+    """Allowed in general, not now (409): deleting the active profile."""
+
+
+class RemoteNotConfirmed(Refused):
+    """Customer data would go off this PC and nobody confirmed that (409, naming the host)."""
+
+
+class EndpointError(Exception):
+    """The endpoint answered, but not with what was asked (an error status, not JSON)."""
+
+
+def _dir() -> Path:
+    return Path(config.AUTH_DIR) / "llm"
+
+
+def store_path() -> Path:
+    return _dir() / "profiles.json"
+
+
+def log_path() -> Path:
+    return _dir() / "log.jsonl"
+
+
+def health_path() -> Path:
+    return _dir() / "health.json"
+
+
+def is_remote(base_url: str) -> bool:
+    """True when the endpoint is not on this PC or its local network: a public address, or a
+    name that is not the Docker host, localhost, a single label or a local-only suffix. A
+    name is judged by its spelling, not resolved - a public name pointing at a private address
+    is still called remote, which errs on the side of the warning."""
+    host = (urlparse(base_url).hostname or "").lower()
+    if not host:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local)
+    except ValueError:
+        pass
+    if host in ("localhost", "host.docker.internal") or "." not in host:
+        return False
+    return not host.endswith((".local", ".internal", ".lan", ".home.arpa", ".localhost"))
+
+
+def host_of(base_url: str) -> str:
+    return urlparse(base_url).hostname or base_url
+
+
+# ------------------------------------------------------------------ the store
+def _empty() -> dict:
+    return {"active": None, "profiles": []}
+
+
+def _load() -> dict:
+    """The profiles, re-read when the file changes (every model call asks)."""
+    p = store_path()
+    try:
+        st = p.stat()
+    except FileNotFoundError:
+        _cache.update(stamp=None, store=_empty())
+        return _cache["store"]
+    stamp = (st.st_mtime_ns, st.st_size)
+    if _cache["stamp"] != stamp:
+        _cache.update(stamp=stamp, store=json.loads(p.read_text(encoding="utf-8")))
+    return _cache["store"]
+
+
+def _write(store: dict) -> None:
+    _dir().mkdir(parents=True, exist_ok=True)
+    tmp = store_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(store, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, store_path())
+    _cache.update(stamp=None)
+
+
+def _find(store: dict, pid: str) -> dict:
+    p = next((x for x in store["profiles"] if x["id"] == pid), None)
+    if p is None:
+        raise NotFound(f"no profile {pid}")
+    return p
+
+
+def _env() -> dict:
+    """What `.env` chose (config.py), in a profile's shape."""
+    if config.LLM_PROVIDER == "ollama":
+        return {"id": None, "name": ".env", "kind": "ollama", "base_url": config.OLLAMA_BASE_URL,
+                "model": config.OLLAMA_MODEL, "api_key": "", "num_ctx": None, "max_tokens": None, "think": False}
+    return {"id": None, "name": ".env", "kind": "openai", "base_url": GROQ_BASE_URL, "model": config.GROQ_MODEL,
+            "api_key": config.GROQ_API_KEY, "num_ctx": None, "max_tokens": None, "think": False}
+
+
+def active() -> dict:
+    """The model in use: the active profile, else `.env`'s - with `source` ("profile" / "env"),
+    `remote`, and `provider` (what a review line and a report record beside the model)."""
+    store = _load()
+    p = next((x for x in store["profiles"] if x["id"] == store.get("active")), None)
+    s = dict(p) if p else _env()
+    s["source"] = "profile" if p else "env"
+    s["remote"] = is_remote(s["base_url"])
+    s["provider"] = s["kind"] if p else config.LLM_PROVIDER
+    return s
+
+
+# ------------------------------------------------------------------ what a call uses
+def chat_url(s: dict) -> str:
+    return s["base_url"].rstrip("/") + ("/api/chat" if s["kind"] == "ollama" else "/chat/completions")
+
+
+def timeout(s: dict) -> float:
+    """A local model loads on its first call and writes tens of tokens a second; a hosted one
+    answers in seconds (config.OLLAMA_TIMEOUT / LLM_REMOTE_TIMEOUT)."""
+    return config.LLM_REMOTE_TIMEOUT if is_remote(s["base_url"]) else config.OLLAMA_TIMEOUT
+
+
+def max_tokens(s: dict) -> int:
+    """The answer's budget: the profile's own, else Ollama's 3000 (the local model's measured
+    need) or the hosted 950 an endpoint with a per-minute output cap survives (config.py)."""
+    if s.get("max_tokens"):
+        return int(s["max_tokens"])
+    return config.OLLAMA_MAX_COMPLETION_TOKENS if s["kind"] == "ollama" else config.OPENAI_MAX_COMPLETION_TOKENS
+
+
+def num_ctx(s: dict) -> int:
+    """An Ollama's context window: the profile's own, else OLLAMA_NUM_CTX (16384)."""
+    return int(s.get("num_ctx") or config.OLLAMA_NUM_CTX)
+
+
+# ------------------------------------------------------------------ the page's view
+def health(pid: str | None) -> dict | None:
+    if not _health and health_path().exists():
+        try:
+            _health.update(json.loads(health_path().read_text(encoding="utf-8")))
+        except (ValueError, OSError):
+            pass
+    return _health.get(pid) if pid else None
+
+
+def record(pid: str | None, ok: bool, error: str = "", seconds: float | None = None, by: str = "call") -> None:
+    """A profile's last test or call. Written to disk only when it changes from working to
+    failing or back (a review batch is one call; no write per call while it keeps working)."""
+    if not pid:
+        return
+    before = health(pid) or {}
+    now = {"ok": ok, "at": hashchain.now(), "error": (error or "")[:300], "seconds": seconds, "by": by}
+    _health[pid] = now
+    if before.get("ok") != ok or by == "test" or not ok:
+        try:
+            _dir().mkdir(parents=True, exist_ok=True)
+            tmp = health_path().with_suffix(".tmp")
+            tmp.write_text(json.dumps(_health), encoding="utf-8")
+            os.replace(tmp, health_path())
+        except OSError:
+            pass
+
+
+def public(p: dict) -> dict:
+    """A profile as the page may see it: never the key, only whether one is set."""
+    return {"id": p.get("id"), "name": p.get("name"), "kind": p["kind"], "kind_name": KIND_NAMES[p["kind"]],
+            "base_url": p["base_url"], "host": host_of(p["base_url"]), "model": p["model"],
+            "key_set": bool(p.get("api_key")), "remote": is_remote(p["base_url"]),
+            "num_ctx": p.get("num_ctx"), "max_tokens": p.get("max_tokens"), "think": bool(p.get("think")),
+            "effective_num_ctx": num_ctx(p) if p["kind"] == "ollama" else None,
+            "effective_max_tokens": max_tokens(p),
+            "updated_by": p.get("updated_by"), "updated_at": p.get("updated_at"),
+            "health": health(p.get("id"))}
+
+
+def view() -> dict:
+    store = _load()
+    return {"active": store.get("active"), "profiles": [public(p) for p in store["profiles"]],
+            "env": public(_env()), "in_use": public(active()) | {"source": active()["source"]}}
+
+
+def history() -> list[dict]:
+    return hashchain.entries(log_path()) if log_path().exists() else []
+
+
+# ------------------------------------------------------------------ changes
+def _clean(fields: dict) -> dict:
+    kind = (fields.get("kind") or "").strip().lower()
+    base_url = (fields.get("base_url") or "").strip().rstrip("/")
+    model = (fields.get("model") or "").strip()
+    name = (fields.get("name") or "").strip()[:80]
+    if kind not in KINDS:
+        raise Refused(f"the kind of endpoint must be one of {', '.join(KINDS)}")
+    u = urlparse(base_url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise Refused("the base URL must start with http:// or https:// and name a host")
+    if u.query or u.fragment or u.username or u.password:
+        raise Refused("the base URL takes no query, fragment or user name - put a key in API key")
+    if not model or len(model) > 200:
+        raise Refused("name the model")
+
+    def whole(key, lo, hi):
+        v = fields.get(key)
+        if v in (None, "", 0):
+            return None
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise Refused(f"{key} must be a whole number")
+        if not lo <= v <= hi:
+            raise Refused(f"{key} must be between {lo:,} and {hi:,}")
+        return v
+    return {"name": name or model, "kind": kind, "base_url": base_url, "model": model,
+            "num_ctx": whole("num_ctx", 2048, 1048576) if kind == "ollama" else None,
+            "max_tokens": whole("max_tokens", 64, 65536), "think": bool(fields.get("think")) and kind == "ollama"}
+
+
+def _confirm(p: dict, confirm_remote: bool) -> None:
+    if is_remote(p["base_url"]) and not confirm_remote:
+        raise RemoteNotConfirmed(
+            f"{host_of(p['base_url'])} is not on this PC or its network: while this profile is active, every "
+            "suggestion's log lines and the report's confirmed events are sent there. Confirm to go on.")
+
+
+def _log(entry: dict) -> None:
+    hashchain.append(log_path(), entry)
+
+
+def create(actor: str, fields: dict) -> dict:
+    p = _clean(fields)
+    key = (fields.get("api_key") or "").strip()
+    now = hashchain.now()
+    with LOCK:
+        store = _load()
+        store = {"active": store.get("active"), "profiles": [dict(x) for x in store["profiles"]]}
+        p.update(id=f"llm-{secrets.token_hex(4)}", api_key=key, created_by=actor, created_at=now,
+                 updated_by=actor, updated_at=now)
+        store["profiles"].append(p)
+        _write(store)
+        _log({"ts": now, "actor": actor, "action": "created", "profile": p["id"], "name": p["name"],
+              "kind": p["kind"], "base_url": p["base_url"], "model": p["model"], "key_set": bool(key),
+              "remote": is_remote(p["base_url"])})
+    return public(p)
+
+
+def update(actor: str, pid: str, fields: dict, confirm_remote: bool = False) -> dict:
+    """Change a profile. A blank key keeps the saved one while the endpoint stays the same;
+    another endpoint never inherits it; `clear_key` drops it. The active profile changed to an
+    endpoint off this PC needs `confirm_remote`."""
+    new = _clean(fields)
+    now = hashchain.now()
+    with LOCK:
+        store = _load()
+        store = {"active": store.get("active"), "profiles": [dict(x) for x in store["profiles"]]}
+        p = _find(store, pid)
+        if fields.get("clear_key"):
+            key = ""
+        elif fields.get("api_key"):
+            key = fields["api_key"].strip()
+        elif p["base_url"] == new["base_url"]:
+            key = p.get("api_key", "")
+        else:
+            key = ""
+        is_active = store.get("active") == pid
+        moved = new["base_url"] != p["base_url"]
+        if is_active and moved:
+            _confirm(new, confirm_remote)
+        key_changed = key != p.get("api_key", "")
+        p.update(new, api_key=key, updated_by=actor, updated_at=now)
+        _write(store)
+        _log({"ts": now, "actor": actor, "action": "changed", "profile": pid, "name": p["name"], "kind": p["kind"],
+              "base_url": p["base_url"], "model": p["model"], "key_set": bool(key), "key_changed": key_changed,
+              "remote": is_remote(p["base_url"]), "active": is_active,
+              "remote_confirmed": bool(is_active and moved and is_remote(p["base_url"]) and confirm_remote)})
+        if moved:
+            _health.pop(pid, None)
+    return public(p)
+
+
+def delete(actor: str, pid: str) -> None:
+    with LOCK:
+        store = _load()
+        store = {"active": store.get("active"), "profiles": [dict(x) for x in store["profiles"]]}
+        p = _find(store, pid)
+        if store.get("active") == pid:
+            raise Conflict("this profile is active - make another one active, or use .env, first")
+        store["profiles"] = [x for x in store["profiles"] if x["id"] != pid]
+        _write(store)
+        _log({"actor": actor, "action": "deleted", "profile": pid, "name": p["name"], "model": p["model"]})
+
+
+def activate(actor: str, pid: str | None, confirm_remote: bool = False) -> dict:
+    """Make a profile the one in use (None: `.env`). Applies to the next model call."""
+    with LOCK:
+        store = _load()
+        store = {"active": store.get("active"), "profiles": [dict(x) for x in store["profiles"]]}
+        if pid is None:
+            store["active"] = None
+            _write(store)
+            _log({"actor": actor, "action": "use .env", "model": _env()["model"]})
+        else:
+            p = _find(store, pid)
+            _confirm(p, confirm_remote)
+            store["active"] = pid
+            _write(store)
+            remote = is_remote(p["base_url"])
+            _log({"actor": actor, "action": "activated", "profile": pid, "name": p["name"], "model": p["model"],
+                  "base_url": p["base_url"], "remote": remote, "remote_confirmed": bool(remote and confirm_remote)})
+    return view()
+
+
+# ------------------------------------------------------------------ test and the model list
+def candidate(fields: dict) -> dict:
+    """What a Test or a model list goes to: the fields typed on the page, a profile's saved key
+    standing in for a blank one while its endpoint is the one typed."""
+    kind = (fields.get("kind") or "").strip().lower()
+    base_url = (fields.get("base_url") or "").strip().rstrip("/")
+    if kind not in KINDS:
+        raise Refused(f"the kind of endpoint must be one of {', '.join(KINDS)}")
+    u = urlparse(base_url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise Refused("the base URL must start with http:// or https:// and name a host")
+    key = (fields.get("api_key") or "").strip()
+    pid = fields.get("profile_id")
+    if not key and pid:
+        p = next((x for x in _load()["profiles"] if x["id"] == pid), None)
+        if p and p["base_url"] == base_url:
+            key = p.get("api_key", "")
+    return {"id": pid, "kind": kind, "base_url": base_url, "model": (fields.get("model") or "").strip(),
+            "api_key": key, "num_ctx": fields.get("num_ctx"), "think": bool(fields.get("think"))}
+
+
+def _headers(s: dict) -> dict:
+    return {"Authorization": f"Bearer {s['api_key']}"} if s.get("api_key") else {}
+
+
+async def models(s: dict) -> list[str]:
+    """The endpoint's own model list: Ollama's /api/tags, or an OpenAI-compatible /models."""
+    url = s["base_url"] + ("/api/tags" if s["kind"] == "ollama" else "/models")
+    async with httpx.AsyncClient(timeout=10) as c:
+        r = await c.get(url, headers=_headers(s))
+    if r.status_code != 200:
+        raise EndpointError(f"{url} answered {r.status_code}: {r.text[:200]}")
+    body = r.json()
+    rows = body.get("models") if s["kind"] == "ollama" else body.get("data")
+    names = [m.get("name") or m.get("model") or m.get("id") for m in rows or []]
+    return sorted({n for n in names if n})
+
+
+async def test(s: dict) -> dict:
+    """One tiny request - no customer data, only "Reply with the word OK." - and how long it
+    took. Never raises: the page shows what went wrong. A saved profile's result is its health."""
+    if not s.get("model"):
+        return {"ok": False, "error": "name the model first"}
+    msgs = [{"role": "user", "content": "Reply with the word OK."}]
+    if s["kind"] == "ollama":
+        payload = {"model": s["model"], "messages": msgs, "stream": False, "think": bool(s.get("think")),
+                   "options": {"num_predict": 20, "temperature": 0}}
+    else:
+        payload = {"model": s["model"], "messages": msgs, "max_tokens": 20, "temperature": 0}
+    started = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=timeout(s)) as c:
+            r = await c.post(chat_url(s), json=payload, headers=_headers(s))
+    except httpx.HTTPError as exc:
+        out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300], "seconds": round(time.monotonic() - started, 2)}
+        record(s.get("id"), False, out["error"], out["seconds"], by="test")
+        return out
+    seconds = round(time.monotonic() - started, 2)
+    out = None
+    if r.status_code != 200:
+        out = {"ok": False, "error": f"{chat_url(s)} answered {r.status_code}: {r.text[:200]}", "seconds": seconds}
+    else:
+        try:
+            body = r.json()
+            reply = ((body.get("message") or {}).get("content") if s["kind"] == "ollama"
+                     else body["choices"][0]["message"]["content"]) or ""
+            out = {"ok": True, "seconds": seconds, "reply": reply.strip()[:80]}
+        except (ValueError, KeyError, IndexError, TypeError):
+            out = {"ok": False, "error": "the answer was not a chat completion", "seconds": seconds}
+    record(s.get("id"), out["ok"], out.get("error", ""), seconds, by="test")
+    return out

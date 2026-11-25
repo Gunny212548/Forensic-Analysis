@@ -300,10 +300,10 @@ def _ground(review: dict, fact_text: str) -> list[str]:
 
 async def _review_batch(client, batch) -> list[dict]:
     payload = {
-        "model": config.LLM_MODEL, "_schema": _schema(batch),
+        "model": llm.model(), "_schema": _schema(batch),
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": _prompt(batch)}],
         "response_format": {"type": "json_object"}, "temperature": 0.2,
-        "max_tokens": config.MAX_COMPLETION_TOKENS,
+        "max_tokens": llm.max_tokens(),
     }
     body = await llm._chat(client, payload)
     content, finish = llm._content_of(body)
@@ -429,7 +429,7 @@ def review_case(case_id: str, findings: list[dict], on_progress=None, again: boo
     usable. `should_continue()` returning False stops it between batches."""
     keep = load(case_id) if again else {}
     started = keep.get("created_at") or datetime.now(timezone.utc).isoformat()
-    base = {"model": config.LLM_MODEL, "provider": config.LLM_PROVIDER, "created_at": started,
+    base = {"model": llm.model(), "provider": llm.provider(), "created_at": started,
             "suggestions": len(findings)}
     if not config.TRIAGE_ENABLED:
         result = {"skipped_all": "AI review is switched off (TRIAGE_ENABLED)"}
@@ -495,7 +495,7 @@ def enqueue(case_id: str, again: bool = False) -> None:
     run = datetime.now(timezone.utc).isoformat()
     if not again:
         path(case_id).unlink(missing_ok=True)
-    _set(case_id, status="queued", run=run, model=config.LLM_MODEL, error=None)
+    _set(case_id, status="queued", run=run, model=llm.model(), error=None)
     _queue.put((case_id, run))
     with _guard:
         if _worker is None or not _worker.is_alive():
