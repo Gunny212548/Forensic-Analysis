@@ -474,3 +474,28 @@ export async function listReports() {
 export function reportFileUrl(companyId, projectId, name) {
   return projectUrl(companyId, projectId, `/report/files/${encodeURIComponent(name)}`)
 }
+
+/** The LLM page (docs/specs/manage_llm.md, gotcha #89): the model profiles, which is active,
+ *  .env's model, the change log. A key is sent, never received. */
+export async function getLlm() {
+  return jsonOrThrow(await fetch('/api/llm'), 'Could not load the model profiles')
+}
+
+function llmCall(method, path, body, fallback) {
+  return fetch(`/api/llm${path}`, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  }).then((resp) => jsonOrThrow(resp, fallback))
+}
+
+export const createLlmProfile = (body) => llmCall('POST', '/profiles', body, 'Could not create the profile')
+/** A 409 when the active profile would move off this PC without `confirm_remote`. */
+export const updateLlmProfile = (id, body) => llmCall('PUT', `/profiles/${encodeURIComponent(id)}`, body, 'Could not save the profile')
+export const deleteLlmProfile = (id) => llmCall('DELETE', `/profiles/${encodeURIComponent(id)}`, null, 'Could not delete the profile')
+/** A 409 for a profile off this PC without `confirm` - customer data would leave it. */
+export const activateLlmProfile = (id, confirm) =>
+  llmCall('POST', `/profiles/${encodeURIComponent(id)}/activate`, { confirm_remote: !!confirm }, 'Could not set it active')
+export const useLlmEnv = () => llmCall('POST', '/use-env', null, "Could not go back to .env's model")
+export const testLlm = (body) => llmCall('POST', '/test', body, 'Could not test the connection')
+export const listLlmModels = (body) => llmCall('POST', '/models', body, 'Could not list the models')

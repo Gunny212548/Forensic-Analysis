@@ -10,6 +10,7 @@ import Reports from './pages/Reports.jsx'
 import FindingDetail from './pages/FindingDetail.jsx'
 import Placeholder from './pages/Placeholder.jsx'
 import Login from './pages/Login.jsx'
+import Llm from './pages/Llm.jsx'
 import Users from './pages/Users.jsx'
 import Sidebar, { NAV_GROUPS } from './components/Sidebar.jsx'
 import { UserContext } from './permissions.js'
@@ -239,6 +240,7 @@ export default function App() {
           <FindingDetail {...splitResult(param)} key={param} />
         )}
         {page === 'settings' && <Users />}
+        {page === 'llm' && <Llm />}
         {placeholder && <Placeholder title={placeholder.label} />}
       </main>
     </div>

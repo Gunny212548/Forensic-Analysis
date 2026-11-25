@@ -1298,3 +1298,47 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
 .ov-seg-rows i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
 .ov-card-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
 .ov-nowrap { white-space: nowrap; }
+
+/* The LLM page (pages/Llm.jsx, docs/specs/manage_llm.md, gotcha #89): a card per model profile
+   as ARTEX lays them out, the active one starred. The warning for an endpoint off this PC is
+   --danger: it is a risk, not an action; the star is --warn (not --accent, which means "act here"). */
+.llm-inuse { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-radius: 12px;
+  background: var(--panel); border: 1px solid var(--panel-border); font-size: 13px; }
+.llm-inuse-remote { border-color: var(--danger-border); }
+.llm-inuse-label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.llm-env { margin-left: auto; }
+.llm-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; }
+.llm-card { display: flex; flex-direction: column; gap: 8px; padding: 16px 18px; border-radius: 14px; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--panel-border); outline: none; transition: border-color .15s, box-shadow .15s; }
+.llm-card:hover, .llm-card:focus-visible { border-color: var(--text-2); box-shadow: 0 4px 14px var(--shadow); }
+.llm-card-on { border-color: var(--warn); background: linear-gradient(var(--warn-tint), var(--warn-tint)), var(--panel); }
+.llm-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.llm-star { color: var(--muted); font-size: 16px; line-height: 1; }
+.llm-star.on { color: var(--warn); }
+.llm-card-name { font-weight: 600; font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.llm-card-model { font-size: 12.5px; color: var(--text-2); padding-left: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.llm-card-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-left: 24px; font-size: 12px; color: var(--muted); }
+.llm-card-error { padding-left: 24px; font-size: 12px; color: var(--danger); font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.llm-card-actions { display: flex; gap: 8px; margin-top: 4px; }
+.llm-card-actions button:first-child { flex: 1; }
+.llm-tag { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  background: var(--subtle); color: var(--text-2); }
+.llm-kind { font-family: var(--mono); font-size: 10.5px; letter-spacing: .04em; }
+.llm-tag-remote { background: var(--danger-tint); color: var(--danger); }
+.llm-health { margin-left: auto; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--panel-border);
+  color: var(--muted); white-space: nowrap; }
+.llm-health-ok { color: var(--ok); border-color: var(--ok); }
+.llm-health-bad { color: var(--danger); border-color: var(--danger-border); }
+.llm-none { grid-column: 1 / -1; padding: 40px; text-align: center; border: 1px dashed var(--panel-border); border-radius: 14px;
+  color: var(--text-2); font-size: 13px; }
+.llm-remote { border: 1px solid var(--danger-border); background: var(--danger-tint); color: var(--text);
+  border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.5; }
+.llm-remote strong { color: var(--danger); }
+.llm-remote-actions { display: flex; gap: 8px; margin-top: 10px; }
+.llm-row { display: flex; gap: 8px; }
+.llm-row input { flex: 1; min-width: 0; }
+.llm-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.llm-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--text); font-weight: 400;
+  text-transform: none; letter-spacing: 0; }
+.llm-page .ov-table td { vertical-align: top; }

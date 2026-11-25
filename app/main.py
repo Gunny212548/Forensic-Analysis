@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .routers import auth as auth_router
 from .routers import cases as cases_router
+from .routers import llm as llm_router
 from .routers import companies as companies_router
 from .routers import findings as findings_router
 from .routers import overview as overview_router
@@ -84,6 +85,7 @@ app.include_router(overview_router.router)
 app.include_router(rules_router.router)
 app.include_router(users_router.router)
 app.include_router(report_router.router)
+app.include_router(llm_router.router)
 
 
 # Everything under /api needs a signed-in user except what the login page

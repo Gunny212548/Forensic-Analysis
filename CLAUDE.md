@@ -350,6 +350,7 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #58 Ingest: question on the project (hash-chained log; off the screens since 2026-11-24, gotcha #88), provenance / declared time off the screen since 2026-10-27 (the user: too much, then not needed; `PUT /provenance` still takes them), a declared zone / clock offset applied only on re-process (`POST /reprocess`), a method record on every `processed` line, duplicates named within a customer.
 
 **AI** (`triage.py`, `llm.py`, `report_summary.py`, `veris.py`)
+- #89 The AI's model is a profile on the LLM page, like ARTEX's (admin; docs/specs/manage_llm.md): cards, one active, health from the last test / call, a side-sheet editor; an Ollama or any OpenAI-compatible endpoint, one model for both uses; profiles + keys in `AUTH_DIR/llm/`, a key never returned nor logged; activating one off this PC needs a confirmation (409 without); every call asks `llm_settings.active()`; no profile active = `.env`.
 - #86 The case narrative (`/analyze`, `analysis.py`, `grounding.py`, MCP `get_analysis`, `bench_llm.py`) was retired on 2026-11-23: no screen showed it, it read rejected suggestions and went stale silently; the report summary replaces it. #5, #13, #36 and #37 below are its history - #13's lesson (hand the model the fact) still holds for triage.
 - #72 The AI explains and never decides (the user, 2026-10-27): no accept / reject / "likely attack" - what happened, why it fired, facts for an attack and for an ordinary cause, what is not shown, check next (Heuer ACH); log values quoted; the review line keeps only model + time; old advice replaced by Review again; one schema per suggestion (a batch-wide enum let 13 of 113 name another rule's false positive), the attack side `minItems: 1` (optional, 16 of 94 attacks came back empty); ~14 s a suggestion.
 - #71 Every suggestion is reviewed by the AI itself, no cap (the user's requirement): the case is ready after the rules and the review runs on in the background (`triage.enqueue`, one worker, resumed at start-up), every rule first, a failed batch retried then sent one by one, what is left listed with "Review again" (`POST /ai-review`); batch size measured (`TRIAGE_BATCH`).
@@ -411,7 +412,8 @@ review off (every rule check sets it; the dev container has it off unless `DEV_T
 **What the model costs on this PC, the benchmark of the local models, why qwen3.5:9b and
 the settings in force are in the `local-llm` skill.**
 
-`.env` (gitignored) holds `LLM_PROVIDER`, `OLLAMA_MODEL`, and for the Groq
+The model can be changed on the **LLM page** (Manage > LLM, profiles) without a restart (gotcha #89);
+`.env` is the default while no profile is active. `.env` (gitignored) holds `LLM_PROVIDER`, `OLLAMA_MODEL`, and for the Groq
 path `GROQ_API_KEY`, `GROQ_MODEL` (`qwen/qwen3.8-27b`) and `MAX_COMPLETION_TOKENS` (950,
 gotcha #5). Copy `.env.example` to start. `docker compose` auto-loads it for
 `${VAR}` substitution in `docker-compose.yml`.

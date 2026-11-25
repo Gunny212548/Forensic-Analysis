@@ -1,6 +1,10 @@
-"""LLM transport: the provider switch (Groq / Ollama), one chat call with the
-per-minute-budget handling, and the errors it raises - for the AI review of
+"""LLM transport: the endpoint switch (Ollama, or any OpenAI-compatible one such as Groq), one
+chat call with the per-minute-budget handling, and the errors it raises - for the AI review of
 suggestions (triage.py) and the report's summary (report_summary.py).
+
+Which endpoint and model is `llm_settings.active()`: chosen on the LLM page since
+2026-11-24 (docs/specs/manage_llm.md), else `.env` as before. Asked on every call, so a change
+applies to the next request; a batch already sent finishes on the model it was sent to.
 
 Split out of the narrative's analysis.py (ADR-004); the narrative itself was
 retired on 2026-11-23 (gotcha #86). Nothing here knows what a finding is.
@@ -9,10 +13,12 @@ retired on 2026-11-23 (gotcha #86). Nothing here knows what a finding is.
 import asyncio
 import json
 import re
+import time
 
 import httpx
 
 from ... import config
+from . import llm_settings
 
 
 class AnalysisNotConfigured(Exception):
@@ -57,22 +63,25 @@ def _retry_after_seconds(resp) -> float | None:
     return float(match.group(1)) if match else None
 
 
-def _is_local() -> bool:
-    """True when the narrative is written by a model we host ourselves.
+def model() -> str:
+    """The model in use - what a review line and a report summary record."""
+    return llm_settings.active()["model"]
 
-    Everything in this module that sleeps, paces or raises AnalysisRateLimited
-    exists for Groq's 1000 OTPM reservation. A local Ollama has no such budget
-    - throttling it would only make it slower for nothing - so those paths are
-    skipped rather than parameterised.
-    """
-    return config.LLM_PROVIDER == "ollama"
+
+def provider() -> str:
+    return llm_settings.active()["provider"]
+
+
+def max_tokens() -> int:
+    """The answer's budget for the endpoint in use (llm_settings.max_tokens)."""
+    return llm_settings.max_tokens(llm_settings.active())
 
 
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=config.LLM_TIMEOUT)
+    return httpx.AsyncClient(timeout=llm_settings.timeout(llm_settings.active()))
 
 
-def _to_ollama(payload: dict) -> dict:
+def _to_ollama(payload: dict, s: dict | None = None) -> dict:
     """Translate one OpenAI-shaped request into Ollama's native /api/chat.
 
     Only the transport differs - same messages, same JSON-object mode, same
@@ -89,14 +98,14 @@ def _to_ollama(payload: dict) -> dict:
         # tokens thinking and returned empty content (finish "length"). The
         # "/no_think" line in the prompt is a Qwen convention other families
         # ignore; this is the API switch. Accepted by non-thinking models too.
-        "think": False,
+        "think": bool((s or {}).get("think")),   # off unless the profile turns it on
         "options": {
             # Greedy + fixed seed: the same case gives the same narrative
             # (config.OLLAMA_TEMPERATURE). The 0.2 in the payload is Groq's.
             "temperature": config.OLLAMA_TEMPERATURE,
             "seed": config.OLLAMA_SEED,
             "num_predict": payload.get("max_tokens", config.MAX_COMPLETION_TOKENS),
-            "num_ctx": config.OLLAMA_NUM_CTX,
+            "num_ctx": llm_settings.num_ctx(s) if s else config.OLLAMA_NUM_CTX,
         },
     }
     if payload.get("_schema"):
@@ -133,6 +142,23 @@ def _from_ollama(body: dict) -> dict:
 
 
 async def _chat(client, payload: dict, auto_retry_max_wait: float = AUTO_RETRY_MAX_WAIT) -> dict:
+    """One chat completion to the model in use (llm_settings.active()), and the outcome kept as
+    that profile's health on the LLM page - a working call clears a failure. A per-minute limit
+    is not a failure of the endpoint, so it leaves the health alone."""
+    s = llm_settings.active()
+    started = time.monotonic()
+    try:
+        body = await _send(client, payload, s, auto_retry_max_wait)
+    except AnalysisRateLimited:
+        raise
+    except Exception as exc:
+        llm_settings.record(s.get("id"), False, f"{type(exc).__name__}: {exc}", round(time.monotonic() - started, 2))
+        raise
+    llm_settings.record(s.get("id"), True, seconds=round(time.monotonic() - started, 2))
+    return body
+
+
+async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> dict:
     """One chat completion, with the per-minute-budget handling that every
     call in this module shares.
 
@@ -145,38 +171,39 @@ async def _chat(client, payload: dict, auto_retry_max_wait: float = AUTO_RETRY_M
     caller to decide - an HTTP request turns it into a 429 + Retry-After, a
     background job sleeps it off.
     """
-    if _is_local():
-        resp = await client.post(config.OLLAMA_API_URL, json=_to_ollama(payload))
+    url = llm_settings.chat_url(s)
+    # The model is the one in use now, whatever the caller wrote (triage.py / report_summary.py
+    # record llm.model() beside what it wrote).
+    payload = {**payload, "model": s["model"]}
+    if s["kind"] == "ollama":
+        resp = await client.post(url, json=_to_ollama(payload, s))
         if resp.status_code != 200:
-            raise AnalysisError(
-                f"Ollama API error {resp.status_code} at {config.OLLAMA_API_URL}: "
-                f"{resp.text[:500]}"
-            )
+            raise AnalysisError(f"Ollama API error {resp.status_code} at {url}: {resp.text[:500]}")
         return _from_ollama(json.loads(resp.content.decode("utf-8")))
 
-    headers = {"Authorization": f"Bearer {config.GROQ_API_KEY}"}
-    # Keys starting with "_" are ours (the grounding schema); Groq stays on
-    # plain JSON mode and only the after-the-fact check applies to it.
+    headers = {"Authorization": f"Bearer {s['api_key']}"} if s.get("api_key") else {}
+    # Keys starting with "_" are ours (the grounding schema); an OpenAI-compatible endpoint
+    # stays on plain JSON mode and only the after-the-fact check applies to it.
     payload = {k: v for k, v in payload.items() if not k.startswith("_")}
-    resp = await client.post(config.GROQ_API_URL, headers=headers, json=payload)
+    resp = await client.post(url, headers=headers, json=payload)
 
     if resp.status_code == 429:
         wait = _retry_after_seconds(resp)
         if wait is not None and wait <= auto_retry_max_wait:
             await asyncio.sleep(wait + 1.0)
-            resp = await client.post(config.GROQ_API_URL, headers=headers, json=payload)
+            resp = await client.post(url, headers=headers, json=payload)
 
     if resp.status_code == 429:
         wait = _retry_after_seconds(resp)
         when = f" Try again in about {int(wait) + 1}s." if wait else ""
         raise AnalysisRateLimited(
-            f"{config.GROQ_MODEL} is out of output tokens for this minute "
-            f"(1000 OTPM cap; one analysis uses most of it).{when}",
+            f"{s['model']} is out of its per-minute budget at {url} "
+            f"(Groq's qwen3.8-27b: a 1000-token output cap; one batch uses most of it).{when}",
             wait,
         )
 
     if resp.status_code != 200:
-        raise AnalysisError(f"Groq API error {resp.status_code}: {resp.text[:500]}")
+        raise AnalysisError(f"API error {resp.status_code} at {url}: {resp.text[:500]}")
 
     return json.loads(resp.content.decode("utf-8"))
 
@@ -186,12 +213,18 @@ def _content_of(body: dict) -> tuple[str, str | None]:
     try:
         return body["choices"][0]["message"]["content"], finish_reason
     except (KeyError, IndexError) as exc:
-        raise AnalysisError(f"Could not parse {config.LLM_PROVIDER} response: {exc}") from exc
+        raise AnalysisError(f"Could not parse the {provider()} response: {exc}") from exc
 
 
 def _preflight() -> None:
-    """Only the selected provider has to be configured - running local must
-    not require a Groq key, and vice versa."""
+    """Only the endpoint in use has to be configured - running local must not require a Groq
+    key, and vice versa. A profile on the LLM page was checked when it was saved
+    (llm_settings.create / update); one from `.env` is checked here, as before."""
+    s = llm_settings.active()
+    if s["source"] == "profile":
+        if not s["model"]:
+            raise AnalysisNotConfigured("The active profile names no model - see the LLM page.")
+        return
     if config.LLM_PROVIDER == "ollama":
         if not config.OLLAMA_MODEL:
             raise AnalysisNotConfigured(
