@@ -339,7 +339,7 @@ class CutOff(Exception):
 
 async def _ask(prompt: str, sch: dict) -> tuple[dict, dict]:
     payload = {
-        "model": config.LLM_MODEL,
+        "model": llm.model(),
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt + "\n\n/no_think"}],
         "temperature": 0.2,
         "max_tokens": COMPLETION_TOKENS,
@@ -362,7 +362,7 @@ def draft(question: str | None, groups: list[dict], edges: list[dict]) -> dict:
     """{paragraphs: [{text, refs}], warnings, recommendations: [{text, refs}],
     recommendation_warnings, error, model, seconds, usage, labels}. Never raises: a draft is
     made with or without the AI's text. A recommendation is checked as a paragraph is."""
-    out = {"paragraphs": [], "warnings": [], "error": None, "model": config.LLM_MODEL,
+    out = {"paragraphs": [], "warnings": [], "error": None, "model": llm.model(),
            "seconds": None, "usage": None, "labels": {}, "recommendations": [],
            "recommendation_warnings": []}
     if not groups:

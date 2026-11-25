@@ -7,6 +7,10 @@ description: The local Ollama model behind the AI review of suggestions and the 
 
 Moved out of `CLAUDE.md` on 2026-11-04, word for word; `CLAUDE.md` keeps the one-line rules and the gotcha index. **Before changing code a gotcha names, read `docs/gotchas/NN-*.md`.** If this file and the code disagree, the code is the fact - fix this file (doc-keeper).
 
+**Which model is used is the active profile on the LLM page since 2026-11-24** (gotcha #89,
+`llm_settings.active()`); the `OLLAMA_*` settings below are `.env`'s default. A profile may set its
+own context window, answer budget and thinking switch; temperature and seed apply to every Ollama.
+
 Ollama must be running on the host (`ollama serve`); `TRIAGE_ENABLED=0` turns the AI review off - see *Environment* in `CLAUDE.md`.
 
 **What the model costs on this PC (measured 2026-10-26, gotcha #71).** RTX 5050 Laptop, 8 GB VRAM:

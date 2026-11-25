@@ -67,6 +67,16 @@ GET  /api/reports                            every draft and final of every proj
                                              newest first - the Reports menu page
 GET/POST /api/settings/report-skeleton[/{sha}] admin: the Word skeleton drafts are filled
                                              into; refused if it links outside the file
+GET  /api/llm                                admin, the LLM page: profiles (no key, key_set,
+                                             health), the active one, .env's, in use, log
+POST /api/llm/profiles, PUT|DELETE /{id}     a model profile (gotcha #89); DELETE of the
+                                             active one 409; moving the active one off
+                                             this PC 409 unless confirm_remote
+POST /api/llm/profiles/{id}/activate         make it the model in use; off this PC 409
+                                             unless confirm_remote; POST /api/llm/use-env
+POST /api/llm/test | /models                 "Reply with OK" to the typed endpoint (a saved
+                                             profile's health); its model list (502 when
+                                             the endpoint refuses)
 GET  /api/cases[?company_id=] | /{id}        the case list (manifests) | one manifest
 GET  /api/cases/{id}/flow                    the six steps and each one's state,
                                              computed on the server (gotcha #52); the
