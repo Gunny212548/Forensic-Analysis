@@ -30,6 +30,8 @@ export const NAV_GROUPS = [
     tone: 'info',
     items: [
       { route: 'customers', label: 'Customers' },
+      // The AI's model profiles, admin (the user, 2026-11-24: a manager like ARTEX's).
+      { route: 'llm', label: 'LLM' },
       { route: 'settings', label: 'Settings' },
     ],
   },
