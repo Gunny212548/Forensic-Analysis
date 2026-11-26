@@ -11,7 +11,8 @@ value and saying on the page that the value is the review's only.
 2026-11-26, branch `llm-formats` (M-D8): a profile's format is Ollama, OpenAI (Chat Completions) or
 Anthropic, as ARTEX names them, and its base URL is automatic. Before it, an Ollama profile's real calls
 went without its API key (Test sent it) - a tunnel with a key passed Test and failed every review with a
-401; fixed in its own commit. `tests/check_llm_settings.py` 59 checks.
+401; fixed in its own commit. `tests/check_llm_settings.py` 59 checks; all 22 checks pass (1,163 ok lines);
+checked in the browser on 8091, merged into `main` and deployed on 8091 the same day; not pushed.
 
 ## Today
 
