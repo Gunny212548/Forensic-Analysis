@@ -63,6 +63,10 @@ over everything ARTEX has (retry & backoff, rate limits, proxy, headers).
   review. Anthropic: `x-api-key` + `anthropic-version`, never a bearer; the system prompt apart; the
   schema as one forced tool (`llm._to_anthropic`), its input returned as the JSON text and `max_tokens`
   as `length` (`llm._from_anthropic`), so triage and the report summary read it unchanged.
+  **An Ollama off this PC is still a self-hosted model**: it gets `OLLAMA_TIMEOUT` (600 s), not the
+  hosted 90 s - a 27B model behind a tunnel took 67 s for three suggestions and timed out on its first
+  batch. On a thinking model leave Thinking off: its reasoning counts against Max tokens out, and with
+  the default 3000 the JSON of three suggestions was cut at 4,431 characters (every one lost).
 - Not built, on purpose: a fallback pool, retry & backoff, rate limits, proxy, custom headers (the
   user's scope); a model per use (one for both). A pool would also mean data could go to a model off
   this PC that was not the one confirmed - decide that first if it is ever asked for.

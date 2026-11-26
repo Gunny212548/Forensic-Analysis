@@ -212,8 +212,12 @@ def headers(s: dict) -> dict:
 
 
 def timeout(s: dict) -> float:
-    """A local model loads on its first call and writes tens of tokens a second; a hosted one
-    answers in seconds (config.OLLAMA_TIMEOUT / LLM_REMOTE_TIMEOUT)."""
+    """A model served by Ollama loads on its first call and writes tens of tokens a second -
+    wherever it runs; a hosted API answers in seconds (config.OLLAMA_TIMEOUT / LLM_REMOTE_TIMEOUT).
+    An Ollama behind a tunnel got the hosted 90 s: a 27B model there took 67 s for three
+    suggestions and timed out on the first batch (2026-11-26)."""
+    if s["kind"] == "ollama":
+        return config.OLLAMA_TIMEOUT
     return config.LLM_REMOTE_TIMEOUT if is_remote(s["base_url"]) else config.OLLAMA_TIMEOUT
 
 

@@ -118,7 +118,7 @@ def _to_ollama(payload: dict, s: dict | None = None) -> dict:
     return body
 
 
-def _from_ollama(body: dict) -> dict:
+def _from_ollama(body: dict, s: dict | None = None) -> dict:
     """Map Ollama's native response back into the OpenAI shape, so
     _content_of/_meta/usage downstream stay provider-agnostic."""
     prompt_tokens = body.get("prompt_eval_count") or 0
@@ -136,7 +136,8 @@ def _from_ollama(body: dict) -> dict:
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
             "total_time": round((body.get("total_duration") or 0) / 1e9, 3),
-            "num_ctx": config.OLLAMA_NUM_CTX,
+            # The window this call was sent with - the profile's, not .env's (it said 16384 always).
+            "num_ctx": llm_settings.num_ctx(s) if s else config.OLLAMA_NUM_CTX,
         },
     }
 
@@ -183,7 +184,7 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
         resp = await client.post(url, headers=headers, json=_to_ollama(payload, s))
         if resp.status_code != 200:
             raise AnalysisError(f"Ollama API error {resp.status_code} at {url}: {resp.text[:500]}")
-        return _from_ollama(json.loads(resp.content.decode("utf-8")))
+        return _from_ollama(json.loads(resp.content.decode("utf-8")), s)
 
     if s["kind"] == "anthropic":
         payload = _to_anthropic(payload, s)

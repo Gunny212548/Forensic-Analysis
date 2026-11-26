@@ -215,6 +215,8 @@ check("switched: the Ollama profile's context window and thinking go with the ca
       seen[-1]["path"] == "/api/chat" and seen[-1]["body"]["model"] == "m1"
       and seen[-1]["body"]["options"]["num_ctx"] == 32768 and seen[-1]["body"]["think"] is True)
 check("an Ollama profile without a key sends none", seen[-1]["auth"] is None)
+check("the usage line records the profile's context window, not .env's",
+      chat({"model": "x", "messages": [{"role": "user", "content": "x"}], "max_tokens": 5})["usage"]["num_ctx"] == 32768)
 proxied = admin.post("/api/llm/profiles", json={"name": "Ollama behind a proxy", "kind": "ollama", "base_url": LOCAL,
                                                 "model": "m2", "api_key": KEY}).json()
 admin.post(f"/api/llm/profiles/{proxied['id']}/activate", json={})
@@ -237,6 +239,9 @@ last = llm_settings.history()[-1]
 check("the log says it was off this PC and confirmed, by whom", last["action"] == "activated" and last["remote"] is True
       and last["remote_confirmed"] is True and last["actor"] == "admin@corp.test")
 check("a hosted endpoint gets the hosted timeout", llm_settings.timeout(llm_settings.active()) == config.LLM_REMOTE_TIMEOUT)
+check("an Ollama off this PC (a tunnel) gets Ollama's timeout, not the hosted one",
+      llm_settings.timeout({"kind": "ollama", "base_url": "https://x.trycloudflare.com"}) == config.OLLAMA_TIMEOUT
+      != config.LLM_REMOTE_TIMEOUT)
 admin.post(f"/api/llm/profiles/{lan['id']}/activate", json={})
 r = put(lan["id"], name="LAN vLLM", kind="openai", base_url="https://llm.example.com/v1", model="o1")
 check("moving the active profile off this PC is refused until confirmed (409)", r.status_code == 409
