@@ -175,13 +175,15 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
     # The model is the one in use now, whatever the caller wrote (triage.py / report_summary.py
     # record llm.model() beside what it wrote).
     payload = {**payload, "model": s["model"]}
+    headers = {"Authorization": f"Bearer {s['api_key']}"} if s.get("api_key") else {}
     if s["kind"] == "ollama":
-        resp = await client.post(url, json=_to_ollama(payload, s))
+        # An Ollama behind an authenticating proxy takes the key as a bearer, as Test connection
+        # and Load models already sent it - without it every real call was a 401 after a passing test.
+        resp = await client.post(url, headers=headers, json=_to_ollama(payload, s))
         if resp.status_code != 200:
             raise AnalysisError(f"Ollama API error {resp.status_code} at {url}: {resp.text[:500]}")
         return _from_ollama(json.loads(resp.content.decode("utf-8")))
 
-    headers = {"Authorization": f"Bearer {s['api_key']}"} if s.get("api_key") else {}
     # Keys starting with "_" are ours (the grounding schema); an OpenAI-compatible endpoint
     # stays on plain JSON mode and only the after-the-fact check applies to it.
     payload = {k: v for k, v in payload.items() if not k.startswith("_")}

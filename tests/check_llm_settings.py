@@ -198,6 +198,16 @@ chat({"model": "x", "messages": [{"role": "user", "content": "x"}], "max_tokens"
 check("switched: the Ollama profile's context window and thinking go with the call",
       seen[-1]["path"] == "/api/chat" and seen[-1]["body"]["model"] == "m1"
       and seen[-1]["body"]["options"]["num_ctx"] == 32768 and seen[-1]["body"]["think"] is True)
+check("an Ollama profile without a key sends none", seen[-1]["auth"] is None)
+proxied = admin.post("/api/llm/profiles", json={"name": "Ollama behind a proxy", "kind": "ollama", "base_url": LOCAL,
+                                                "model": "m2", "api_key": KEY}).json()
+admin.post(f"/api/llm/profiles/{proxied['id']}/activate", json={})
+seen.clear()
+chat({"model": "x", "messages": [{"role": "user", "content": "x"}], "max_tokens": 5})
+check("an Ollama behind a proxy gets its key as a bearer on a real call, as Test sends it",
+      seen[-1]["path"] == "/api/chat" and seen[-1]["auth"] == f"Bearer {KEY}" and seen[-1]["body"]["model"] == "m2")
+admin.post(f"/api/llm/profiles/{loc['id']}/activate", json={})
+admin.delete(f"/api/llm/profiles/{proxied['id']}")
 r = admin.delete(f"/api/llm/profiles/{loc['id']}")
 check("the active profile cannot be deleted (409)", r.status_code == 409 and llm.model() == "m1")
 
