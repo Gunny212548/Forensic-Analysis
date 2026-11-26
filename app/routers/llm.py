@@ -34,7 +34,7 @@ def _http(exc: Exception) -> HTTPException:
 class Profile(BaseModel):
     name: str = ""
     kind: str
-    base_url: str
+    base_url: str = ""              # blank: the format's own (llm_settings.default_base_url)
     model: str = ""
     api_key: str | None = None      # blank on the same endpoint: keep the saved key
     clear_key: bool = False
@@ -53,7 +53,8 @@ class Activate(BaseModel):
 def llm_page(request: Request):
     _require(request)
     return {**llm_settings.view(),
-            "kinds": [{"id": k, "name": llm_settings.KIND_NAMES[k]} for k in llm_settings.KINDS],
+            "kinds": [{"id": k, "name": llm_settings.KIND_NAMES[k], "default_base_url": llm_settings.default_base_url(k)}
+                      for k in llm_settings.KINDS],
             "history": llm_settings.history()[::-1][:50]}
 
 
@@ -115,7 +116,7 @@ async def llm_test(body: Profile, request: Request):
 
 @router.post("/api/llm/models")
 async def llm_models(body: Profile, request: Request):
-    """The endpoint's own model list (Ollama's /api/tags, or /models)."""
+    """The endpoint's own model list (Ollama's /api/tags, Anthropic's /v1/models, or /models)."""
     _require(request)
     try:
         s = llm_settings.candidate(body.model_dump())

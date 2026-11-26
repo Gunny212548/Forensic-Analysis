@@ -8,6 +8,11 @@ on 8091; not pushed. Open from the review: the report summary sends its own 2,40
 a per-minute output cap refuses it or cuts it off; the user to choose between capping it at the profile's
 value and saying on the page that the value is the review's only.
 
+2026-11-26, branch `llm-formats` (M-D8): a profile's format is Ollama, OpenAI (Chat Completions) or
+Anthropic, as ARTEX names them, and its base URL is automatic. Before it, an Ollama profile's real calls
+went without its API key (Test sent it) - a tunnel with a key passed Test and failed every review with a
+401; fixed in its own commit. `tests/check_llm_settings.py` 59 checks.
+
 ## Today
 
 The model is fixed by `.env` when the app starts (`app/config.py`: `LLM_PROVIDER`, `OLLAMA_*`,
@@ -45,3 +50,17 @@ recreating the container.
   last test or call, Set as active / Delete, an editor in a side sheet (name, kind, base URL, model +
   Load models, API key, context window, max tokens out, thinking on/off, Test). Chosen over a fallback
   pool and over all of ARTEX (retry & backoff, rate limits, proxy, headers) - not built.
+- **M-D8 Choose the format, the rest automatic** (the user, 2026-11-26: "อยากได้แบบ Automatic ที่เลือกแค่จะเป็น
+  ollama หรือ พวก Anthropic", then, shown ARTEX's LLM setting, yes to its way). Three formats, as cards:
+  **Ollama** - spoken natively (`/api/chat`, so the context window and the thinking switch still apply),
+  a key sent as a bearer when one is set (an Ollama behind an authenticating proxy); **OpenAI** - Chat
+  Completions (OpenAI, Groq, OpenRouter, LM Studio, vLLM); **Anthropic** - the Messages API
+  (`/v1/messages`, `x-api-key` + `anthropic-version`), the answer's JSON schema as the one tool the model
+  must call (`tool_choice`), its input handed back as the JSON text - Anthropic has no JSON mode, and a
+  forced tool call is how its API writes inside a schema, as Ollama's `format` does; budget 3000 when the
+  profile sets none. **Base URL optional** (`llm_settings.normalize_base_url`): blank is the format's own
+  (this PC's Ollama, OpenAI's, Anthropic's); a pasted endpoint path is trimmed (`/chat/completions`,
+  `/v1/messages`, and Ollama's `/v1` / `/api/chat`), so a profile copied from ARTEX - whose Ollama format
+  goes through `/v1` - works as written. Chosen over three connection cards (Local / Remote Ollama /
+  Cloud with the provider guessed from the key): ARTEX's way, and no key is ever tried on a provider to
+  see whose it is. Not built: OpenAI's Responses API, the rest of ARTEX's fields (as M-D7).

@@ -51,6 +51,18 @@ over everything ARTEX has (retry & backoff, rate limits, proxy, headers).
 - Admin only (`authz.ACCOUNTS`). Routes `/api/llm[...]` (`routers/llm.py`, the `case-api` skill).
   `tests/check_llm_settings.py` (45 checks, a stand-in Ollama and OpenAI-compatible endpoint on
   127.0.0.1, no model, no network).
+- **Formats (2026-11-26, docs/specs/manage_llm.md M-D8).** A profile's `kind` is its format: `ollama`
+  (native `/api/chat`), `openai` (Chat Completions) or `anthropic` (`/v1/messages`). The base URL is
+  optional and normalised on save, test and model list (`llm_settings.normalize_base_url`): blank is the
+  format's own, a pasted endpoint path is trimmed - **an Ollama URL ending `/v1` is how ARTEX writes it**
+  (ARTEX talks to Ollama through `/v1`); ours trims it, or `/v1/api/chat` was a 404. Over `/v1` an Ollama
+  model's thinking cannot be turned off from here: a qwen3.8 27b spent all 20 tokens of a test reasoning
+  and answered nothing (`finish_reason: length`), where `/api/chat` with `think: false` answered "OK".
+  **The key goes on every call the way Test sends it** (`llm_settings.headers`): an Ollama profile's real
+  calls used to go without it, so an Ollama behind a tunnel with a key passed Test and got a 401 on every
+  review. Anthropic: `x-api-key` + `anthropic-version`, never a bearer; the system prompt apart; the
+  schema as one forced tool (`llm._to_anthropic`), its input returned as the JSON text and `max_tokens`
+  as `length` (`llm._from_anthropic`), so triage and the report summary read it unchanged.
 - Not built, on purpose: a fallback pool, retry & backoff, rate limits, proxy, custom headers (the
   user's scope); a model per use (one for both). A pool would also mean data could go to a model off
   this PC that was not the one confirmed - decide that first if it is ever asked for.

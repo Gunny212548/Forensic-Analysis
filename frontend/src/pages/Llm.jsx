@@ -172,7 +172,7 @@ export default function Llm() {
 /** A profile's health, ARTEX's way: No key (a hosted endpoint without one), Working / Failing
  *  from its last test or call, else Not tried. */
 function healthOf(p) {
-  if (p.kind === 'openai' && p.remote && !p.key_set) return { label: 'No key', cls: 'muted', hint: 'A hosted endpoint usually needs an API key' }
+  if (p.kind !== 'ollama' && p.remote && !p.key_set) return { label: 'No key', cls: 'muted', hint: 'A hosted endpoint usually needs an API key' }
   const h = p.health
   if (!h) return { label: 'Not tried', cls: 'muted', hint: 'Test it in its editor' }
   const when = `${h.by === 'test' ? 'tested' : 'last call'} ${ago(h.at)}`
@@ -198,7 +198,7 @@ function ProfileCard({ p, active, busy, onOpen, onActivate, onDelete }) {
       <div className="llm-card-head">
         <span className={`llm-star${active ? ' on' : ''}`} aria-label={active ? 'in use' : undefined}>{active ? '★' : '☆'}</span>
         <span className="llm-card-name">{p.name}</span>
-        <span className="llm-tag llm-kind">{p.kind === 'ollama' ? 'OLLAMA' : 'OPENAI'}</span>
+        <span className="llm-tag llm-kind" title={p.kind_name}>{p.kind.toUpperCase()}</span>
         <span className={`llm-health llm-health-${h.cls}`} title={h.hint}>{h.label}</span>
       </div>
       <div className="mono llm-card-model">{p.model}</div>
@@ -232,7 +232,21 @@ function ProfileCard({ p, active, busy, onOpen, onActivate, onDelete }) {
   )
 }
 
-const PLACEHOLDER = { ollama: 'http://host.docker.internal:11434', openai: 'https://api.groq.com/openai/v1' }
+/** The three formats, as ARTEX names them (the user, 2026-11-26: choose the format, the rest
+ *  automatic). The server fills a blank base URL with the format's own and trims a pasted endpoint
+ *  path (llm_settings.normalize_base_url), so a URL copied from ARTEX works as it is. */
+const KIND_LABEL = { ollama: 'Ollama', openai: 'OpenAI', anthropic: 'Anthropic' }
+const KIND_HINT = {
+  ollama: 'On this PC, or behind a URL',
+  openai: 'Chat Completions: OpenAI, Groq, OpenRouter, LM Studio',
+  anthropic: 'Claude, Messages API',
+}
+const URL_HINT = {
+  ollama: 'Blank: the Ollama on this PC. A URL ending in /v1 or /api/chat (as ARTEX writes it) works - the path is trimmed.',
+  openai: 'Blank: OpenAI. For Groq, OpenRouter or a local server paste its URL - a trailing /chat/completions is trimmed.',
+  anthropic: 'Blank: Anthropic’s API. A URL ending in /v1/messages works - the path is trimmed.',
+}
+const MODEL_HINT = { ollama: 'qwen3.5:9b', openai: 'qwen/qwen3.8-27b', anthropic: 'claude-sonnet-5-5' }
 
 /** A profile's editor, sliding in from the right as the upload panel does. The key is read
  *  from the form when a button is pressed, never kept in state (Chrome fills it without an
@@ -273,6 +287,7 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
       setBusy('')
     }
   }
+  const defaultUrl = (kinds.find((k) => k.id === f.kind) || {}).default_base_url || ''
   const sameEndpoint = !isNew && f.base_url.trim().replace(/\/+$/, '') === profile.base_url
   const save = (e, confirm = false) => {
     e?.preventDefault()
@@ -285,73 +300,95 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
   return (
     <div className="up-layer">
       <div className="up-scrim" onClick={() => !busy && onClose()} aria-hidden="true" />
-      <form ref={formRef} className="up-sheet" role="dialog" aria-modal="true" aria-labelledby="llm-title"
+      <form ref={formRef} className="up-sheet llm-sheet" role="dialog" aria-modal="true" aria-labelledby="llm-title"
             onSubmit={save} autoComplete="off" noValidate>
         <header className="up-head">
           <div>
             <h2 id="llm-title">{isNew ? 'New model profile' : profile.name}</h2>
-            <div className="subtitle">{isNew ? 'An Ollama, or any OpenAI-compatible endpoint' : active ? 'In use' : 'Not in use'}</div>
+            <div className="subtitle">{isNew ? 'Choose the format - the rest is filled in for you' : active ? 'In use' : 'Not in use'}</div>
           </div>
           <button type="button" className="up-close" aria-label="Close" disabled={!!busy} onClick={onClose}>×</button>
         </header>
         <div className="up-body">
-          <div className="up-field">
-            <label htmlFor="llm-name">Name</label>
-            <input id="llm-name" value={f.name} onChange={set('name')} placeholder="e.g. Local qwen" />
-          </div>
-          <div className="up-field">
-            <label htmlFor="llm-kind">Kind</label>
-            <select id="llm-kind" value={f.kind} onChange={set('kind')}>
-              {kinds.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
-            </select>
-          </div>
-          <div className="up-field">
-            <label htmlFor="llm-url">Base URL</label>
-            <input id="llm-url" className="mono" value={f.base_url} onChange={set('base_url')}
-                   placeholder={PLACEHOLDER[f.kind]} spellCheck={false} />
-          </div>
-          <div className="up-field">
-            <label htmlFor="llm-model">Model</label>
-            <div className="llm-row">
-              <input id="llm-model" className="mono" list="llm-models" value={f.model} onChange={set('model')}
-                     placeholder={f.kind === 'ollama' ? 'qwen3.5:9b' : 'qwen/qwen3.8-27b'} spellCheck={false} />
-              <button type="button" className="secondary" disabled={!!busy || !f.base_url}
-                      title="Load the endpoint's own list of models"
-                      onClick={() => run('models', async () => setModels((await listLlmModels(typed())).models))}>
-                {busy === 'models' ? 'Loading...' : 'Load models'}
-              </button>
+          <section className="llm-sec" aria-labelledby="llm-sec-endpoint">
+            <h3 className="llm-sec-title" id="llm-sec-endpoint">Endpoint</h3>
+            <div className="llm-kinds" role="radiogroup" aria-label="Format">
+              {kinds.map((k) => (
+                <button key={k.id} type="button" role="radio" aria-checked={f.kind === k.id}
+                        className={`llm-kind-opt${f.kind === k.id ? ' on' : ''}`}
+                        title={k.name} onClick={() => setF({ ...f, kind: k.id })}>
+                  <strong>{KIND_LABEL[k.id] || k.name}</strong>
+                  <span>{KIND_HINT[k.id]}</span>
+                </button>
+              ))}
             </div>
-            <datalist id="llm-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
-            {models.length > 0 && <span className="cell-sub">{models.length} models on that endpoint - pick one above</span>}
-          </div>
-          <div className="up-field">
-            <label htmlFor="llm-key">API key {f.kind === 'ollama' && <span className="cell-sub">(an Ollama needs none)</span>}</label>
-            <input id="llm-key" name="api_key" type="password" autoComplete="new-password" spellCheck={false}
-                   placeholder={profile.key_set && sameEndpoint ? 'leave blank to keep the saved key' : 'optional'} />
-            {profile.key_set && sameEndpoint && (
-              <label className="llm-check"><input type="checkbox" name="clear_key" /> Remove the saved key</label>
-            )}
-          </div>
-          <div className="llm-two">
-            {f.kind === 'ollama' && (
-              <div className="up-field">
-                <label htmlFor="llm-ctx">Context window (tokens)</label>
-                <input id="llm-ctx" type="number" min="2048" step="1024" value={f.num_ctx} onChange={set('num_ctx')}
-                       placeholder="16384" />
-              </div>
-            )}
             <div className="up-field">
-              <label htmlFor="llm-max">Max tokens out</label>
-              <input id="llm-max" type="number" min="64" value={f.max_tokens} onChange={set('max_tokens')}
-                     placeholder={f.kind === 'ollama' ? '3000' : '950'} />
+              <label htmlFor="llm-url">Base URL <span className="cell-sub">(optional)</span></label>
+              <input id="llm-url" type="text" className="mono" value={f.base_url} onChange={set('base_url')}
+                     placeholder={defaultUrl} spellCheck={false} />
+              <span className="field-hint">{URL_HINT[f.kind]}</span>
             </div>
-          </div>
-          {f.kind === 'ollama' && (
-            <label className="llm-check">
-              <input type="checkbox" checked={f.think} onChange={set('think')} /> Thinking - let the model reason before it
-              answers (slower; its reasoning counts against Max tokens out)
-            </label>
-          )}
+            <div className="up-field">
+              <label htmlFor="llm-key">API key</label>
+              <input id="llm-key" name="api_key" type="password" autoComplete="new-password" spellCheck={false}
+                     placeholder={profile.key_set && sameEndpoint ? 'leave blank to keep the saved key'
+                       : f.kind === 'ollama' ? 'only if a proxy in front of it asks for one' : 'the provider’s key'} />
+              {profile.key_set && sameEndpoint && (
+                <label className="llm-check"><input type="checkbox" name="clear_key" /> Remove the saved key</label>
+              )}
+            </div>
+          </section>
+
+          <section className="llm-sec" aria-labelledby="llm-sec-model">
+            <h3 className="llm-sec-title" id="llm-sec-model">Model</h3>
+            <div className="up-field">
+              <label htmlFor="llm-model">Model id</label>
+              <div className="llm-row">
+                <input id="llm-model" type="text" className="mono" list="llm-models" value={f.model} onChange={set('model')}
+                       placeholder={MODEL_HINT[f.kind]} spellCheck={false} />
+                <button type="button" className="secondary" disabled={!!busy}
+                        title="Load the endpoint's own list of models"
+                        onClick={() => run('models', async () => setModels((await listLlmModels(typed())).models))}>
+                  {busy === 'models' ? 'Loading...' : 'Load models'}
+                </button>
+              </div>
+              <datalist id="llm-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
+              {models.length > 0 && <span className="field-hint">{models.length} models on that endpoint - pick one above</span>}
+            </div>
+            <div className="up-field">
+              <label htmlFor="llm-name">Profile name</label>
+              <input id="llm-name" type="text" value={f.name} onChange={set('name')} placeholder="the model's name if left blank" />
+            </div>
+          </section>
+
+          <section className="llm-sec" aria-labelledby="llm-sec-limits">
+            <h3 className="llm-sec-title" id="llm-sec-limits">Limits</h3>
+            <div className="llm-two">
+              {f.kind === 'ollama' && (
+                <div className="up-field">
+                  <label htmlFor="llm-ctx">Context window</label>
+                  <input id="llm-ctx" type="number" min="2048" step="1024" value={f.num_ctx} onChange={set('num_ctx')}
+                         placeholder="16384" />
+                  <span className="field-hint">tokens the model reads</span>
+                </div>
+              )}
+              <div className="up-field">
+                <label htmlFor="llm-max">Max tokens out</label>
+                <input id="llm-max" type="number" min="64" value={f.max_tokens} onChange={set('max_tokens')}
+                       placeholder={f.kind === 'openai' ? '950' : '3000'} />
+                <span className="field-hint">the longest answer</span>
+              </div>
+            </div>
+            {f.kind === 'ollama' && (
+              <label className="llm-option">
+                <input type="checkbox" checked={f.think} onChange={set('think')} />
+                <span>
+                  Thinking
+                  <small>The model reasons before it answers - slower, and the reasoning counts against Max tokens out.</small>
+                </span>
+              </label>
+            )}
+          </section>
 
           {confirmMove && (
             <div className="llm-remote" role="alert">
@@ -370,7 +407,7 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
           {error && !confirmMove && <div className="status-line err" role="alert">{error}</div>}
         </div>
         <footer className="up-foot">
-          <button type="button" className="btn-secondary" disabled={!!busy || !f.base_url || !f.model}
+          <button type="button" className="btn-secondary" disabled={!!busy || !f.model}
                   onClick={() => run('test', async () => {
                     setTested(await testLlm(typed()))
                     if (profile.id) onTested()   // a saved profile's test is its health on its card
