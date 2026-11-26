@@ -1360,6 +1360,7 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
 .llm-option input { margin: 2px 0 0; accent-color: var(--accent); }
 .llm-option small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
 .llm-sheet .llm-row button { flex: none; }
+.llm-field-err { color: var(--danger); }
 .llm-sheet input.mono { font-family: var(--mono); font-size: 12.5px; }
 .llm-sheet .up-body > .status-line, .llm-sheet .up-body > .llm-remote { margin-top: 12px; }
 .llm-page .ov-table td { vertical-align: top; }
