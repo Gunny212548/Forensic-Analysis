@@ -1,9 +1,10 @@
 """The AI's model profiles - the LLM page (docs/specs/manage_llm.md, gotcha #89).
 
 Like ARTEX's manager (the user, 2026-11-24: "อยากได้ตัวจัดการแบบ ARTEX", profiles chosen over a
-pool and retries): any number of profiles - an Ollama or any OpenAI-compatible endpoint (Groq,
-LM Studio, vLLM, ...), its model, an optional API key, the context window, the answer's budget,
-thinking on or off - and one of them active. One model for both of the AI's uses: the review of
+pool and retries): any number of profiles - a format (Ollama, OpenAI Chat Completions - OpenAI,
+Groq, LM Studio, vLLM, ... - or Anthropic; 2026-11-26), its base URL (blank: the format's own),
+its model, an optional API key, the context window, the answer's budget, thinking on or off - and
+one of them active. One model for both of the AI's uses: the review of
 suggestions (triage.py) and the report's Thai summary (report_summary.py). No profile active:
 `.env` decides, as before (config.LLM_PROVIDER and its OLLAMA_* / GROQ_*).
 
@@ -32,9 +33,47 @@ import httpx
 from ... import config
 from ..store import hashchain
 
-KINDS = ("ollama", "openai")
-KIND_NAMES = {"ollama": "Ollama", "openai": "OpenAI-compatible"}
+# The format a profile speaks, as ARTEX names it (the user, 2026-11-26: choose the format, the rest
+# automatic). "openai" is any Chat Completions endpoint - OpenAI, Groq, OpenRouter, LM Studio, vLLM.
+KINDS = ("ollama", "openai", "anthropic")
+KIND_NAMES = {"ollama": "Ollama", "openai": "OpenAI (Chat Completions)", "anthropic": "Anthropic"}
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+ANTHROPIC_VERSION = "2023-06-01"
+# Anthropic's answer budget when the profile sets none: the review's measured need, as Ollama's
+# (config.OLLAMA_MAX_COMPLETION_TOKENS) - not the 950 a per-minute output cap forced on Groq.
+ANTHROPIC_MAX_TOKENS = 3000
+# What a pasted URL may end in that is the endpoint, not its base - trimmed, so a URL copied from
+# ARTEX or a provider's page works whichever way it was written (ARTEX's normalizeOllamaBaseURL).
+# Ollama is spoken natively (/api/chat: its context window and the thinking switch), so its /v1
+# goes too.
+_ENDPOINT_SUFFIXES = {
+    "ollama": ("/v1/chat/completions", "/chat/completions", "/api/chat", "/api/generate", "/api", "/v1"),
+    "openai": ("/chat/completions",),
+    "anthropic": ("/v1/messages", "/messages", "/v1"),
+}
+
+
+def default_base_url(kind: str) -> str:
+    """The base URL a format uses when none is typed: this PC's Ollama (config.OLLAMA_BASE_URL,
+    the Docker host), OpenAI's, Anthropic's."""
+    return {"ollama": config.OLLAMA_BASE_URL, "openai": "https://api.openai.com/v1",
+            "anthropic": "https://api.anthropic.com"}[kind]
+
+
+def normalize_base_url(kind: str, raw: str | None) -> str:
+    """The base the format's paths are added to: blank -> the format's default; a trailing
+    endpoint path (and Ollama's /v1) trimmed."""
+    url = (raw or "").strip().rstrip("/")
+    if not url:
+        return default_base_url(kind)
+    trimmed = True
+    while trimmed:
+        trimmed = False
+        for suffix in _ENDPOINT_SUFFIXES[kind]:
+            if url.lower().endswith(suffix):
+                url = url[: -len(suffix)].rstrip("/")
+                trimmed = True
+    return url
 LOCK = threading.Lock()
 _cache: dict = {"stamp": None, "store": None}
 _health: dict = {}          # profile id -> {ok, at, error, seconds, by}; mirrored to health.json
@@ -159,7 +198,17 @@ def active() -> dict:
 
 # ------------------------------------------------------------------ what a call uses
 def chat_url(s: dict) -> str:
-    return s["base_url"].rstrip("/") + ("/api/chat" if s["kind"] == "ollama" else "/chat/completions")
+    path = {"ollama": "/api/chat", "anthropic": "/v1/messages"}.get(s["kind"], "/chat/completions")
+    return s["base_url"].rstrip("/") + path
+
+
+def headers(s: dict) -> dict:
+    """The key as the format wants it: Anthropic's x-api-key with its API version, else a bearer
+    (an Ollama behind an authenticating proxy too). No key, no header."""
+    if s["kind"] == "anthropic":
+        return {"x-api-key": s["api_key"], "anthropic-version": ANTHROPIC_VERSION} if s.get("api_key") \
+            else {"anthropic-version": ANTHROPIC_VERSION}
+    return {"Authorization": f"Bearer {s['api_key']}"} if s.get("api_key") else {}
 
 
 def timeout(s: dict) -> float:
@@ -173,6 +222,8 @@ def max_tokens(s: dict) -> int:
     need) or the hosted 950 an endpoint with a per-minute output cap survives (config.py)."""
     if s.get("max_tokens"):
         return int(s["max_tokens"])
+    if s["kind"] == "anthropic":
+        return ANTHROPIC_MAX_TOKENS
     return config.OLLAMA_MAX_COMPLETION_TOKENS if s["kind"] == "ollama" else config.OPENAI_MAX_COMPLETION_TOKENS
 
 
@@ -232,18 +283,24 @@ def history() -> list[dict]:
 
 
 # ------------------------------------------------------------------ changes
-def _clean(fields: dict) -> dict:
+def _kind_and_url(fields: dict) -> tuple[str, str]:
+    """The format and its base URL (blank -> the format's default, an endpoint path trimmed)."""
     kind = (fields.get("kind") or "").strip().lower()
-    base_url = (fields.get("base_url") or "").strip().rstrip("/")
-    model = (fields.get("model") or "").strip()
-    name = (fields.get("name") or "").strip()[:80]
     if kind not in KINDS:
-        raise Refused(f"the kind of endpoint must be one of {', '.join(KINDS)}")
+        raise Refused(f"the format must be one of {', '.join(KINDS)}")
+    base_url = normalize_base_url(kind, fields.get("base_url"))
     u = urlparse(base_url)
     if u.scheme not in ("http", "https") or not u.hostname:
         raise Refused("the base URL must start with http:// or https:// and name a host")
     if u.query or u.fragment or u.username or u.password:
         raise Refused("the base URL takes no query, fragment or user name - put a key in API key")
+    return kind, base_url
+
+
+def _clean(fields: dict) -> dict:
+    kind, base_url = _kind_and_url(fields)
+    model = (fields.get("model") or "").strip()
+    name = (fields.get("name") or "").strip()[:80]
     if not model or len(model) > 200:
         raise Refused("name the model")
 
@@ -361,13 +418,7 @@ def activate(actor: str, pid: str | None, confirm_remote: bool = False) -> dict:
 def candidate(fields: dict) -> dict:
     """What a Test or a model list goes to: the fields typed on the page, a profile's saved key
     standing in for a blank one while its endpoint is the one typed."""
-    kind = (fields.get("kind") or "").strip().lower()
-    base_url = (fields.get("base_url") or "").strip().rstrip("/")
-    if kind not in KINDS:
-        raise Refused(f"the kind of endpoint must be one of {', '.join(KINDS)}")
-    u = urlparse(base_url)
-    if u.scheme not in ("http", "https") or not u.hostname:
-        raise Refused("the base URL must start with http:// or https:// and name a host")
+    kind, base_url = _kind_and_url(fields)
     key = (fields.get("api_key") or "").strip()
     pid = fields.get("profile_id")
     if not key and pid:
@@ -378,15 +429,16 @@ def candidate(fields: dict) -> dict:
             "api_key": key, "num_ctx": fields.get("num_ctx"), "think": bool(fields.get("think"))}
 
 
-def _headers(s: dict) -> dict:
-    return {"Authorization": f"Bearer {s['api_key']}"} if s.get("api_key") else {}
-
-
 async def models(s: dict) -> list[str]:
-    """The endpoint's own model list: Ollama's /api/tags, or an OpenAI-compatible /models."""
-    url = s["base_url"] + ("/api/tags" if s["kind"] == "ollama" else "/models")
-    async with httpx.AsyncClient(timeout=10) as c:
-        r = await c.get(url, headers=_headers(s))
+    """The endpoint's own model list: Ollama's /api/tags, Anthropic's /v1/models, or /models."""
+    url = s["base_url"] + {"ollama": "/api/tags", "anthropic": "/v1/models"}.get(s["kind"], "/models")
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(url, params={"limit": 1000} if s["kind"] == "anthropic" else None, headers=headers(s))
+    except httpx.HTTPError as exc:
+        # Name the URL: with the base URL left blank the page never showed which one was tried.
+        hint = " - is Ollama running (ollama serve)?" if s["kind"] == "ollama" and not is_remote(url) else ""
+        raise EndpointError(f"{url} did not answer ({type(exc).__name__}){hint}") from exc
     if r.status_code != 200:
         raise EndpointError(f"{url} answered {r.status_code}: {r.text[:200]}")
     body = r.json()
@@ -409,7 +461,7 @@ async def test(s: dict) -> dict:
     started = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=timeout(s)) as c:
-            r = await c.post(chat_url(s), json=payload, headers=_headers(s))
+            r = await c.post(chat_url(s), json=payload, headers=headers(s))
     except httpx.HTTPError as exc:
         out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300], "seconds": round(time.monotonic() - started, 2)}
         record(s.get("id"), False, out["error"], out["seconds"], by="test")
@@ -421,8 +473,13 @@ async def test(s: dict) -> dict:
     else:
         try:
             body = r.json()
-            reply = ((body.get("message") or {}).get("content") if s["kind"] == "ollama"
-                     else body["choices"][0]["message"]["content"]) or ""
+            if s["kind"] == "ollama":
+                reply = (body.get("message") or {}).get("content")
+            elif s["kind"] == "anthropic":
+                reply = "".join(b.get("text", "") for b in body["content"] if b.get("type") == "text")
+            else:
+                reply = body["choices"][0]["message"]["content"]
+            reply = reply or ""
             out = {"ok": True, "seconds": seconds, "reply": reply.strip()[:80]}
         except (ValueError, KeyError, IndexError, TypeError):
             out = {"ok": False, "error": "the answer was not a chat completion", "seconds": seconds}

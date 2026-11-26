@@ -68,7 +68,9 @@ GET  /api/reports                            every draft and final of every proj
 GET/POST /api/settings/report-skeleton[/{sha}] admin: the Word skeleton drafts are filled
                                              into; refused if it links outside the file
 GET  /api/llm                                admin, the LLM page: profiles (no key, key_set,
-                                             health), the active one, .env's, in use, log
+                                             health), the active one, .env's, in use, log,
+                                             `kinds` - the formats (ollama / openai /
+                                             anthropic) with their default base URL
 POST /api/llm/profiles, PUT|DELETE /{id}     a model profile (gotcha #89); DELETE of the
                                              active one 409; moving the active one off
                                              this PC 409 unless confirm_remote
