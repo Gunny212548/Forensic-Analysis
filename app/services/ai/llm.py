@@ -1,4 +1,4 @@
-"""LLM transport: the endpoint switch (Ollama, or any OpenAI-compatible one such as Groq), one
+"""LLM transport: the endpoint switch (Ollama, Anthropic, or any OpenAI-compatible one such as Groq), one
 chat call with the per-minute-budget handling, and the errors it raises - for the AI review of
 suggestions (triage.py) and the report's summary (report_summary.py).
 
@@ -162,9 +162,10 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
     """One chat completion, with the per-minute-budget handling that every
     call in this module shares.
 
-    Both providers speak the same OpenAI-compatible request/response shape, so
-    the only differences are the URL, the auth header, and the fact that a
-    local model cannot be rate-limited. A 429 from Groq is the OTPM
+    Ollama is spoken natively (_to_ollama), Anthropic through its Messages API
+    (_to_anthropic / _from_anthropic), anything else as OpenAI Chat Completions;
+    every answer comes back in the OpenAI shape. A local model cannot be
+    rate-limited. A 429 from Groq is the OTPM
     reservation, not an error: it reserves the full max_tokens up front, so a
     second call inside the same minute is refused outright. Retry in place when
     the API says the wait is short enough, otherwise hand the wait back to the
@@ -175,16 +176,21 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
     # The model is the one in use now, whatever the caller wrote (triage.py / report_summary.py
     # record llm.model() beside what it wrote).
     payload = {**payload, "model": s["model"]}
+    headers = llm_settings.headers(s)
     if s["kind"] == "ollama":
-        resp = await client.post(url, json=_to_ollama(payload, s))
+        # An Ollama behind an authenticating proxy takes the key as a bearer, as Test connection
+        # and Load models already sent it - without it every real call was a 401 after a passing test.
+        resp = await client.post(url, headers=headers, json=_to_ollama(payload, s))
         if resp.status_code != 200:
             raise AnalysisError(f"Ollama API error {resp.status_code} at {url}: {resp.text[:500]}")
         return _from_ollama(json.loads(resp.content.decode("utf-8")))
 
-    headers = {"Authorization": f"Bearer {s['api_key']}"} if s.get("api_key") else {}
-    # Keys starting with "_" are ours (the grounding schema); an OpenAI-compatible endpoint
-    # stays on plain JSON mode and only the after-the-fact check applies to it.
-    payload = {k: v for k, v in payload.items() if not k.startswith("_")}
+    if s["kind"] == "anthropic":
+        payload = _to_anthropic(payload, s)
+    else:
+        # Keys starting with "_" are ours (the grounding schema); an OpenAI-compatible endpoint
+        # stays on plain JSON mode and only the after-the-fact check applies to it.
+        payload = {k: v for k, v in payload.items() if not k.startswith("_")}
     resp = await client.post(url, headers=headers, json=payload)
 
     if resp.status_code == 429:
@@ -198,14 +204,65 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
         when = f" Try again in about {int(wait) + 1}s." if wait else ""
         raise AnalysisRateLimited(
             f"{s['model']} is out of its per-minute budget at {url} "
-            f"(Groq's qwen3.8-27b: a 1000-token output cap; one batch uses most of it).{when}",
+            f"(a hosted endpoint's rate limit - Groq's qwen3.8-27b, for one, caps output at 1000 tokens "
+            f"a minute and one batch uses most of it).{when}",
             wait,
         )
 
     if resp.status_code != 200:
         raise AnalysisError(f"API error {resp.status_code} at {url}: {resp.text[:500]}")
 
-    return json.loads(resp.content.decode("utf-8"))
+    body = json.loads(resp.content.decode("utf-8"))
+    return _from_anthropic(body) if s["kind"] == "anthropic" else body
+
+
+ANSWER_TOOL = "answer"
+
+
+def _to_anthropic(payload: dict, s: dict) -> dict:
+    """One OpenAI-shaped request as Anthropic's Messages API takes it: the system prompt apart,
+    max_tokens required, and the answer's JSON schema as a tool the model must call - Anthropic
+    has no JSON mode, and a forced tool call is how its API writes inside a schema (what Ollama's
+    `format` does for the local model). Plain JSON mode gets an object-only schema."""
+    msgs = payload.get("messages") or []
+    body = {
+        "model": payload["model"],
+        "max_tokens": payload.get("max_tokens") or llm_settings.max_tokens(s),
+        "messages": [{"role": m["role"], "content": m["content"]} for m in msgs if m["role"] != "system"],
+    }
+    system = "\n\n".join(m["content"] for m in msgs if m["role"] == "system")
+    if system:
+        body["system"] = system
+    if "temperature" in payload:
+        body["temperature"] = payload["temperature"]
+    schema = payload.get("_schema")
+    if not schema and (payload.get("response_format") or {}).get("type") == "json_object":
+        schema = {"type": "object"}
+    if schema:
+        body["tools"] = [{"name": ANSWER_TOOL, "description": "Write the whole answer through this tool, in its shape.",
+                          "input_schema": schema}]
+        body["tool_choice"] = {"type": "tool", "name": ANSWER_TOOL}
+    return body
+
+
+def _from_anthropic(body: dict) -> dict:
+    """Anthropic's answer in the OpenAI shape the callers read (_content_of): the tool call's
+    input as the JSON text, else the text blocks; "max_tokens" is "length"."""
+    blocks = body.get("content") or []
+    call = next((b for b in blocks if b.get("type") == "tool_use"), None)
+    if call is not None:
+        content = json.dumps(call.get("input") or {}, ensure_ascii=False)
+    else:
+        content = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    usage = body.get("usage") or {}
+    prompt_tokens = usage.get("input_tokens") or 0
+    completion_tokens = usage.get("output_tokens") or 0
+    return {
+        "choices": [{"message": {"content": content},
+                     "finish_reason": "length" if body.get("stop_reason") == "max_tokens" else "stop"}],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                  "total_tokens": prompt_tokens + completion_tokens},
+    }
 
 
 def _content_of(body: dict) -> tuple[str, str | None]:
