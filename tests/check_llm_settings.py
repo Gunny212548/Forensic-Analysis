@@ -7,7 +7,8 @@ the model calls (llm._chat) go where the active profile says.
     python tests/check_llm_settings.py [repo dir] [--scratch DIR]
 
 A throwaway DATA_DIR and AUTH_DIR, the real app through FastAPI's TestClient, and a stand-in
-for Ollama and an OpenAI-compatible endpoint on 127.0.0.1. No model, no network.
+for Ollama, an OpenAI-compatible endpoint and Anthropic's Messages API on 127.0.0.1. No model,
+no network.
 """
 import argparse
 import asyncio
@@ -34,7 +35,8 @@ seen: list[dict] = []
 
 class StandIn(BaseHTTPRequestHandler):
     """Ollama's /api/chat and /api/tags; an OpenAI-compatible /v1/chat/completions and /v1/models
-    (the latter wanting a key)."""
+    (the latter wanting a key); Anthropic's Messages API under /anth (/anth/v1/messages, and
+    /anth/v1/models wanting its x-api-key)."""
 
     def log_message(self, *a):
         pass
@@ -48,7 +50,12 @@ class StandIn(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        seen.append({"method": "GET", "path": self.path, "auth": self.headers.get("Authorization")})
+        seen.append({"method": "GET", "path": self.path, "auth": self.headers.get("Authorization"),
+                     "xkey": self.headers.get("x-api-key"), "version": self.headers.get("anthropic-version")})
+        if self.path.startswith("/anth/v1/models"):
+            if self.headers.get("x-api-key") != "sk-test-123":
+                return self._send(401, {"error": "no key"})
+            return self._send(200, {"data": [{"id": "claude-b"}, {"id": "claude-a"}]})
         if self.path == "/api/tags":
             return self._send(200, {"models": [{"name": "m2"}, {"name": "m1"}]})
         if self.path == "/v1/models":
@@ -59,7 +66,16 @@ class StandIn(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-        seen.append({"method": "POST", "path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        seen.append({"method": "POST", "path": self.path, "auth": self.headers.get("Authorization"), "body": body,
+                     "xkey": self.headers.get("x-api-key"), "version": self.headers.get("anthropic-version")})
+        if self.path == "/anth/v1/messages":
+            stop = "max_tokens" if body.get("max_tokens") == 7 else "end_turn"
+            if body.get("tools"):
+                return self._send(200, {"content": [{"type": "tool_use", "name": body["tools"][0]["name"],
+                                                     "input": {"reviews": {"S1": "seen"}}}],
+                                        "stop_reason": stop, "usage": {"input_tokens": 9, "output_tokens": 4}})
+            return self._send(200, {"content": [{"type": "text", "text": "OK"}], "stop_reason": stop,
+                                    "usage": {"input_tokens": 5, "output_tokens": 1}})
         if self.path == "/api/chat":
             return self._send(200, {"message": {"content": "OK"}, "done_reason": "stop",
                                     "prompt_eval_count": 3, "eval_count": 1})
@@ -256,6 +272,60 @@ m = admin.post("/api/llm/models", json={"kind": "openai", "base_url": f"{LOCAL}/
 check("an OpenAI-compatible list, from /models with the profile's saved key", m.json() == {"models": ["o1"]})
 m = admin.post("/api/llm/models", json={"kind": "openai", "base_url": f"{LOCAL}/v1"})
 check("without the key it wants: 502 with the reason", m.status_code == 502 and "401" in m.text)
+
+print("formats: Ollama, OpenAI Chat Completions, Anthropic - the base URL automatic")
+nb = llm_settings.normalize_base_url
+check("a URL pasted with its endpoint path is trimmed to the base: Ollama's /v1 (ARTEX's form), /chat/completions, /v1/messages",
+      nb("ollama", "https://x.trycloudflare.com/v1") == "https://x.trycloudflare.com"
+      and nb("ollama", "http://h:11434/api/chat/") == "http://h:11434"
+      and nb("openai", "https://api.groq.com/openai/v1/chat/completions") == "https://api.groq.com/openai/v1"
+      and nb("anthropic", "https://api.anthropic.com/v1/messages") == "https://api.anthropic.com")
+check("a blank URL is the format's own: this PC's Ollama, OpenAI's, Anthropic's",
+      (nb("ollama", ""), nb("openai", None), nb("anthropic", " ")) == (config.OLLAMA_BASE_URL, "https://api.openai.com/v1",
+                                                                      "https://api.anthropic.com"))
+kinds = admin.get("/api/llm").json()["kinds"]
+check("the page lists three formats, each with its default base URL",
+      [k["id"] for k in kinds] == ["ollama", "openai", "anthropic"] and kinds[2]["default_base_url"] == "https://api.anthropic.com")
+art = admin.post("/api/llm/profiles", json={"kind": "ollama", "base_url": f"{LOCAL}/v1", "model": "m3"}).json()
+check("an Ollama copied from ARTEX (base URL ending /v1) is saved as its base, spoken natively",
+      art["base_url"] == LOCAL and art["remote"] is False)
+cloud = admin.post("/api/llm/profiles", json={"kind": "anthropic", "base_url": "", "model": "claude-x", "api_key": KEY}).json()
+check("an Anthropic profile with no URL: Anthropic's, off this PC, its own budget",
+      cloud["base_url"] == "https://api.anthropic.com" and cloud["remote"] is True
+      and cloud["effective_max_tokens"] == llm_settings.ANTHROPIC_MAX_TOKENS and cloud["kind_name"] == "Anthropic")
+check("activating it is refused until confirmed (409)",
+      admin.post(f"/api/llm/profiles/{cloud['id']}/activate", json={}).status_code == 409)
+anth = admin.post("/api/llm/profiles", json={"kind": "anthropic", "base_url": f"{LOCAL}/anth/v1/messages",
+                                             "model": "claude-x", "api_key": KEY}).json()
+admin.post(f"/api/llm/profiles/{anth['id']}/activate", json={})
+schema = {"type": "object", "properties": {"reviews": {"type": "object"}}, "required": ["reviews"]}
+seen.clear()
+out = chat({"model": "x", "messages": [{"role": "system", "content": "SYS"}, {"role": "user", "content": "U"}],
+            "max_tokens": 50, "temperature": 0.2, "_schema": schema, "response_format": {"type": "json_object"}})
+sent = seen[-1]
+check("a real call goes to /v1/messages with x-api-key and the API version, never a bearer",
+      sent["path"] == "/anth/v1/messages" and sent["xkey"] == KEY and sent["version"] == llm_settings.ANTHROPIC_VERSION
+      and sent["auth"] is None)
+check("the system prompt apart, the schema as the one tool the model must call, nothing of ours left",
+      sent["body"]["system"] == "SYS" and sent["body"]["messages"] == [{"role": "user", "content": "U"}]
+      and sent["body"]["tools"][0]["input_schema"] == schema
+      and sent["body"]["tool_choice"] == {"type": "tool", "name": sent["body"]["tools"][0]["name"]}
+      and not any(k.startswith("_") or k == "response_format" for k in sent["body"]) and sent["body"]["max_tokens"] == 50)
+content, finish = llm._content_of(out)
+check("the tool call's input comes back as the JSON text the callers parse",
+      json.loads(content) == {"reviews": {"S1": "seen"}} and finish == "stop" and out["usage"]["total_tokens"] == 13)
+out = chat({"model": "x", "messages": [{"role": "user", "content": "U"}], "max_tokens": 7, "_schema": schema})
+check("an answer cut at max_tokens is 'length', as the callers judge truncation", llm._content_of(out)[1] == "length")
+t = admin.post("/api/llm/test", json={"kind": "anthropic", "base_url": f"{LOCAL}/anth", "model": "claude-x",
+                                      "profile_id": anth["id"]}).json()
+check("Test on Anthropic: its text answer, the saved key standing in", t["ok"] is True and t["reply"] == "OK"
+      and seen[-1]["xkey"] == KEY)
+m = admin.post("/api/llm/models", json={"kind": "anthropic", "base_url": f"{LOCAL}/anth", "profile_id": anth["id"]}).json()
+check("Anthropic's model list, from /v1/models with its key, sorted", m == {"models": ["claude-a", "claude-b"]}
+      and seen[-1]["xkey"] == KEY)
+admin.post(f"/api/llm/profiles/{lan['id']}/activate", json={})
+for x in (art, cloud, anth):
+    admin.delete(f"/api/llm/profiles/{x['id']}")
 
 print("delete, and back to .env")
 r = admin.delete(f"/api/llm/profiles/{groq['id']}")
