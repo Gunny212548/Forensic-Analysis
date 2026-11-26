@@ -259,13 +259,25 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
     think: !!profile.think,
   })
   const [models, setModels] = useState([])
+  const [modelsError, setModelsError] = useState('')   // shown under the model field, where the click was
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [tested, setTested] = useState(null)
   const [confirmMove, setConfirmMove] = useState(false)
   const formRef = useRef(null)
+  const bodyRef = useRef(null)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
   useEffect(() => setTested(null), [f.kind, f.base_url, f.model])
+  useEffect(() => {
+    setModels([])
+    setModelsError('')
+  }, [f.kind, f.base_url])
+  // A test's result and an error are written at the foot of the sheet, under its scroll: bring
+  // them into view, or a click on Test or Save in the footer seemed to do nothing.
+  useEffect(() => {
+    const el = bodyRef.current
+    if (el && (tested || error)) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [tested, error])
 
   const typed = () => {
     const el = formRef.current.elements
@@ -278,11 +290,13 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
   async function run(what, fn) {
     setBusy(what)
     setError('')
+    if (what === 'models') setModelsError('')
     try {
       await fn()
     } catch (err) {
       if (err.status === 409 && what === 'save') setConfirmMove(true)
-      setError(err.message)
+      if (what === 'models') setModelsError(err.message)
+      else setError(err.message)
     } finally {
       setBusy('')
     }
@@ -309,7 +323,7 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
           </div>
           <button type="button" className="up-close" aria-label="Close" disabled={!!busy} onClick={onClose}>×</button>
         </header>
-        <div className="up-body">
+        <div className="up-body" ref={bodyRef}>
           <section className="llm-sec" aria-labelledby="llm-sec-endpoint">
             <h3 className="llm-sec-title" id="llm-sec-endpoint">Endpoint</h3>
             <div className="llm-kinds" role="radiogroup" aria-label="Format">
@@ -354,6 +368,7 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
               </div>
               <datalist id="llm-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
               {models.length > 0 && <span className="field-hint">{models.length} models on that endpoint - pick one above</span>}
+              {modelsError && <span className="field-hint llm-field-err" role="alert">{modelsError}</span>}
             </div>
             <div className="up-field">
               <label htmlFor="llm-name">Profile name</label>

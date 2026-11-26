@@ -432,8 +432,13 @@ def candidate(fields: dict) -> dict:
 async def models(s: dict) -> list[str]:
     """The endpoint's own model list: Ollama's /api/tags, Anthropic's /v1/models, or /models."""
     url = s["base_url"] + {"ollama": "/api/tags", "anthropic": "/v1/models"}.get(s["kind"], "/models")
-    async with httpx.AsyncClient(timeout=10) as c:
-        r = await c.get(url, params={"limit": 1000} if s["kind"] == "anthropic" else None, headers=headers(s))
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(url, params={"limit": 1000} if s["kind"] == "anthropic" else None, headers=headers(s))
+    except httpx.HTTPError as exc:
+        # Name the URL: with the base URL left blank the page never showed which one was tried.
+        hint = " - is Ollama running (ollama serve)?" if s["kind"] == "ollama" and not is_remote(url) else ""
+        raise EndpointError(f"{url} did not answer ({type(exc).__name__}){hint}") from exc
     if r.status_code != 200:
         raise EndpointError(f"{url} answered {r.status_code}: {r.text[:200]}")
     body = r.json()
