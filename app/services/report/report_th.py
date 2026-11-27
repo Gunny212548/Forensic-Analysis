@@ -66,6 +66,13 @@ RULE = {
     "CP-INTEL-1": "Check Point: ปลายทางอันตรายที่รู้จัก (ผ่านได้)",
     "CP-INTEL-2": "Check Point: ต้นทางอันตรายที่รู้จัก (ผ่านได้)",
     "CP-INTEL-3": "Check Point: ปลายทางอันตรายที่รู้จัก (ถูกบล็อก)",
+    "FGT-SCAN-1": "FortiGate: การสแกนหลายพอร์ตของเครื่องเดียว",
+    "FGT-SCAN-2": "FortiGate: การสแกนหลายเครื่อง",
+    "FGT-SCAN-3": "FortiGate: ผ่านได้หลังถูกปฏิเสธหลายครั้ง",
+    "FGT-MAL-1": "FortiGate: การติดต่อออกไปยังที่อยู่ภายนอกเป็นจังหวะสม่ำเสมอ",
+    "FGT-INTEL-1": "FortiGate: ปลายทางอันตรายที่รู้จัก (ผ่านได้)",
+    "FGT-INTEL-2": "FortiGate: ต้นทางอันตรายที่รู้จัก (ผ่านได้)",
+    "FGT-INTEL-3": "FortiGate: ปลายทางอันตรายที่รู้จัก (ถูกบล็อก)",
     "WIN-BRUTE-1": "Windows: การเดารหัสผ่าน",
     "WIN-BRUTE-2": "Windows: การลองรหัสผ่านกับหลายบัญชี",
     "WIN-BRUTE-3": "Windows: บัญชีเดียวเข้าสู่ระบบล้มเหลวจากหลายแหล่ง",
@@ -117,6 +124,10 @@ NOT_APPLICABLE = {
         "(เหตุการณ์ 5157 ของ Windows Filtering Platform บันทึก แต่ระบบยังไม่อ่าน)",
     "Windows Security and Sysmon logs carry no byte counts":
         "ล็อก Security และ Sysmon ของ Windows ไม่มีจำนวนไบต์ที่รับส่ง",
+    "A FortiGate traffic log records sessions, not sign-ins; FortiOS writes those to its event log, "
+    "which has no reader":
+        "ล็อก traffic ของ FortiGate บันทึกการเชื่อมต่อ ไม่ได้บันทึกการเข้าสู่ระบบ "
+        "FortiOS บันทึกการเข้าสู่ระบบไว้ในล็อก event ซึ่งระบบยังไม่มีตัวอ่าน",
     "A firewall log records connections, not what ran on a host":
         "ล็อกไฟร์วอลล์บันทึกการเชื่อมต่อ ไม่ได้บันทึกว่ามีอะไรทำงานบนเครื่อง",
 }

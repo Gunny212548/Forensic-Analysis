@@ -738,6 +738,52 @@ RULE_META["CP-MAL-2"] = {
     },
 }
 
+# FortiGate (rules_fortigate.py, story 7; gotcha #90): the shared firewall rules on FortiGate
+# traffic-log rows counted one row per session - FortiOS repeats a long session in statistics logs
+# (message 20). Measured on a customer's FortiGate-200F traffic log (480,298 rows, 2026-03-02
+# 23:13 - 03-03 01:12).
+FORTIGATE_SOURCES = ["fortigate-traffic"]
+_FORTIGATE_SESSIONS = (" FortiGate: one row per session (rules_fortigate.CONNECTIONS) - the end log, or the "
+                       "last statistics log (message 20) of a session the evidence cuts off; a destination "
+                       "service is `dstport`; `deny` is a refusal, `ip-conn` / `dns` neither (FortiOS 7.2.4 "
+                       "Log Reference, messages 13-16).")
+_FORTIGATE = {
+    "SCAN-2": "639294d1-acb1-4ee3-8f43-3843b5c43dc2",
+    "SCAN-1": "3b12a5eb-e804-4c78-b54d-5a5b5c54d5f2",
+    "SCAN-3": "719cb0a6-2d93-43a3-a734-ca0e30ca32b7",
+    "MAL-1": "62c1eecc-4f8d-4b55-a924-a38cec4283ae",
+    "INTEL-1": "cc07a078-7f52-4944-bbe1-0866e68721b5",
+    "INTEL-2": "9a10cb6d-a287-4a12-9554-d83ea11d9dd2",
+    "INTEL-3": "129c9d7e-9bd3-48a5-9e93-d16a993aed89",
+}
+# What the customer's file gave each rule (gotcha #90); synthetic cases in tests/check_firewall_rules.py.
+FORTIGATE_VALIDATION: dict[str, str] = {
+    "SCAN-2": "Customer file: TRW decided 460 scanners, 60 benign, 4,251 pending; benign first contacts "
+              "succeeded 98.75%. All 460 external, refused at the customer's 15 public addresses (median 11 "
+              "each; ports 22, 8080, 3389, 6379 the most tried) - the internet's background scanning; 18 of "
+              "them later had an allowed session to a host they had probed. The generic R2002 (10 refused "
+              "ports over the whole file) had 93 sources. Second file (09:18-10:22, 1,000,173 rows): 286 scanners.",
+    "SCAN-1": "Customer file: line above 6 ports (2 x the 99th percentile of 6,363 benign pairs), 58 "
+              "pairs; the generic R2002 / R2003 had 93 / 47 sources. Second file: 102 sources - 71 external, and 30 "
+              "internal clients refused at public hosts on 443 / 80 / AnyDesk / TeamViewer ports (Q139).",
+    "SCAN-3": "Customer file: line 0 (the 6,363 benign pairs' 99th percentile), minimum 2 refused ports in "
+              "the hour before: 12 pairs; the generic R2004 (allowed despite 20 blocks over the file) had 173. "
+              "Second file: 14 (R2004 153).",
+    "MAL-1": "Customer file: 177 (source, destination) pairs over the sessions; the generic R2007 over the "
+             "rows had 243 - 66 more, from long sessions' statistics logs about every 135 s. Second file "
+             "(working hours): 52 against R2007's 432.",
+}
+for _suffix, _uuid in _FORTIGATE.items():
+    _pan = RULE_META[f"PAN-{_suffix}"]
+    RULE_META[f"FGT-{_suffix}"] = {
+        **_pan, "id": _uuid, "title": _pan["title"].replace("Palo Alto", "FortiGate"),
+        "status": "experimental",
+        "log_sources": FORTIGATE_SOURCES,
+        "ads": {**_pan["ads"],
+                "validation": FORTIGATE_VALIDATION.get(_suffix, "Synthetic: tests/check_firewall_rules.py."),
+                "technical_context": _pan["ads"]["technical_context"] + _FORTIGATE_SESSIONS},
+    }
+
 # Windows (docs/specs/windows_rules.md, story 5a): sign-ins from the Security log, one attempt however
 # many events record it (rules_windows.py).
 WINDOWS_SOURCES = ["windows-event-xml", "windows-evtx", "windows-splunk-text", "windows-winlogbeat-json",

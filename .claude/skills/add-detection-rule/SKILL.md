@@ -17,7 +17,10 @@ category, Check Point's Threat Prevention verdict); `rules.py` appends each modu
 `EQUIVALENT` (the generic rule of the same behaviour, for escalations and VERIS) and
 `SUPERSEDES` (generic rules that stop on its rows). A product rule reads `product_events`; a
 line-drawing rule binds `$above` / `$minimum` / `$note` (`lines.evidence_line`, `lines.trw`); ids
-follow `RULE_ID_PATTERN`. Every rule needs its behaviour's document read (D14), a `RULE_META`
+follow `RULE_ID_PATTERN`. A product whose log records one session in several lines gives `CONNECTIONS` (SQL over
+raw_events keeping one row per session) - `apply_rules` builds it once and makes it the product's
+`product_events`, so its rules, lines and TRW count sessions (D17, FortiGate, gotcha #90); a rule
+or preparation never reads `raw_events` for its product. Every rule needs its behaviour's document read (D14), a `RULE_META`
 entry, a place in `areas.py`, and a case in `tests/check_firewall_rules.py`.
 
 **SigmaHQ's rules are not written here** (`docs/specs/sigma_windows.md`, gotcha #79). They are
@@ -56,11 +59,12 @@ techniques match the SQL - run it with the parity check.
 
 Current set (in-house; SigmaHQ's 1,492 high / critical Windows rules run beside them,
 `SIGMA-<uuid>`): **Palo Alto** PAN-SCAN-1..3, PAN-MAL-1..2, PAN-INTEL-1..3 · **Check Point**
-CP-SCAN-1..3, CP-MAL-1..2, CP-INTEL-1..3 (gotcha #62) · **Windows** WIN-BRUTE-1..3,
+CP-SCAN-1..3, CP-MAL-1..2, CP-INTEL-1..3 (gotcha #62) · **FortiGate** FGT-SCAN-1..3, FGT-MAL-1,
+FGT-INTEL-1..3, over one row per session (gotcha #90) · **Windows** WIN-BRUTE-1..3,
 WIN-AUTH-1 (gotcha #65), WIN-LAT-1..3, WIN-HOST-1..2 (gotcha #66), WIN-MAL-1, WIN-INTEL-1..2
 (gotcha #67), WIN-BRUTE-4, WIN-LAT-4 (gotcha #68), WIN-MAL-2 Defender detection, WIN-HOST-3 Defender
 turned off (gotcha #76) · **generic** (every other product's rows; superseded on Palo Alto /
-Check Point rows, and the sign-in ones on Windows rows, gotcha #63): R2000 brute-force burst · R2002
+Check Point / FortiGate rows, and the sign-in ones on Windows rows, gotcha #63): R2000 brute-force burst · R2002
 port scan · R2003 service sweep · R2004 policy gap · R2005 spray (many sources, one account) ·
 R2006 multi-source logins within an hour · R2007 beaconing · R2008 login after brute force ·
 R2009 measured spray · R3001 large transfer (everywhere - no data-transfer rule yet) · R3002

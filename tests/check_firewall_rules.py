@@ -1,5 +1,5 @@
-"""Firewall rules: Palo Alto and Check Point (rules_firewall.py, rules_paloalto.py,
-rules_checkpoint.py; docs/specs/per_product_rules.md stories 2-3).
+"""Firewall rules: Palo Alto, Check Point and FortiGate (rules_firewall.py, rules_paloalto.py,
+rules_checkpoint.py, rules_fortigate.py; docs/specs/per_product_rules.md stories 2, 3 and 7).
 
     python tests/check_firewall_rules.py [--repo DIR]
 
@@ -36,6 +36,7 @@ def build(con, benign: int):
     con.execute("ALTER TABLE raw_events ADD COLUMN product VARCHAR")
     t0 = datetime(2026, 3, 1, 9, 0, 0)
     rows = []
+    updates = []   # row ids that are Check Point update logs
 
     def ev(src, dst, port, verdict, sec, product="paloalto", category="any", app=None, raw=None):
         rows.append((len(rows), t0 + timedelta(seconds=sec), src, dst,
@@ -94,14 +95,46 @@ def build(con, benign: int):
        raw='[action:""Detect""; product:""IPS""; protection_name:""Apache Log4j RCE (CVE-2021-44228)""]')
     ev("10.0.88.9", "192.0.2.80", 443, "detect", 15002, product="checkpoint",
        raw='[action:""Detect""; product:""URL Filtering""; certificate_validation:""Unreached OCSP""]')
+    # A Log Exporter connection's update logs (gotcha #59): 40 `log_update` rows, no verdict, every
+    # 120 s after the accepted record - one connection, never a beacon (D17, gotcha #90).
+    rows.append((len(rows), t0 + timedelta(seconds=17000), "10.0.66.6", "198.51.100.210", "443", "accept",
+                 "any", "checkpoint", None, '[loguid:""{0x1,0x2}""]'))
+    for k in range(1, 41):
+        rows.append((len(rows), t0 + timedelta(seconds=17000 + k * 120), "10.0.66.6", "198.51.100.210", "443",
+                     None, "any", "checkpoint", None, '[loguid:""{0x1,0x2}""]'))
+        updates.append(len(rows) - 1)
     # A user refused at six blocked web sites in a row: going out, not scanning the site.
     for h in range(6):
         ev("10.0.99.9", f"198.51.100.{100 + h}", 443, "deny", 16000 + h)
-    # FortiGate has no rule set yet: its scan is still the generic R2002's (story 4).
+    # Cisco has no rule set yet: its scan is still the generic R2002's (story 4).
     for p in range(10):
-        ev("203.0.113.60", "10.9.5.1", 3000 + p, "deny", 13000 + p, product="fortigate")
+        ev("203.0.113.60", "10.9.5.1", 3000 + p, "deny", 13000 + p, product="cisco")
+
+    # FortiGate (story 7, gotcha #90): rows as its traffic log writes them, `sessionid` and
+    # `duration` in raw. A vertical scan of refused sessions (no shared id).
+    def fgt(src, dst, port, verdict, sec, sid, dur=0, logid="0000000013"):
+        ev(src, dst, port, verdict, sec, product="fortigate",
+           raw=f'logid="{logid}" type="traffic" subtype="forward" srcip={src} dstip={dst} sessionid={sid} '
+               f'action="{verdict}" duration={dur} sentbyte=100')
+    for p in range(10):
+        fgt("203.0.113.61", "10.9.6.1", 4000 + p, "deny", 20000 + p, sid=900000 + p)
+    # One long allowed session: a statistics log (message 20) every 120 s for 80 minutes, then its
+    # end log - one connection. Over its rows it is R2007's beacon (40 intervals, jitter 0).
+    for k in range(1, 41):
+        fgt("10.0.55.5", "198.51.100.200", 443, "allow", 30000 + k * 120, sid=777, dur=k * 120, logid="0000000020")
+    fgt("10.0.55.5", "198.51.100.200", 443, "allow", 30000 + 41 * 120, sid=777, dur=41 * 120)
+    # A beacon: 40 short sessions every 300 s, each its own id.
+    for k in range(40):
+        fgt("10.0.55.6", "198.51.100.201", 443, "allow", 40000 + k * 300, sid=800000 + k, dur=1)
+    # A session id reused a day later for the same tuple: two sessions, both kept.
+    fgt("10.0.55.7", "198.51.100.202", 443, "allow", 50000, sid=555, dur=5)
+    fgt("10.0.55.7", "198.51.100.202", 443, "allow", 50000 + 86400, sid=555, dur=5)
+    # Failed connection attempts (ip-conn, message 11) are neither refusals nor allows.
+    for h in range(6):
+        fgt("203.0.113.62", f"10.9.7.{h}", 445, "ip-conn", 60000 + h, sid=910000 + h, logid="0000000011")
     con.executemany("INSERT INTO raw_events (row_id, ts, srcip, dstip, dstport, verdict, category, "
                     "product, app, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    con.execute("UPDATE raw_events SET action = 'log_update' WHERE list_contains(?, row_id)", [updates])
 
 
 def findings(con, rid):
@@ -167,6 +200,11 @@ def main() -> int:
           "a Prevent is capped at medium, a Detect (it passed) stays high")
     check(not findings(con, "CP-SCAN-2") and rec["CP-SCAN-2"]["sources"]["scanner"] == 0,
           "six Detect verdicts are no scan: neither refusals nor accepts")
+    check("10.0.66.6" not in findings(con, "CP-MAL-1"),
+          "a Check Point connection's 40 update logs are one connection, not a beacon")
+    check(con.execute("SELECT count(*) FROM product_sessions_checkpoint s JOIN raw_events r USING (row_id) "
+                      "WHERE r.action = 'log_update'").fetchone()[0] == 0,
+          "Check Point's rules read no update log")
     check(findings(con, "R2002") == {"203.0.113.60"},
           f"the generic port scan runs only where no product rule replaces it ({findings(con, 'R2002')})")
     from app.services.ingest import products
@@ -175,10 +213,43 @@ def main() -> int:
     check(cells["scanning-policy"]["rules"] == ["PAN-SCAN-1", "PAN-SCAN-2", "PAN-SCAN-3"]
           and not cells["scanning-policy"]["generic"],
           f"Palo Alto's scanning area lists its own rules only ({cells['scanning-policy']['rules']})")
+    cisco = {c["area"]: c for c in products.matrix(["cisco"], rules.RULE_PRODUCT,
+                                                   rules.RULE_SUPERSEDED)[0]["areas"]}
+    check(cisco["scanning-policy"]["rules"] == ["R2002", "R2003", "R2004"],
+          "Cisco, with no rule set, still lists the generic rules")
+
+    print("FortiGate: the shared rules, one row per session (story 7, gotcha #90)")
     forti = {c["area"]: c for c in products.matrix(["fortigate"], rules.RULE_PRODUCT,
                                                    rules.RULE_SUPERSEDED)[0]["areas"]}
-    check(forti["scanning-policy"]["rules"] == ["R2002", "R2003", "R2004"],
-          "FortiGate's still lists the generic rules")
+    check(forti["scanning-policy"]["rules"] == ["FGT-SCAN-1", "FGT-SCAN-2", "FGT-SCAN-3"]
+          and not forti["scanning-policy"]["generic"],
+          f"FortiGate's scanning area lists its own rules ({forti['scanning-policy']['rules']})")
+    check(forti["authentication"]["status"] == forti["account-attacks"]["status"] == "n/a"
+          and "event log" in forti["authentication"]["reason"],
+          "sign-ins are not applicable on a traffic log, with the reason")
+    check(forti["data-apps"]["rules"] == ["R3001"], "data transfer: still the generic R3001 (Q70)")
+    check(findings(con, "FGT-SCAN-1") == {"203.0.113.61"}, f"vertical scan ({findings(con, 'FGT-SCAN-1')})")
+    fgt_generic = con.execute("SELECT count(*) FROM findings f JOIN raw_events r USING (row_id) "
+                              "WHERE r.product = 'fortigate' AND f.rid IN ('R2002', 'R2003', 'R2004', 'R2007', "
+                              "'R3003', 'R3004', 'R3005')").fetchone()[0]
+    check(fgt_generic == 0, "the generic rules FortiGate's replace no longer run on its rows")
+    check(findings(con, "FGT-MAL-1") == {"10.0.55.6"},
+          f"a beacon of 40 sessions is flagged; one long session's 40 statistics logs are not ({findings(con, 'FGT-MAL-1')})")
+    kept_rows = ("SELECT r.* FROM raw_events r JOIN product_sessions_fortigate s USING (row_id)")
+    sessions = dict(con.execute(f"SELECT srcip, count(*) FROM ({kept_rows}) "
+                                "WHERE srcip IN ('10.0.55.5', '10.0.55.7') GROUP BY 1").fetchall())
+    check(sessions == {"10.0.55.5": 1, "10.0.55.7": 2},
+          f"41 logs of one session are one row; a session id reused a day later is two sessions ({sessions})")
+    check([c[0] for c in con.execute("DESCRIBE product_sessions_fortigate").fetchall()] == ["row_id"],
+          "the session table holds row ids only - no copy of the rows")
+    kept = con.execute(f"SELECT regexp_extract(raw, 'logid=\"([0-9]+)', 1) FROM ({kept_rows}) "
+                       "WHERE srcip = '10.0.55.5'").fetchone()[0]
+    check(kept == "0000000013", "the session's row is its end log, with its final byte count")
+    check(con.execute("SELECT count(*) FROM raw_events WHERE product = 'fortigate'").fetchone()[0] == 10 + 41 + 40 + 2 + 6,
+          "every FortiGate row stays in raw_events (the Timeline) - only what the rules count changes")
+    check(not findings(con, "FGT-SCAN-2") and rec["FGT-SCAN-2"]["sources"]["scanner"] == 0,
+          f"six hosts tried with ip-conn are no sweep: a failed attempt is not a refusal "
+          f"({rec['FGT-SCAN-2']['sources']})")
     check(con.execute(f"SELECT {rules.generic_sql(repr('PAN-MAL-1'))}").fetchone()[0] == "R2007",
           "PAN-MAL-1 counts as R2007's behaviour (escalation, VERIS)")
     tags = {(rid, src): m for rid, src, m in con.execute(

@@ -49,6 +49,27 @@ and Q61-Q63, Q65-Q68. Q64 paused.
   How they combine is an **internal method** (stated as one): TRW's *benign* sources are the
   "legitimate population" whose tail sets the evidence-derived lines. Details in *Thresholds*.
 
+- **D17 - a rule counts what happened, once** (2026-11-27, story 7; gotcha #90). A product that
+  records one session in several lines gives its rules one row per session: the module's
+  `CONNECTIONS` (SQL over raw_events), which `rules.apply_rules` builds once per run and makes that
+  product's `product_events` - its rules, its lines and TRW read the same sessions. Every row stays
+  in raw_events and on the Timeline. FortiGate's statistics logs (FortiOS message 20) repeated a long
+  session every ~135 s: over rows, 66 of 243 beacon pairs were that timer and summed bytes ×58.
+  Check Point's leaves out its Log Exporter update logs (`log_update`, gotcha #59), which the beaconing
+  test had counted as connections; Palo Alto needs none (one `end` log per session).
+- **D18 - one rule per behaviour per log category, each product mapped into it** (the user,
+  2026-11-27: "I receive logs from many products - which should I use?", then "find the most
+  accurate way and do it"). Amends D11's "written on that product's own fields": a behaviour is
+  written once for its log category - network sessions (`rules_firewall.build`), and next
+  authentication - and each product supplies its rows in that category's columns, citing its own
+  field documentation (D14 2), its own quirks handled there (D17's sessions, gotcha #45's session-end
+  verdicts, gotcha #65's one attempt per 4625 + 4771 / 4776). Rule ids stay per product, a line is
+  still measured on the product's own rows (D16), a product's own verdicts stay its own rules
+  (PAN-MAL-2, CP-MAL-2, WIN-MAL-2), and a category the product's log cannot supply is n/a with the
+  reason (D12). The pattern is the one SIEMs that take many products use - Microsoft Sentinel's ASIM
+  ("Source agnostic content"; parsers per source), Sigma's logsource abstraction, Elastic's ECS
+  (`docs/standards/siem-detection-methods.md`, read 2026-11-27).
+
 ## Thresholds (D16) - per behaviour
 
 | Behaviour | Method | Population / parameters | Window |
@@ -223,10 +244,29 @@ docs. Cases processed before keep their R-ids until re-processed.
    and the sign-in rules stay everywhere. Escalations and VERIS count behaviours
    (`RULE_EQUIVALENT`). Baseline 648 -> 668, every move a rename or a new product-rule finding.
 5. Windows - its own design, `docs/specs/windows_rules.md` (5a sign-ins **built 2026-10-26**, gotcha #65;
-   5b lateral movement / host activity, 5c Sysmon network, 5d low-and-slow / reconnects / admin shares) · 6. Linux · 7. FortiGate · 8. Cisco
-   (reader first).
+   5b lateral movement / host activity, 5c Sysmon network, 5d low-and-slow / reconnects / admin shares) · 6. Linux · 8. Cisco (reader first)
+7. **FortiGate - built 2026-11-27** (branch `detection-methods-research`, gotcha #90): FGT-SCAN-1..3,
+   FGT-MAL-1, FGT-INTEL-1..3 - `rules_firewall.build("fortigate", "FGT", service="dstport")` over one row
+   per session (D17); they supersede R2002-R2004, R2007, R3003-R3005 on FortiGate rows; R3001 / R3002
+   keep running there (no data-transfer rule, Q70; `utmaction` / `crscore` documented by name only).
+   Authentication / Brute force n/a: FortiOS writes sign-ins to its event log (32002, 39426: "Type:
+   Event"), which has no reader. On the customer's FortiGate-200F file (480,298 rows, two hours):
+   FGT-SCAN-1 58 pairs (R2002 93), FGT-SCAN-2 460 external scanners at 15 public addresses (TRW;
+   benign first contacts 98.75%), FGT-SCAN-3 12 (R2004 173), FGT-MAL-1 177 (R2007 243); on its file of
+   09:18-10:22 (1,000,173 rows, 46 s against 44 on `main`): FGT-MAL-1 52 (R2007 432), FGT-SCAN-1 102
+   (R2002 25 - Q139), FGT-SCAN-2 286, FGT-SCAN-3 14 (R2004 153). Parity: no
+   FortiGate file in the corpus; Palo Alto / Check Point unchanged (Logtest 67 files OK).
 
 ## Questions
+
+- **Q139 - a vertical scan from inside to the internet** (story 7, 2026-11-27, open). `*-SCAN-1` counts
+  refused ports per (source, host) in an hour whichever side the source is on. On the customer's
+  FortiGate file of 09:18-10:22 (1,000,173 rows) FGT-SCAN-1 named 101 sources: 71 external (715 pairs, a
+  scan of the site) and 30 internal clients refused at 334 public hosts on 443, 80, 6568 (AnyDesk), 5938
+  (TeamViewer) - the policy blocking remote-access tools and web sites, not discovery of the site. TRW
+  already leaves internal -> public contacts out (lines.trw: "the paper tests accesses to the site's own
+  addresses"). Leaving them out of SCAN-1 / SCAN-3 too would move Palo Alto's and Check Point's findings
+  as well (the shared builder) - measured and re-baselined, or kept and shown as it is?
 
 - **Q61 - Palo Alto Authentication and Brute force.** A Traffic log has no sign-in events, so both
   cells are n/a on the files you have. The user has no other Palo Alto log (2026-10-22); Elastic's
