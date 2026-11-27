@@ -256,8 +256,9 @@ def main() -> int:
     err, r = c.call("list_confirmed", case_id=case_id)
     check(not err and r["confirmed"] == [] and r["counts"]["Unreviewed"] == len(findings),
           "list_confirmed: nothing confirmed while every suggestion is undecided")
-    login = next((f for f in findings if f["rule"] == "R2008"), None)
-    check(login is not None, "the planted root login is a finding (R2008)")
+    # The login after guessing: R2008's behaviour, Linux's LNX-AUTH-1 since D19 (2026-11-27).
+    login = next((f for f in findings if f["rule"] in ("R2008", "LNX-AUTH-1")), None)
+    check(login is not None, "the planted root login is a finding (LNX-AUTH-1, R2008's behaviour)")
     if login:
         subprocess.run([sys.executable, "-c",
                         "import sys; sys.path.insert(0, sys.argv[1]); from app.services.findings import review; "
@@ -282,7 +283,7 @@ def main() -> int:
         err, r = c.call("get_attack_graph", case_id=case_id)
         edges = r.get("graph", {}).get("edges") or []
         check(not err and r["undecided"] == 0 and r["confirmed"] == 1 and edges
-              and {x for e in edges for x in e["rules"]} == {"R2008"},
+              and {x for e in edges for x in e["rules"]} == {login["rule"]},
               f"get_attack_graph: every suggestion decided - the confirmed login's edges only ({len(edges)})")
         err, r = c.call("get_risk_ranking", case_id=case_id)
         check(not err and r["undecided"] == 0

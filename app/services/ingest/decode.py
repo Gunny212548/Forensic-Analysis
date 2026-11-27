@@ -518,6 +518,12 @@ def decode_row(row: dict, kind: str, mapping=None) -> dict:
         event["action"] = profile.auth_values.get(str(status).strip().lower())
     else:
         event["action"] = normalize_auth_status(status)
+    # A failure counts only with a credential-check error code (Profile.failure_codes).
+    if event["action"] == "auth_failed" and profile and profile.failure_codes:
+        wanted = {c.strip().lower() for c in profile.failure_code_columns}
+        codes = [str(v).strip() for k, v in row.items() if k and k.strip().lower() in wanted]
+        if codes and codes[0] not in profile.failure_codes:
+            event["action"] = None
     verdict = get("verdict")
     if verdict and profile and profile.verdict_values:
         v = str(verdict).strip().lower()

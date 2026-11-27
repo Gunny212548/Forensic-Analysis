@@ -13,11 +13,14 @@ would be counted nowhere on the Overview.
 AREAS: list[dict] = [
     {"id": "authentication", "name": "Authentication",
      "about": "Logins that succeeded after an attack, one account logging in from many sources",
-     "rids": ("R2008", "R2006", "WIN-AUTH-1")},
+     "rids": ("R2008", "R2006", "WIN-AUTH-1", "LNX-AUTH-1", "ESX-AUTH-1", "ENT-AUTH-1")},
     {"id": "account-attacks", "name": "Brute force & spraying",
      "about": "Repeated failures from one source, one source failing against many accounts, "
               "one account failing from many sources",
-     "rids": ("R2000", "R2009", "R2005", "WIN-BRUTE-1", "WIN-BRUTE-2", "WIN-BRUTE-3", "WIN-BRUTE-4")},
+     "rids": ("R2000", "R2009", "R2005", "WIN-BRUTE-1", "WIN-BRUTE-2", "WIN-BRUTE-3", "WIN-BRUTE-4",
+              "LNX-BRUTE-1", "LNX-BRUTE-2", "LNX-BRUTE-3", "LNX-BRUTE-4",
+              "ESX-BRUTE-1", "ESX-BRUTE-2", "ESX-BRUTE-3", "ESX-BRUTE-4",
+              "ENT-BRUTE-1", "ENT-BRUTE-2", "ENT-BRUTE-3", "ENT-BRUTE-4")},
     {"id": "scanning-policy", "name": "Scanning & policy",
      "about": "Port scans, service sweeps, traffic allowed despite many blocks",
      "rids": ("R2002", "R2003", "R2004", "PAN-SCAN-1", "PAN-SCAN-2", "PAN-SCAN-3",
