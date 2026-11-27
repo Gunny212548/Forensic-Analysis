@@ -38,6 +38,13 @@ Two layers, applied in this order after the rules have run:
                             an attacker who guessed the password from an
                             owner who mistyped it three times, and Sigma keeps
                             critical for near-certainty.
+     attack-breadth         high. One source or account is reached by three
+                            or more ATT&CK tactics from four or more rules
+                            within 7 days - Splunk Enterprise Security's risk
+                            incident rule "ATT&CK Tactic Threshold Exceeded
+                            for Object Over Previous 7 days" (`mitre_tactic_id_
+                            count >= 3 and source_count >= 4`), its numbers
+                            unchanged. Refused rows neither count nor rise.
      compromised-host       critical. One source host shows two *different*
                             Presence/Effect behaviours: beaconing (R2007),
                             allowed traffic to a known-bad address (R3003),
@@ -76,7 +83,15 @@ PATTERNS = {
         "critical",
         "This host shows two or more different post-intrusion behaviours",
     ),
+    "attack-breadth": (
+        "high",
+        "This source or account was reached by three or more ATT&CK tactics from four or more rules "
+        "within 7 days",
+    ),
 }
+
+# Splunk ES's tactic threshold (docs/standards/siem-detection-methods.md section 8), as its SPL has it.
+BREADTH_TACTICS, BREADTH_RULES, BREADTH_DAYS = 3, 4, 7
 
 
 def level_of(lvl: int | None) -> str | None:
@@ -93,6 +108,43 @@ def level_of(lvl: int | None) -> str | None:
 # Single sign-in events are not findings since 2026-10-20 (rules.py, layer A);
 # the successful login itself is R2008, which is already high.
 _AUTH_RULES = "('R2000', 'R2005', 'R2006', 'R2008', 'R2009')"
+
+
+def _breadth_sql(con) -> str:
+    """P8, Splunk RBA's tactic rule: the findings of a source or an account (the entity its finding is
+    keyed on) within any 7 days that reach BREADTH_TACTICS tactics from BREADTH_RULES distinct rules.
+    A finding's tactics are rule_meta.finding_tactics' (a SigmaHQ rule's its author's), written to a
+    temp table first; a finding with no technique still counts as a rule. Measured 2026-11-27 on
+    Mekong (2 entities), the blind quarter (9), bruteforce-pivot (2), Lotus (0): every finding in every
+    window an attack's."""
+    from ..store import db
+    from .rule_meta import finding_tactics
+    from .rules import DENY_VERDICTS
+
+    con.execute("CREATE OR REPLACE TEMP TABLE fa_tactics (rid VARCHAR, mitre VARCHAR[], tactic VARCHAR)")
+    pairs = con.execute("SELECT DISTINCT rid, coalesce(mitre, []::VARCHAR[]) FROM findings").fetchall()
+    rows = [(rid, list(m), t) for rid, m in pairs for t in (finding_tactics(rid, list(m)) or [None])]
+    if rows:
+        con.executemany("INSERT INTO fa_tactics VALUES (?, ?, ?)", rows)   # one row per (rule, tags)
+    ks, ku = db.entity_sql(con)
+    return f"""
+        INSERT INTO escalations
+        WITH ft AS (
+          SELECT f.row_id, f.rid, r.ts, {ks} AS s, {ku} AS u, t.tactic
+          FROM findings f JOIN raw_events r USING (row_id)
+          JOIN fa_tactics t ON t.rid = f.rid AND t.mitre = coalesce(f.mitre, []::VARCHAR[])
+          WHERE r.ts IS NOT NULL AND (r.verdict IS NULL OR r.verdict NOT IN {DENY_VERDICTS})),
+        e AS (SELECT 'src' AS k, s AS v, row_id, rid, ts, tactic FROM ft WHERE s IS NOT NULL
+              UNION ALL SELECT 'user', u, row_id, rid, ts, tactic FROM ft WHERE u IS NOT NULL),
+        w AS (SELECT k, v, ts AS t0,
+                     count(DISTINCT tactic) OVER win AS nt, count(DISTINCT rid) OVER win AS nr
+              FROM e WINDOW win AS (PARTITION BY k, v ORDER BY ts
+                                    RANGE BETWEEN CURRENT ROW AND INTERVAL {BREADTH_DAYS} DAY FOLLOWING)),
+        q AS (SELECT DISTINCT k, v, t0 FROM w WHERE nt >= {BREADTH_TACTICS} AND nr >= {BREADTH_RULES})
+        SELECT DISTINCT e.row_id, e.rid, 'attack-breadth'
+        FROM e ASOF JOIN q ON e.k = q.k AND e.v = q.v AND e.ts >= q.t0
+        WHERE e.ts <= q.t0 + INTERVAL {BREADTH_DAYS} DAY
+    """
 
 
 def _escalations() -> list[tuple[str, str]]:
@@ -171,7 +223,7 @@ def escalate(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
     """Layer 2: raise findings on a successful attack path.
     Returns {pattern: findings escalated} for the manifest."""
     out: dict[str, int] = {}
-    for name, sql in _escalations():
+    for name, sql in _escalations() + [("attack-breadth", _breadth_sql(con))]:
         before = con.execute("SELECT count(*) FROM escalations").fetchone()[0]
         con.execute(sql)
         after = con.execute("SELECT count(*) FROM escalations").fetchone()[0]
