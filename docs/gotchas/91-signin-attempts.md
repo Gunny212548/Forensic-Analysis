@@ -32,3 +32,10 @@ behaviours". It counts behaviours now (`generic_sql`), so Linux / ESXi escalate 
 mistyped passwords (`D:/logtest/this-pc/Security.evtx`, WIN-BRUTE-1 12 / WIN-AUTH-1 36) to credential
 compromise. Windows stays out until Q140 is decided. **Parity does not see escalations** (it compares
 rows, flagged and per-rule counts): measure them apart, as here.
+
+**Baseline re-taken 2026-11-27** (676 entries, 5 updated): nightfall-auth.log (R2000 / R2009 / R2008 ->
+LNX-BRUTE-1 / -2 / LNX-AUTH-1, the same 12 rows), azuread_signin.jsonl (R2000 31 + R2009 31 ->
+ENT-BRUTE-2 31, the same rows), the ESXi auth.log (58 -> 42), KM23 (38 -> 33: R2005 14 -> 9, ENT-BRUTE-3
+2) and, from gotcha #90, the Check Point export (CP-INTEL-2 9 -> 3: three connections, each an accept
+and two update logs). Every other file of Logtest, `D:/logtest` and the samples unchanged - every
+Windows file included, run folder by folder (the whole `D:/logtest` run was stopped once for low memory).
