@@ -121,6 +121,21 @@ _attempts = _SIGN_IN["ATTEMPTS"]
 RULES: list[tuple[str, str]] = list(_SIGN_IN["RULES"])
 
 HOST = "upper(split_part(w.computer, '.', 1))"
+
+# P7 (Hopper, Ho et al. 2021 §6.1: a path is suspicious where the actor uses credentials that are not
+# their own). Measured as a filter - leave out a source the account signs in from on two days or more -
+# it hid the blind quarter's K10 (pass-the-hash as administrator from APP01, which K8 / K9 had used a
+# week before: two days) along with the Mekong rollouts (47 days) and PDQ (3): no line between 2 and
+# 3 is the evidence's. So it is a fact on the finding, for the analyst (W-D19): on how many days of the
+# evidence the account signed in from that source, any logon type. Reads win_logons.
+_PAIR_DAYS = """pdays AS (SELECT source, account, count(DISTINCT CAST(ts AS DATE)) AS days FROM win_logons
+                  WHERE source IS NOT NULL GROUP BY ALL)"""
+
+
+def _habit(src, acc):
+    return (f"coalesce('; ' || {acc} || ' signed in from ' || {src} || ' on ' || (SELECT pdays.days FROM pdays "
+            f"WHERE pdays.source = {src} AND pdays.account = {acc} AND pdays.days >= 2) || "
+            f"' days of the evidence', '')")
 SECURITY = "Microsoft-Windows-Security-Auditing"
 SYSMON = "Microsoft-Windows-Sysmon"
 STRONG_TICKETS = ("0x11", "0x12")   # 4769: "monitor for a Ticket Encryption Type other than 0x11 and 0x12"
@@ -261,7 +276,8 @@ RULES += [
     # access", AN1185's allowlists, read off the evidence (W-D16, Q120).
     ("WIN-LAT-2", f"""
         INSERT INTO findings
-        WITH a0 AS (SELECT a.*, l.account, l.source FROM win_session_acts a
+        WITH {_PAIR_DAYS},
+        a0 AS (SELECT a.*, l.account, l.source FROM win_session_acts a
                     JOIN win_logons l ON l.row_id = a.logon_row
                     WHERE a.event_id IN (4697, 4698) AND l.ltype = '3'),
         pd AS (SELECT source, account, what, count(DISTINCT CAST(ts AS DATE)) AS days FROM a0 GROUP BY ALL),
@@ -279,7 +295,7 @@ RULES += [
                coalesce(', opened ' || (SELECT string_agg(DISTINCT sh.share, ', ') FROM sh
                                         WHERE sh.logon_row = a.logon_row AND sh.ts <= a.ts), '') ||
                ', then ' || CASE a.event_id WHEN 4697 THEN 'service' ELSE 'scheduled task' END || ' "' ||
-               a.what || '" created in that session',
+               a.what || '" created in that session' || {_habit("a.source", "a.account")},
                ['T1021.002'] || CASE WHEN a.event_id = 4697 THEN ['T1569.002'] ELSE []::VARCHAR[] END,
                coalesce(a.source, ''), a.account
         FROM a JOIN r ON r.act = a.row_id
@@ -292,7 +308,8 @@ RULES += [
     # file) written on one day of the evidence, as WIN-LAT-2 (W-D16, Q120).
     ("WIN-LAT-4", f"""
         INSERT INTO findings
-        WITH wr AS (
+        WITH {_PAIR_DAYS},
+        wr AS (
           SELECT e.row_id, e.ts, {HOST} AS host, {_account("w.data['SubjectUserName']")} AS account,
                  {_addr("w.data['IpAddress']")} AS source, trim(w.data['ShareName']) AS share,
                  lower(replace(replace(trim(w.data['ShareLocalPath']), '\\??\\', '') || '\\' ||
@@ -325,7 +342,8 @@ RULES += [
         SELECT r.row_id, 'WIN-LAT-4', NULL,
                p.path || ' written to ' || p.share || ' on ' || p.host || ' as ' || p.account || ' from ' ||
                coalesce(p.source, '?') || ', then run there as ' ||
-               CASE p.event_id WHEN 4697 THEN 'service "' || p.what || '"' ELSE 'process ' || p.what END,
+               CASE p.event_id WHEN 4697 THEN 'service "' || p.what || '"' ELSE 'process ' || p.what END ||
+               {_habit("p.source", "p.account")},
                ['T1021.002'] || CASE WHEN p.event_id = 4697 THEN ['T1569.002'] ELSE []::VARCHAR[] END,
                coalesce(p.source, ''), p.account
         FROM pairs p JOIN r ON r.wrow = p.wrow AND r.rrow = p.rrow

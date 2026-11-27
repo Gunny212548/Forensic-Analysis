@@ -541,6 +541,9 @@ def generic_sql(rid: str) -> str:
 # SQL's named parameters ($above, $minimum) and the line's record, which the
 # case keeps (apply_rules' `lines`).
 RULE_PREPARE: dict = {}
+# rid -> applies(con, rid, cache): False when the rule cannot match anything in this case, so it is
+# not run (SigmaHQ's rules with no event of their logsource - rules_sigma.applies).
+RULE_APPLIES: dict = {}
 # Rules whose SQL writes the finding's entity (entity_src, entity_user) after mitre.
 RULE_ENTITY: set = set()
 
@@ -562,10 +565,12 @@ def apply_rules(con: duckdb.DuckDBPyConnection, on_rule=None, rules=None,
     present = _products_present(con)
     matched: dict[str, int] = {}
     sessions: set[str] = set()   # products whose one-row-per-session table this run built
+    applies_cache: dict = {}
     for i, (rid, sql) in enumerate(rules, 1):
         product = rule_product.get(rid)
         if product is not None:
-            if product not in present:
+            if product not in present or (rid in RULE_APPLIES
+                                          and not RULE_APPLIES[rid](con, rid, applies_cache)):
                 if on_rule:
                     on_rule(i, len(rules))
                 continue
@@ -665,6 +670,7 @@ for _mod in (rules_paloalto, rules_checkpoint, rules_fortigate, rules_windows, r
         RULES.append((_rid, _sql))
         RULE_PRODUCT[_rid] = _mod.PRODUCT
     RULE_PREPARE.update(_mod.PREPARE)
+    RULE_APPLIES.update(getattr(_mod, "APPLIES", {}))
     RULE_ENTITY.update(getattr(_mod, "ENTITY", ()))
     RULE_FAMILY.update(_mod.FAMILY)
     RULE_EQUIVALENT.update(_mod.EQUIVALENT)
