@@ -248,10 +248,19 @@ validation procedure for detection rules.
 
 ### Attack-path escalation patterns (supports step 8)
 
-**Method:** two patterns, each a sentence an analyst can check -
+**Method:** three patterns, each a sentence an analyst can check -
 *credential-compromise* (a source brute-forced an account, then logged in to
 it from that same source) raises to high; *compromised-host* (one source
-shows two different allowed post-intrusion behaviours) raises to critical.
+shows two different allowed post-intrusion behaviours) raises to critical;
+*attack-breadth* (one source or account reached by three or more ATT&CK
+tactics from four or more rules within 7 days) raises to high.
+
+**attack-breadth is a standard's rule, not ours:** Splunk Enterprise Security
+7.3's default risk incident rule "ATT&CK Tactic Threshold Exceeded for Object
+Over Previous 7 days" (`mitre_tactic_id_count >= 3 and source_count >= 4`,
+`docs/standards/SOURCES.md`), its numbers unchanged; a source is a rule here.
+Measured 2026-11-27: every finding it raised on Mekong, the blind quarter and
+bruteforce-pivot is an attack's; none on the Lotus firewall quarter.
 
 **Nearest frameworks:** ODNI CTF stages and Sigma's definition of critical
 ("probability borders certainty"). The patterns themselves - which evidence

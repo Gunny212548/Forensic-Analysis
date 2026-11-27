@@ -547,7 +547,7 @@ TOOLS = {
                          "(as the Attack path step).",
                          _schema(_CASE_PROP, ["case_id"])),
     "get_escalations": (tool_get_escalations, "Attack-path escalations",
-                        "Each credential-compromise / compromised-host pattern that fired, with its "
+                        "Each credential-compromise / compromised-host / attack-breadth pattern that fired, with its "
                         "source, account and rules.",
                         _schema(_CASE_PROP, ["case_id"])),
     "get_veris": (tool_get_veris, "VERIS record",

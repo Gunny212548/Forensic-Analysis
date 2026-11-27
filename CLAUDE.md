@@ -318,7 +318,7 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #17 Threat intel is offline feed files JOINed per case; a feed refresh moves R3003-R3006 by design - re-take the baseline and say so.
 - #23 A correlation rule needs an outer `WHERE` on the evidence rows, not just a threshold (R2002/R2003 deny-restricted).
 - #24 Why the workflow threshold is not "high or 2 families" (183 items opened); measured on the old scale - see #33.
-- #26 Severity is a Sigma level; a refused row is capped at medium; escalation patterns (credential-compromise high, compromised-host critical). `findings.lvl` stores weights.
+- #26 Severity is a Sigma level; a refused row is capped at medium; escalation patterns (credential-compromise high, compromised-host critical, attack-breadth high - Splunk RBA's 3 tactics / 4 rules / 7 days). `findings.lvl` stores weights.
 - #29 Every rule carries Sigma + ADS metadata; status is earned (no rule is `stable`); `tests/check_rule_meta.py`.
 - #35 Intel feeds may be STIX 2.1 bundles; only pure IP-equality indicators are taken.
 - #57 Behaviour profiles (`profiles.py`): per-source and per-account facts in SQL at ingest, ranked against the same evidence (none under 20), windows `[t, t+W]` for 1/10/60 min, n/a not 0; never a finding. ESXi logs one failed PAM attempt twice (pam_unix + sshd): only the sshd line is auth_failed (fixed, R2000 35->32 on auth.log).
