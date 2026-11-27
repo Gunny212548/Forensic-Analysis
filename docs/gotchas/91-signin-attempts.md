@@ -30,7 +30,9 @@ product rule ever escalated - Windows' never had, against gotcha #63's "escalati
 behaviours". It counts behaviours now (`generic_sql`), so Linux / ESXi escalate as the R-rules did
 (nightfall: 17 rows, as before) - except Windows: counting it there raised this PC's owner's own
 mistyped passwords (`D:/logtest/this-pc/Security.evtx`, WIN-BRUTE-1 12 / WIN-AUTH-1 36) to credential
-compromise. Windows stays out until Q140 is decided. **Parity does not see escalations** (it compares
+compromise. **Q140 (the user, 2026-11-27):** the pattern leaves out a pair that signed in before the
+failures began (Javed & Paxson §4.2) and Windows is in: the synthetic Windows quarter escalates 283
+rows, every one W6 / W7's; this PC's log none. **Parity does not see escalations** (it compares
 rows, flagged and per-rule counts): measure them apart, as here.
 
 **Baseline re-taken 2026-11-27** (676 entries, 5 updated): nightfall-auth.log (R2000 / R2009 / R2008 ->

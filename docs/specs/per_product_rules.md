@@ -276,7 +276,12 @@ docs. Cases processed before keep their R-ids until re-processed.
 
 ## Questions
 
-- **Q142 - beacons to a destination many hosts reach (P4) and RITA's scoring (P5)** (2026-11-27, open,
+- **Q142 - answered 2026-11-27 (the user): more than half of the internal hosts, as Q105.** A firewall
+  MAL-1 leaves out a destination more than half of the product's internal hosts reach (none under 20
+  hosts), named on the line record (`rules_firewall.prepare_common`). On the customer's FortiGate files
+  it left out nothing (no destination reached by more than 297 of 594 hosts): FGT-MAL-1 52 / 177 as
+  before. RITA (P5) not adopted: no ground truth shows it better. Was:
+  **Q142 - beacons to a destination many hosts reach (P4) and RITA's scoring (P5)** (2026-11-27, open,
   measured only - no code). On the customer's FortiGate file of 09:18-10:22 (594 internal hosts) R2007's
   test over sessions gave 66 (source, destination) pairs: 33 to a destination one internal host reaches,
   4 to 2-5, 1 to 6-20, **28 to more than 20** - shared services, not a rare destination (ATT&CK AN0076
@@ -289,7 +294,8 @@ docs. Cases processed before keep their R-ids until re-processed.
   test on the Lotus quarter; on the FortiGate file 89 pairs at >= 0.9 against CV's 66, 50 in both - with
   no ground truth there, no reason to replace the CV test yet.
 
-- **Q141 - Entra's slow guessing from rotating addresses** (story 6, 2026-11-27, open). The KM23 export
+- **Q141 - answered 2026-11-27 (the user): keep R2005 on Entra's rows.** Was:
+  **Q141 - Entra's slow guessing from rotating addresses** (story 6, 2026-11-27, open). The KM23 export
   is one account (`itsupport`) guessed with 50126 through Azure CLI from Las Vegas, Wien, Miami, Cheyenne,
   Sha Tin, Seattle - hours and days apart over 2026-06-04..07 - then disabled (50057) on 06-09. B3 counts
   sources within an hour, B5 needs thousands of attempts (91 rows here): neither sees it, R2005 (5+
@@ -297,7 +303,10 @@ docs. Cases processed before keep their R-ids until re-processed.
   account-level rule over days with its own documented basis (Microsoft's password spray playbook
   names failures from many IPs for one account), or keep R2005 there.
 
-- **Q140 - Windows and the credential-compromise escalation** (story 6, 2026-11-27, open). The
+- **Q140 - answered 2026-11-27 (the user): leave out a pair that signed in before the failures, for
+  every product.** Windows escalates now: on the synthetic Windows quarter 283 rows, every one W6 / W7's
+  (attack); this PC's own Security log none; nightfall-auth.log and the ESXi auth.log as before. Was:
+  **Q140 - Windows and the credential-compromise escalation** (story 6, 2026-11-27, open). The
   pattern ("this source brute-forced the account, then logged in to it") named R2000 / R2008 by id, so no
   product rule ever escalated - against gotcha #63's "escalations count behaviours". Counting behaviours
   keeps Linux's and ESXi's sign-in rules escalating as the R-rules did; on Windows it would have raised
@@ -306,7 +315,12 @@ docs. Cases processed before keep their R-ids until re-processed.
   out a (source, account) that signed in before the failures began (Javed & Paxson §4.2, what WIN-AUTH-1
   already calls "likely the owner"), for every product - which moves Linux / ESXi escalations too.
 
-- **Q139 - a vertical scan from inside to the internet** (story 7, 2026-11-27, open). `*-SCAN-1` counts
+- **Q139 - answered 2026-11-27 (the user): left out, as TRW leaves them out.** SCAN-1 / SCAN-3 flag no
+  internal -> public pair; their lines keep their population (leaving those pairs out of it dropped the
+  line to 0 and SCAN-1 rose to 260 / 379). FortiGate 09:18-10:22: SCAN-1 102 -> 75, SCAN-3 14 -> 7; the
+  two-hour file 58 / 12 -> 58 / 11; the Lotus quarter unchanged (I1, I2 kept). Open: whether the line's
+  population should leave them out too. Was:
+  **Q139 - a vertical scan from inside to the internet** (story 7, 2026-11-27, open). `*-SCAN-1` counts
   refused ports per (source, host) in an hour whichever side the source is on. On the customer's
   FortiGate file of 09:18-10:22 (1,000,173 rows) FGT-SCAN-1 named 101 sources: 71 external (715 pairs, a
   scan of the site) and 30 internal clients refused at 334 public hosts on 443, 80, 6568 (AnyDesk), 5938
@@ -324,6 +338,10 @@ docs. Cases processed before keep their R-ids until re-processed.
   when a real GlobalProtect / Authentication export arrives, so every rule is tested on real data.
 - **Q62 - thresholds. Answered 2026-10-22 (D16): evidence-derived + TRW.** Was:
   published (A) / ranked within the evidence (B) / analyst-adjustable (C) / several signals (D).
+- **Q70's D1 criterion - answered 2026-11-27 (the user): a destination no more than 2% of the internal
+  hosts reach is rare; the pairs to the others are the legitimate members.** PAN-DATA-1, CP-DATA-1 and
+  FGT-DATA-1 built (gotcha #92); R3001 stops on their rows (the user). Lotus quarter: the exfiltration
+  only (R3001: 1 of 15).
 - **Q70 - answered 2026-10-22: the line is measured on the legitimate members only.** Found in
   story 2: a 99th percentile over *every* member lets the attackers raise the line above
   themselves unless they are under 1% of the population (computed with DuckDB `quantile_cont`,

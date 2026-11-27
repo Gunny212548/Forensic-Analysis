@@ -65,7 +65,7 @@ ones and the 3 ordinary high-risk-app sessions):
 | rule | meaning | count |
 |---|---|---|
 | PAN-SCAN-1 | vertical scan: 15 distinct ports refused within an hour (was R2002) | 15 |
-| R3001 | large outbound transfer (no Palo Alto data-transfer rule yet) | 2 |
+| PAN-DATA-1 | 224 MB within an hour to a destination one host reaches (was R3001, 2 rows; gotcha #92) | 3 |
 | PAN-MAL-2 | PAN-DB category `malware` (was R3002) | 1 |
 
 Since story 4 of `docs/specs/per_product_rules.md` (2026-10-22) the generic R2002 / R3002 do not

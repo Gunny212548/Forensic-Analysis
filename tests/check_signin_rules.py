@@ -61,6 +61,15 @@ def build(con):
         # pam_unix's report of a failed check: the same attempt sshd reports - not one (gotcha #57).
         ev(product, base + 6000, "pam_auth_failure", "alice", "10.0.0.5",
            "pam_unix(sshd:auth): authentication failure; rhost=10.0.0.5 user=alice", 5000)
+        # The owner: bob signs in from 10.0.0.7, later mistypes 9 times in 9 minutes, then signs in -
+        # guessing by the count, but this pair signed in before the failures began (Q140).
+        ev(product, base + 7000, "auth_success", "bob", "10.0.0.7",
+           "Accepted password for bob from 10.0.0.7 port 54000 ssh2", 6000)
+        for k in range(9):
+            ev(product, base + 8000 + k * 60, "auth_failed", "bob", "10.0.0.7",
+               f"Failed password for bob from 10.0.0.7 port {54100 + k} ssh2", 6100 + k)
+        ev(product, base + 8600, "auth_success", "bob", "10.0.0.7",
+           "Accepted password for bob from 10.0.0.7 port 54200 ssh2", 6200)
         # Ordinary work: alice mistypes once, then signs in.
         ev(product, base + 6002, "auth_failed", "alice", "10.0.0.5",
            "Failed password for alice from 10.0.0.5 port 53000 ssh2", 5000)
@@ -97,6 +106,8 @@ def main() -> int:
     build(con)
     rec: dict = {}
     matched = rules.apply_rules(con, lines=rec)
+    from app.services.detection import severity
+    severity.escalate(con)
 
     print("attempts from sshd's lines")
     con.execute("CREATE OR REPLACE TEMP VIEW product_events AS SELECT * FROM raw_events WHERE product = 'linux'")
@@ -111,15 +122,17 @@ def main() -> int:
     check(alice == [("fail", 1), ("success", 1)], f"pam_unix's duplicate report is no attempt ({alice})")
 
     print("the rules")
-    check(flagged(con, "LNX-BRUTE-1") == {"203.0.113.5", "198.51.100.9"},
-          f"guessing: 10 failures of root in 10 minutes; 5 repeated ones of deploy ({flagged(con, 'LNX-BRUTE-1')})")
+    check(flagged(con, "LNX-BRUTE-1") == {"203.0.113.5", "198.51.100.9", "10.0.0.7"},
+          f"guessing: root 10 times, deploy's 5 repeated, bob's 9 mistypes by the count ({flagged(con, 'LNX-BRUTE-1')})")
     check("10.0.0.5" not in flagged(con, "LNX-BRUTE-1"), "one mistype before a success is not guessing")
     check(flagged(con, "LNX-BRUTE-2") == {"203.0.113.6"}, f"five unknown names from one source: a spray ({flagged(con, 'LNX-BRUTE-2')})")
     check(matched.get("LNX-BRUTE-2") == 10, f"its five attempts, both lines of each ({matched.get('LNX-BRUTE-2')})")
-    check(flagged(con, "LNX-AUTH-1", "username") == {"root"}, "the success after the guessing")
+    check(flagged(con, "LNX-AUTH-1", "username") == {"root", "bob"},
+          "the successes after the flagged failures (bob's said to be likely the owner)")
     check(rec["LNX-BRUTE-1"]["method"] == "no-line" and rec["LNX-BRUTE-1"]["minimum"] == 2,
           "too few episodes for a line: the 2-failure minimum decides, and the case says so")
-    check(flagged(con, "ESX-BRUTE-1") == {"203.0.113.5", "198.51.100.9"} and flagged(con, "ESX-AUTH-1", "username") == {"root"},
+    check(flagged(con, "ESX-BRUTE-1") == {"203.0.113.5", "198.51.100.9", "10.0.0.7"}
+          and flagged(con, "ESX-AUTH-1", "username") == {"root", "bob"},
           "ESXi's rows: the same behaviours under ESXi's own rules")
     mixed = con.execute("SELECT count(*) FROM findings f JOIN raw_events r USING (row_id) "
                         "WHERE (f.rid LIKE 'LNX-%' AND r.product <> 'linux') OR (f.rid LIKE 'ESX-%' AND r.product <> 'esxi')"
@@ -129,6 +142,10 @@ def main() -> int:
                                "WHERE f.rid IN ('R2000', 'R2005', 'R2006', 'R2008', 'R2009') GROUP BY 1").fetchall())
     check(generic == {None: 4}, f"the generic sign-in rules run on no product's rows now, only on rows without one ({generic})")
     check(flagged(con, "ENT-BRUTE-1") == {"192.0.2.50"}, "Entra: four failures of one account (either spelling) are guessing")
+    esc = {r[0] for r in con.execute("SELECT DISTINCT r.username FROM escalations e JOIN raw_events r USING (row_id) "
+                                     "WHERE e.pattern = 'credential-compromise' AND r.product = 'linux'").fetchall()}
+    check("bob" in flagged(con, "LNX-BRUTE-1", "username") and esc == {"root"},
+          f"credential compromise: root, guessed then signed in; not bob, who signed in before his failures (Q140, {esc})")
     cells = {c["area"]: c for c in products.matrix(["linux"], rules.RULE_PRODUCT, rules.RULE_SUPERSEDED)[0]["areas"]}
     check(cells["account-attacks"]["rules"] == ["LNX-BRUTE-1", "LNX-BRUTE-2", "LNX-BRUTE-3", "LNX-BRUTE-4"]
           and not cells["account-attacks"]["generic"], f"Linux's brute-force area lists its own rules ({cells['account-attacks']['rules']})")

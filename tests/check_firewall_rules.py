@@ -95,6 +95,17 @@ def build(con, benign: int):
        raw='[action:""Detect""; product:""IPS""; protection_name:""Apache Log4j RCE (CVE-2021-44228)""]')
     ev("10.0.88.9", "192.0.2.80", 443, "detect", 15002, product="checkpoint",
        raw='[action:""Detect""; product:""URL Filtering""; certificate_validation:""Unreached OCSP""]')
+    # Q142 (with a fleet only - the no-line case keeps its 17 members): every one of 25 internal
+    # hosts reaches 198.51.100.220, one of them on a 5-minute timer - more than half the internal
+    # hosts reach it, the organisation's, not a rare destination; a host alone on the same timer
+    # to another destination is a beacon.
+    if benign >= 25:
+        for i in range(25):
+            ev(f"10.0.{i}.1", "198.51.100.220", 443, "allow", 18000 + i)
+        for k in range(40):
+            ev("10.0.0.1", "198.51.100.220", 443, "allow", 19000 + k * 300)
+        for k in range(40):
+            ev("10.0.1.1", "198.51.100.221", 443, "allow", 19000 + k * 300)
     # A Log Exporter connection's update logs (gotcha #59): 40 `log_update` rows, no verdict, every
     # 120 s after the accepted record - one connection, never a beacon (D17, gotcha #90).
     rows.append((len(rows), t0 + timedelta(seconds=17000), "10.0.66.6", "198.51.100.210", "443", "accept",
@@ -106,6 +117,10 @@ def build(con, benign: int):
     # A user refused at six blocked web sites in a row: going out, not scanning the site.
     for h in range(6):
         ev("10.0.99.9", f"198.51.100.{100 + h}", 443, "deny", 16000 + h)
+    # A client refused on three remote-access ports of one internet host within minutes - the
+    # policy blocking AnyDesk / TeamViewer, not a scan of the site (Q139).
+    for k, port in enumerate((6568, 5938, 7070)):
+        ev("10.0.99.8", "198.51.100.150", port, "deny", 16100 + k * 60)
     # Cisco has no rule set yet: its scan is still the generic R2002's (story 4).
     for p in range(10):
         ev("203.0.113.60", "10.9.5.1", 3000 + p, "deny", 13000 + p, product="cisco")
@@ -135,6 +150,18 @@ def build(con, benign: int):
     con.executemany("INSERT INTO raw_events (row_id, ts, srcip, dstip, dstport, verdict, category, "
                     "product, app, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
     con.execute("UPDATE raw_events SET action = 'log_update' WHERE list_contains(?, row_id)", [updates])
+    if benign >= 25:
+        # D1 (P6, Q70): the 25 benign hosts each send 200 KB to 198.51.100.230, which they all reach - the
+        # line's members; one of them also uploads 20 MB there (a big upload to a common service: not
+        # flagged). 10.0.5.1, alone, sends 3 x 20 MB to 198.51.100.231 within half an hour (flagged).
+        n = con.execute("SELECT max(row_id) + 1 FROM raw_events").fetchone()[0]
+        data = [(n + i, t0 + timedelta(seconds=21000 + i), f"10.0.{i}.1", "198.51.100.230", 200_000)
+                for i in range(25)]
+        data.append((n + 25, t0 + timedelta(seconds=21100), "10.0.6.1", "198.51.100.230", 20_000_000))
+        data += [(n + 26 + k, t0 + timedelta(seconds=22000 + k * 600), "10.0.5.1", "198.51.100.231", 20_000_000)
+                 for k in range(3)]
+        con.executemany("INSERT INTO raw_events (row_id, ts, srcip, dstip, dstport, verdict, product, bytes_sent) "
+                        "VALUES (?, ?, ?, ?, '443', 'allow', 'paloalto', ?)", data)
 
 
 def findings(con, rid):
@@ -178,10 +205,13 @@ def main() -> int:
           f"vertical scans: 2+ distinct refused ports, never one port repeated ({findings(con, 'PAN-SCAN-1')})")
     check(matched.get("PAN-SCAN-1") == 15, f"their 10 + 3 + 2 refused rows ({matched.get('PAN-SCAN-1')})")
     s1 = rec["PAN-SCAN-1"]
-    check(s1["method"] == "evidence-line" and s1["members"] == 127 and s1["above"] == 0 and s1["minimum"] == 2,
-          f"line over 127 benign pairs (25 x 5 + 10.0.0.1's two category rows), p99 0 -> the 2-port minimum decides ({s1['members']}, {s1['above']})")
+    check(s1["method"] == "evidence-line" and s1["members"] == 179 and s1["above"] == 0 and s1["minimum"] == 2,
+          f"line over 179 benign pairs (25 x 5, 10.0.0.1's two category rows, 25 to the Q142 destination, "
+          f"10.0.1.1's beacon, 25 + 1 of the D1 data), p99 0 -> the 2-port minimum decides ({s1['members']}, {s1['above']})")
     check(findings(con, "PAN-SCAN-3") == {"203.0.113.8"},
           f"allowed after probing within the hour only - not 2 h later, not a retry ({findings(con, 'PAN-SCAN-3')})")
+    check("10.0.99.8" not in findings(con, "PAN-SCAN-1"),
+          "an internal client refused on three ports of an internet host is the policy, not a scan (Q139)")
     check(findings(con, "PAN-MAL-2") == {"10.0.0.1"} and matched.get("PAN-MAL-2") == 1,
           "malware category flagged, grayware not")
     pan = con.execute("SELECT count(*) FROM findings f JOIN raw_events r USING (row_id) "
@@ -205,6 +235,21 @@ def main() -> int:
     check(con.execute("SELECT count(*) FROM product_sessions_checkpoint s JOIN raw_events r USING (row_id) "
                       "WHERE r.action = 'log_update'").fetchone()[0] == 0,
           "Check Point's rules read no update log")
+    mal = {r[0] for r in con.execute("SELECT DISTINCT r.dstip FROM findings f JOIN raw_events r USING (row_id) "
+                                     "WHERE f.rid = 'PAN-MAL-1'").fetchall()}
+    check("198.51.100.221" in mal and "198.51.100.220" not in mal,
+          f"a beacon to a destination all 25 internal hosts reach is the organisation's; one alone is a beacon (Q142, {mal})")
+    left = {x["destination"] for x in rec["PAN-MAL-1"]["left_out"]}
+    check("198.51.100.220" in left and "198.51.100.221" not in left,
+          "the destinations left out are named on the line record")
+    check(findings(con, "PAN-DATA-1") == {"10.0.5.1"} and matched.get("PAN-DATA-1") == 3,
+          f"60 MB within half an hour to a destination one host reaches is flagged; 20 MB to one all 25 reach is not "
+          f"({findings(con, 'PAN-DATA-1')}, {matched.get('PAN-DATA-1')})")
+    r3001 = con.execute("SELECT count(*) FROM findings f JOIN raw_events r USING (row_id) "
+                        "WHERE f.rid = 'R3001' AND r.product = 'paloalto'").fetchone()[0]
+    check(r3001 == 0, "R3001 no longer runs on Palo Alto's rows (DATA-1 replaces it)")
+    check(rec["PAN-DATA-1"]["method"] == "evidence-line" and rec["PAN-DATA-1"]["minimum"] == 1_000_000,
+          f"the line from the pairs to common destinations, at least 1 MB ({rec['PAN-DATA-1'].get('members')} members)")
     check(findings(con, "R2002") == {"203.0.113.60"},
           f"the generic port scan runs only where no product rule replaces it ({findings(con, 'R2002')})")
     from app.services.ingest import products
@@ -227,7 +272,8 @@ def main() -> int:
     check(forti["authentication"]["status"] == forti["account-attacks"]["status"] == "n/a"
           and "event log" in forti["authentication"]["reason"],
           "sign-ins are not applicable on a traffic log, with the reason")
-    check(forti["data-apps"]["rules"] == ["R3001"], "data transfer: still the generic R3001 (Q70)")
+    check(forti["data-apps"]["rules"] == ["FGT-DATA-1"] and not forti["data-apps"]["generic"],
+          "data transfer: FortiGate's own DATA-1, not the generic R3001 (Q70)")
     check(findings(con, "FGT-SCAN-1") == {"203.0.113.61"}, f"vertical scan ({findings(con, 'FGT-SCAN-1')})")
     fgt_generic = con.execute("SELECT count(*) FROM findings f JOIN raw_events r USING (row_id) "
                               "WHERE r.product = 'fortigate' AND f.rid IN ('R2002', 'R2003', 'R2004', 'R2007', "

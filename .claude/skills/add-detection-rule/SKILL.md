@@ -58,9 +58,9 @@ tests/check_rule_meta.py` fails until the metadata exists and its
 techniques match the SQL - run it with the parity check.
 
 Current set (in-house; SigmaHQ's 1,492 high / critical Windows rules run beside them,
-`SIGMA-<uuid>`): **Palo Alto** PAN-SCAN-1..3, PAN-MAL-1..2, PAN-INTEL-1..3 · **Check Point**
-CP-SCAN-1..3, CP-MAL-1..2, CP-INTEL-1..3 (gotcha #62) · **FortiGate** FGT-SCAN-1..3, FGT-MAL-1,
-FGT-INTEL-1..3, over one row per session (gotcha #90) · **Linux / ESXi** LNX-BRUTE-1..4, LNX-AUTH-1,
+`SIGMA-<uuid>`): **Palo Alto** PAN-SCAN-1..3, PAN-MAL-1..2, PAN-INTEL-1..3, PAN-DATA-1 · **Check Point**
+CP-SCAN-1..3, CP-MAL-1..2, CP-INTEL-1..3, CP-DATA-1 (gotchas #62, #92) · **FortiGate** FGT-SCAN-1..3, FGT-MAL-1,
+FGT-INTEL-1..3, FGT-DATA-1, over one row per session (gotcha #90) · **Linux / ESXi** LNX-BRUTE-1..4, LNX-AUTH-1,
 ESX-BRUTE-1..4, ESX-AUTH-1 - the sign-in template (`rules_auth.py`, D19) on sshd's attempts (gotcha #91) · **Windows** WIN-BRUTE-1..3,
 WIN-AUTH-1 (gotcha #65), WIN-LAT-1..3, WIN-HOST-1..2 (gotcha #66), WIN-MAL-1, WIN-INTEL-1..2
 (gotcha #67), WIN-BRUTE-4, WIN-LAT-4 (gotcha #68), WIN-MAL-2 Defender detection, WIN-HOST-3 Defender
@@ -68,7 +68,8 @@ turned off (gotcha #76) · **generic** (every other product's rows; superseded o
 Check Point / FortiGate rows, and the sign-in ones on Windows / Linux / ESXi rows, gotchas #63, #91): R2000 brute-force burst · R2002
 port scan · R2003 service sweep · R2004 policy gap · R2005 spray (many sources, one account) ·
 R2006 multi-source logins within an hour · R2007 beaconing · R2008 login after brute force ·
-R2009 measured spray · R3001 large transfer (everywhere - no data-transfer rule yet) · R3002
+R2009 measured spray · R3001 large transfer (not on Palo Alto / Check Point / FortiGate rows since
+their DATA-1, gotcha #92) · R3002
 malware category · R3003-R3005 threat-intel matches. R1000-R1004, R2001, R3000 and R3006 left
 the set on 2026-10-20 (gotcha #56).
 
