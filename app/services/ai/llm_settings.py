@@ -2,11 +2,12 @@
 
 Like ARTEX's manager (the user, 2026-11-24: "อยากได้ตัวจัดการแบบ ARTEX", profiles chosen over a
 pool and retries): any number of profiles - a format (Ollama, OpenAI Chat Completions - OpenAI,
-Groq, LM Studio, vLLM, ... - or Anthropic; 2026-11-26), its base URL (blank: the format's own),
-its model, an optional API key, the context window, the answer's budget, thinking on or off - and
-one of them active. One model for both of the AI's uses: the review of
-suggestions (triage.py) and the report's Thai summary (report_summary.py). No profile active:
-`.env` decides, as before (config.LLM_PROVIDER and its OLLAMA_* / GROQ_*).
+Groq, LM Studio, vLLM, ... - or Anthropic; 2026-11-26), its base URL (blank: the format's own;
+an Ollama's is always typed), its model, an optional API key, the context window, the answer's
+budget, thinking on or off - and one of them active. One model for both of the AI's uses: the
+review of suggestions (triage.py) and the report's Thai summary (report_summary.py). No profile
+active: the AI is off, and says so (M-D9, the user, 2026-11-27: the AI moves to the cloud, none
+on this PC) - `.env` chose a model until then (the Ollama on this PC, or Groq).
 
 Where it lives (the user, 2026-11-24): in AUTH_DIR, beside users.json and session_secret, apart
 from customer data (gotcha #41). `llm/profiles.json` holds the profiles and their keys (read by
@@ -37,7 +38,8 @@ from ..store import hashchain
 # automatic). "openai" is any Chat Completions endpoint - OpenAI, Groq, OpenRouter, LM Studio, vLLM.
 KINDS = ("ollama", "openai", "anthropic")
 KIND_NAMES = {"ollama": "Ollama", "openai": "OpenAI (Chat Completions)", "anthropic": "Anthropic"}
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+# What a case records while no profile is active (triage.enqueue, the report summary, Review again).
+OFF_REASON = "no LLM profile is active - an admin makes one active on the LLM page"
 ANTHROPIC_VERSION = "2023-06-01"
 # Anthropic's answer budget when the profile sets none: the review's measured need, as Ollama's
 # (config.OLLAMA_MAX_COMPLETION_TOKENS) - not the 950 a per-minute output cap forced on Groq.
@@ -54,10 +56,9 @@ _ENDPOINT_SUFFIXES = {
 
 
 def default_base_url(kind: str) -> str:
-    """The base URL a format uses when none is typed: this PC's Ollama (config.OLLAMA_BASE_URL,
-    the Docker host), OpenAI's, Anthropic's."""
-    return {"ollama": config.OLLAMA_BASE_URL, "openai": "https://api.openai.com/v1",
-            "anthropic": "https://api.anthropic.com"}[kind]
+    """The base URL a format uses when none is typed: OpenAI's, Anthropic's - an Ollama has none
+    (""): it was the Ollama on this PC until 2026-11-27, and no AI runs here now (M-D10)."""
+    return {"ollama": "", "openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com"}[kind]
 
 
 def normalize_base_url(kind: str, raw: str | None) -> str:
@@ -65,6 +66,8 @@ def normalize_base_url(kind: str, raw: str | None) -> str:
     endpoint path (and Ollama's /v1) trimmed."""
     url = (raw or "").strip().rstrip("/")
     if not url:
+        if not default_base_url(kind):
+            raise Refused("an Ollama needs its URL - the server it runs on")
         return default_base_url(kind)
     trimmed = True
     while trimmed:
@@ -175,24 +178,16 @@ def _find(store: dict, pid: str) -> dict:
     return p
 
 
-def _env() -> dict:
-    """What `.env` chose (config.py), in a profile's shape."""
-    if config.LLM_PROVIDER == "ollama":
-        return {"id": None, "name": ".env", "kind": "ollama", "base_url": config.OLLAMA_BASE_URL,
-                "model": config.OLLAMA_MODEL, "api_key": "", "num_ctx": None, "max_tokens": None, "think": False}
-    return {"id": None, "name": ".env", "kind": "openai", "base_url": GROQ_BASE_URL, "model": config.GROQ_MODEL,
-            "api_key": config.GROQ_API_KEY, "num_ctx": None, "max_tokens": None, "think": False}
-
-
-def active() -> dict:
-    """The model in use: the active profile, else `.env`'s - with `source` ("profile" / "env"),
-    `remote`, and `provider` (what a review line and a report record beside the model)."""
+def active() -> dict | None:
+    """The model in use: the active profile, with `remote` and `provider` (what a review line
+    and a report record beside the model) - or None: no profile active, the AI is off (M-D9)."""
     store = _load()
     p = next((x for x in store["profiles"] if x["id"] == store.get("active")), None)
-    s = dict(p) if p else _env()
-    s["source"] = "profile" if p else "env"
+    if p is None:
+        return None
+    s = dict(p)
     s["remote"] = is_remote(s["base_url"])
-    s["provider"] = s["kind"] if p else config.LLM_PROVIDER
+    s["provider"] = s["kind"]
     return s
 
 
@@ -277,9 +272,12 @@ def public(p: dict) -> dict:
 
 
 def view() -> dict:
+    """The page: every profile, the active one's id and the one in use - None while the AI is
+    off, with the reason a case records."""
     store = _load()
+    s = active()
     return {"active": store.get("active"), "profiles": [public(p) for p in store["profiles"]],
-            "env": public(_env()), "in_use": public(active()) | {"source": active()["source"]}}
+            "in_use": public(s) if s else None, "off_reason": None if s else OFF_REASON}
 
 
 def history() -> list[dict]:
@@ -392,21 +390,23 @@ def delete(actor: str, pid: str) -> None:
         store = {"active": store.get("active"), "profiles": [dict(x) for x in store["profiles"]]}
         p = _find(store, pid)
         if store.get("active") == pid:
-            raise Conflict("this profile is active - make another one active, or use .env, first")
+            raise Conflict("this profile is active - make another one active, or turn the AI off, first")
         store["profiles"] = [x for x in store["profiles"] if x["id"] != pid]
         _write(store)
         _log({"actor": actor, "action": "deleted", "profile": pid, "name": p["name"], "model": p["model"]})
 
 
 def activate(actor: str, pid: str | None, confirm_remote: bool = False) -> dict:
-    """Make a profile the one in use (None: `.env`). Applies to the next model call."""
+    """Make a profile the one in use (None: none - the AI is off). Applies to the next model call."""
     with LOCK:
         store = _load()
         store = {"active": store.get("active"), "profiles": [dict(x) for x in store["profiles"]]}
         if pid is None:
+            was = next((x for x in store["profiles"] if x["id"] == store.get("active")), None)
             store["active"] = None
             _write(store)
-            _log({"actor": actor, "action": "use .env", "model": _env()["model"]})
+            _log({"actor": actor, "action": "turned the AI off",
+                  **({"profile": was["id"], "name": was["name"], "model": was["model"]} if was else {})})
         else:
             p = _find(store, pid)
             _confirm(p, confirm_remote)

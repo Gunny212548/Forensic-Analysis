@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  activateLlmProfile, createLlmProfile, deleteLlmProfile, getLlm, listLlmModels, testLlm, updateLlmProfile, useLlmEnv,
+  activateLlmProfile, createLlmProfile, deleteLlmProfile, getLlm, listLlmModels, testLlm, turnLlmOff, updateLlmProfile,
 } from '../api.js'
 import { ago, fmtNum, fmtTime } from '../format.js'
 import { ROLE_NAMES, useAccess } from '../permissions.js'
@@ -9,8 +9,9 @@ import { ROLE_NAMES, useAccess } from '../permissions.js'
  *  2026-11-24: "อยากได้ตัวจัดการแบบ ARTEX" - profiles, no pool or retry tab): a card per model
  *  profile, the active one starred, its health from its last test or call; a card opens its
  *  editor in a side sheet. One model for both of the AI's uses - explaining every suggestion
- *  and the report's Thai summary. No profile active: `.env`'s model. Activating a profile off
- *  this PC asks first: customer log lines would be sent there (the user: warn and confirm). */
+ *  and the report's Thai summary. No profile active: the AI is off - no AI runs on this PC
+ *  (M-D9, the user, 2026-11-27). Activating a profile off this PC asks first: customer log
+ *  lines would be sent there (the user: warn and confirm). */
 export default function Llm() {
   const { user, can, why } = useAccess()
   const isAdmin = can('account:manage')
@@ -84,27 +85,36 @@ export default function Llm() {
     <section className="page llm-page">
       {head}
 
-      <div className={`llm-inuse${data.in_use.remote ? ' llm-inuse-remote' : ''}`}>
-        <span className="llm-inuse-label">In use</span>
-        <strong className="mono">{data.in_use.model}</strong>
-        <span className="muted">{data.in_use.kind_name} · {data.in_use.host}</span>
-        {data.in_use.remote ? <span className="llm-tag llm-tag-remote">Off this PC</span>
-          : <span className="llm-tag">On this PC / network</span>}
-        <span className="muted">{data.active ? `profile "${data.in_use.name}"` : 'from .env - no profile active'}</span>
-        {data.active && (
+      {data.in_use ? (
+        <div className={`llm-inuse${data.in_use.remote ? ' llm-inuse-remote' : ''}`}>
+          <span className="llm-inuse-label">In use</span>
+          <strong className="mono">{data.in_use.model}</strong>
+          <span className="muted">{data.in_use.kind_name} · {data.in_use.host}</span>
+          {data.in_use.remote ? <span className="llm-tag llm-tag-remote">Off this PC</span>
+            : <span className="llm-tag">On this PC / network</span>}
+          <span className="muted">profile &quot;{data.in_use.name}&quot;</span>
           <button type="button" className="secondary llm-env" disabled={!!busy}
-                  onClick={() => act('env', useLlmEnv, `Back to .env's ${data.env.model}`)}>
-            Use .env ({data.env.model})
+                  title="No model is called until a profile is set active again"
+                  onClick={() => act('off', turnLlmOff, 'The AI is off - a case is processed without its explanations')}>
+            Turn the AI off
           </button>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="llm-inuse">
+          <span className="llm-inuse-label">In use</span>
+          <strong>None - the AI is off</strong>
+          <span className="muted">
+            A case is processed and its suggestions wait without an explanation; set a profile active, then Review again
+            on the task.
+          </span>
+        </div>
+      )}
 
       {asking && (
         <div className="llm-remote" role="alert">
           <strong>{asking.host} is not on this PC or its network.</strong> While &quot;{asking.name}&quot; is in use, every
           suggestion&apos;s log lines - addresses, accounts, computer names, commands - and the report&apos;s confirmed
-          events are sent to {asking.host} and kept under that provider&apos;s terms. Until now customer data has stayed
-          on this PC.
+          events are sent to {asking.host} and kept under that provider&apos;s terms.
           <div className="llm-remote-actions">
             <button type="button" onClick={() => activate(asking, true)} disabled={!!busy}>
               Send customer data to {asking.host} - use it
@@ -125,8 +135,8 @@ export default function Llm() {
         ))}
         {data.profiles.length === 0 && (
           <div className="llm-none">
-            No model profile yet - the AI uses <span className="mono">{data.env.model}</span> from .env. Click
-            &quot;+ Create&quot; to add the first one.
+            No model profile yet - the AI is off until one is created and set active. Click &quot;+ Create&quot; to add
+            the first one.
           </div>
         )}
       </div>
@@ -222,7 +232,7 @@ function ProfileCard({ p, active, busy, onOpen, onActivate, onDelete }) {
           </>
         ) : (
           <button type="button" className="secondary" disabled={active || !!busy} aria-label={`Delete ${p.name}`}
-                  title={active ? 'In use - make another one active, or use .env, first' : 'Delete this profile'}
+                  title={active ? 'In use - make another one active, or turn the AI off, first' : 'Delete this profile'}
                   onClick={stop(() => setSure(true))}>
             Delete
           </button>
@@ -237,12 +247,12 @@ function ProfileCard({ p, active, busy, onOpen, onActivate, onDelete }) {
  *  path (llm_settings.normalize_base_url), so a URL copied from ARTEX works as it is. */
 const KIND_LABEL = { ollama: 'Ollama', openai: 'OpenAI', anthropic: 'Anthropic' }
 const KIND_HINT = {
-  ollama: 'On this PC, or behind a URL',
+  ollama: 'On a server, behind its URL',
   openai: 'Chat Completions: OpenAI, Groq, OpenRouter, LM Studio',
   anthropic: 'Claude, Messages API',
 }
 const URL_HINT = {
-  ollama: 'Blank: the Ollama on this PC. A URL ending in /v1 or /api/chat (as ARTEX writes it) works - the path is trimmed.',
+  ollama: 'Required: the server it runs on. A URL ending in /v1 or /api/chat (as ARTEX writes it) works - the path is trimmed.',
   openai: 'Blank: OpenAI. For Groq, OpenRouter or a local server paste its URL - a trailing /chat/completions is trimmed.',
   anthropic: 'Blank: Anthropic’s API. A URL ending in /v1/messages works - the path is trimmed.',
 }
@@ -337,9 +347,9 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
               ))}
             </div>
             <div className="up-field">
-              <label htmlFor="llm-url">Base URL <span className="cell-sub">(optional)</span></label>
+              <label htmlFor="llm-url">Base URL {defaultUrl && <span className="cell-sub">(optional)</span>}</label>
               <input id="llm-url" type="text" className="mono" value={f.base_url} onChange={set('base_url')}
-                     placeholder={defaultUrl} spellCheck={false} />
+                     placeholder={defaultUrl || 'https://ollama.example.com'} spellCheck={false} />
               <span className="field-hint">{URL_HINT[f.kind]}</span>
             </div>
             <div className="up-field">

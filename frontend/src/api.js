@@ -476,7 +476,7 @@ export function reportFileUrl(companyId, projectId, name) {
 }
 
 /** The LLM page (docs/specs/manage_llm.md, gotcha #89): the model profiles, which is active,
- *  .env's model, the change log. A key is sent, never received. */
+ *  none while the AI is off, the change log. A key is sent, never received. */
 export async function getLlm() {
   return jsonOrThrow(await fetch('/api/llm'), 'Could not load the model profiles')
 }
@@ -496,6 +496,7 @@ export const deleteLlmProfile = (id) => llmCall('DELETE', `/profiles/${encodeURI
 /** A 409 for a profile off this PC without `confirm` - customer data would leave it. */
 export const activateLlmProfile = (id, confirm) =>
   llmCall('POST', `/profiles/${encodeURIComponent(id)}/activate`, { confirm_remote: !!confirm }, 'Could not set it active')
-export const useLlmEnv = () => llmCall('POST', '/use-env', null, "Could not go back to .env's model")
+/** No profile active: the AI is off (M-D9). */
+export const turnLlmOff = () => llmCall('POST', '/off', null, 'Could not turn the AI off')
 export const testLlm = (body) => llmCall('POST', '/test', body, 'Could not test the connection')
 export const listLlmModels = (body) => llmCall('POST', '/models', body, 'Could not list the models')

@@ -212,13 +212,16 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
         // A case processed before the review ran in the background has no `ai_review`: shown
         // as stopped when suggestions lack advice, so Review again is offered for it too.
         const a = data.ai_review || (missing ? { status: 'failed', total: (data.findings || []).length } : null)
-        if (!a || !(a.status === 'failed' || (a.status === 'done' && missing > 0))) return null
+        // 'off': no LLM profile was active when the case was ready (docs/specs/manage_llm.md M-D9) -
+        // said with its reason, and Review again sends it once one is.
+        const short = a && (a.status === 'failed' || a.status === 'off' || (a.status === 'done' && missing > 0))
+        if (!short || !missing) return null
+        const why = a.status === 'off' ? a.reason : (a.error || a.reason)
         return (
           <div className="rv-chain rv-chain-warn">
-            {(a.status === 'failed' || (a.status === 'done' && missing > 0)) &&
-              `AI explanation on ${(a.total ?? 0) - missing} of ${a.total ?? '?'} suggestions; ${missing} without one` +
-                (a.error ? ` (${a.error})` : '') + '.'}
-            {(a.status === 'failed' || (a.status === 'done' && missing > 0)) && can('case:reprocess') && (
+            {`AI explanation on ${(a.total ?? 0) - missing} of ${a.total ?? '?'} suggestions; ${missing} without one` +
+              (why ? ` (${why})` : '') + '.'}
+            {can('case:reprocess') && (
               <button type="button" className="rv-btn" style={{ marginLeft: 8 }} disabled={aiBusy} onClick={reviewAgain}>
                 {aiBusy ? 'Starting...' : 'Review again'}
               </button>
