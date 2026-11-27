@@ -276,7 +276,8 @@ numbers recorded before that date and both moves are deliberate:
 threat-intel rule of gotcha #17, which postdates the original figure -
 and since the feed refresh of 2026-10-14 it is 14832 (R3004 318).
 
-The corpus behind the baseline: **98 cases / 819,197 rows / 4,029 flagged** from
+The corpus behind the baseline: **98 cases / 819,197 rows / 4,008 flagged** since 2026-11-27 (4,029 before:
+the ESXi auth.log -16 and KM23 -5, gotcha #91) from
 `d:\forensic system\Logtest` (67 distinct names; measured 2026-11-16 on the dev container,
 PARITY OK, and reconciled by md5 against the baseline's own entries for those files, which
 sum to the same - the 988,818 rows written here before was not reproduced), plus the Check

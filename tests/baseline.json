@@ -1313,11 +1313,12 @@
   "rules": {}
  },
  "KM23_ITSupport_InteractiveSignIns_2026-06-04_2026-06-11.csv": {
-  "flagged": 38,
+  "flagged": 33,
   "md5": "ffc6a9e77de9b10124b12e79baafd8c3",
   "rows": 91,
   "rules": {
-   "R2005": 14,
+   "ENT-BRUTE-3": 2,
+   "R2005": 9,
    "R2006": 24
   }
  },
@@ -2116,11 +2117,11 @@
  },
  "Search_Report-2026_10_21-10_23_21_869.csv": [
   {
-   "flagged": 66,
+   "flagged": 60,
    "md5": "dc301d76bad6e32f5a5a89a4c30ed672",
    "rows": 20000,
    "rules": {
-    "CP-INTEL-2": 9,
+    "CP-INTEL-2": 3,
     "CP-SCAN-1": 25,
     "CP-SCAN-2": 30,
     "R3001": 2
@@ -2822,13 +2823,13 @@
   }
  },
  "auth.log": {
-  "flagged": 58,
+  "flagged": 42,
   "md5": "884c2572a65a72b413af840f1dfe8998",
   "rows": 776,
   "rules": {
-   "R2000": 32,
-   "R2005": 34,
-   "R2008": 24
+   "ESX-AUTH-1": 15,
+   "ESX-BRUTE-1": 26,
+   "ESX-BRUTE-3": 24
   }
  },
  "azure_ad_distributed_spray.jsonl": {
@@ -2842,8 +2843,7 @@
   "md5": "8cf574a029823ea89ebbfb3a87027816",
   "rows": 31,
   "rules": {
-   "R2000": 31,
-   "R2009": 31
+   "ENT-BRUTE-2": 31
   }
  },
  "babyshark_mimikatz_powershell.evtx": {
@@ -3935,9 +3935,9 @@
   "md5": "8f27bc39aa9b21498601f0595a262ad8",
   "rows": 19,
   "rules": {
-   "R2000": 8,
-   "R2008": 1,
-   "R2009": 11
+   "LNX-AUTH-1": 1,
+   "LNX-BRUTE-1": 8,
+   "LNX-BRUTE-2": 11
   }
  },
  "nightfall-firewall-nested.jsonl.gz": [
