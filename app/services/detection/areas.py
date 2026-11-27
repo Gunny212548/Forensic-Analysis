@@ -38,8 +38,9 @@ AREAS: list[dict] = [
               "and run, NTLM logons without Kerberos",
      "rids": ("WIN-LAT-1", "WIN-LAT-2", "WIN-LAT-3", "WIN-LAT-4")},
     {"id": "host-activity", "name": "Host activity",
-     "about": "Credential theft on a host: Kerberoasting, LSASS dumped; Defender turned off or tampered with",
-     "rids": ("WIN-HOST-1", "WIN-HOST-2", "WIN-HOST-3")},
+     "about": "Credential theft on a host: Kerberoasting, LSASS dumped; Defender turned off or tampered with; "
+              "the Security log cleared by the session that set something up",
+     "rids": ("WIN-HOST-1", "WIN-HOST-2", "WIN-HOST-3", "WIN-HOST-4")},
     {"id": "threat-intel", "name": "Threat intelligence",
      "about": "Traffic to or from addresses on the threat-intel feeds",
      "rids": ("R3003", "R3004", "R3005", "PAN-INTEL-1", "PAN-INTEL-2", "PAN-INTEL-3",

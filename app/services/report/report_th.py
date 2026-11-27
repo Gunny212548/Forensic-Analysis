@@ -103,6 +103,7 @@ RULE = {
     "WIN-HOST-1": "Windows: การขอตั๋ว Kerberos เพื่อเจาะรหัสผ่านบัญชีบริการ",
     "WIN-HOST-2": "Windows: อ่านหน่วยความจำ LSASS แล้วเขียนไฟล์",
     "WIN-HOST-3": "Windows: Microsoft Defender ถูกปิดหรือถูกแก้ไขค่า",
+    "WIN-HOST-4": "Windows: ล้าง Security log โดย session เดียวกับที่สร้าง service, task หรือบัญชี",
     "WIN-MAL-1": "Windows: โปรแกรมติดต่อออกไปภายนอกเป็นจังหวะสม่ำเสมอ",
     "WIN-MAL-2": "Windows: Microsoft Defender ตรวจพบภัยคุกคาม",
     "WIN-INTEL-1": "Windows: การเชื่อมต่อไปยังที่อยู่อันตรายที่รู้จัก",
