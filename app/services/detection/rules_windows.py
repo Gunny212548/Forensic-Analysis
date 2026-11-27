@@ -634,12 +634,44 @@ RULES += [
                ['T1685'], o.host, ''
         FROM off o JOIN facts f USING (row_id)
     """),
+    # P2 indicator removal after setup (T1070 DET0184 AN0520: "deleting or modifying logs ... that
+    # follow suspicious process activity or elevated access escalation"; mutable "within X mins
+    # after persistence/setup activities" - no X given). Linked by the session, not a clock (W-D2):
+    # a 1102 "The audit log was cleared" names its SubjectLogonId, as do a 4697 service installed,
+    # a 4698 scheduled task created and a 4720 user account created (Microsoft's templates). The
+    # same session on the same host set something up, then cleared the log. A lone 1102 is
+    # SigmaHQ's ("Security Eventlog Cleared", W-D1); 104 (another log cleared) names no session.
+    # SYSTEM's and the other shared sessions are left out - every service runs in them.
+    ("WIN-HOST-4", f"""
+        INSERT INTO findings
+        WITH ev AS (
+          SELECT e.row_id, e.ts, {HOST} AS host, w.event_id, lower(trim(w.data['SubjectLogonId'])) AS lid,
+                 {_account("w.data['SubjectUserName']")} AS account,
+                 coalesce(w.data['ServiceName'], w.data['TaskName'], w.data['TargetUserName']) AS what
+          FROM product_events e JOIN win_events w USING (row_id)
+          WHERE e.ts IS NOT NULL AND ((w.event_id = 1102 AND w.channel = 'Security')
+                OR (w.provider = '{SECURITY}' AND w.event_id IN (4697, 4698, 4720)))),
+        s AS (SELECT * FROM ev WHERE lid IS NOT NULL AND lid NOT IN {SYSTEM_SESSIONS}),
+        pairs AS (SELECT c.row_id AS crow, p.row_id AS prow, c.host, c.account, p.event_id AS setup, p.what
+                  FROM s c JOIN s p ON c.event_id = 1102 AND p.event_id IN (4697, 4698, 4720)
+                                   AND p.host = c.host AND p.lid = c.lid AND p.ts <= c.ts),
+        r AS (SELECT crow AS row_id, crow FROM pairs UNION SELECT prow, crow FROM pairs)
+        SELECT r.row_id, 'WIN-HOST-4', NULL,
+               'Security log cleared on ' || any_value(p.host) || ' by ' || coalesce(any_value(p.account), '?') ||
+               ', the session that first ' ||
+               string_agg(DISTINCT CASE p.setup WHEN 4697 THEN 'installed service ' WHEN 4698 THEN 'created task '
+                                                ELSE 'created account ' END || coalesce(p.what, '?'), ', ') ||
+               ' (one logon session)',
+               ['T1070.001'], '', coalesce(any_value(p.account), '')
+        FROM r JOIN pairs p ON p.crow = r.crow
+        GROUP BY r.row_id
+    """),
 ]
 
 # The rules that name their finding's entity - what each decided on (docs/specs/finding_entities.md
 # E-D1): a source, an account, or both; WIN-MAL-1 / WIN-INTEL-1 are one process on one host and
 # keep the row's own. Defender's rules name the host it ran on (and the detection's account).
-ENTITY = ("WIN-BRUTE-1", "WIN-BRUTE-2", "WIN-BRUTE-3", "WIN-BRUTE-4", "WIN-AUTH-1", "WIN-LAT-1",
+ENTITY = ("WIN-BRUTE-1", "WIN-BRUTE-2", "WIN-BRUTE-3", "WIN-BRUTE-4", "WIN-AUTH-1", "WIN-LAT-1", "WIN-HOST-4",
           "WIN-LAT-2", "WIN-LAT-3", "WIN-LAT-4", "WIN-HOST-1", "WIN-HOST-2", "WIN-INTEL-2",
           "WIN-MAL-2", "WIN-HOST-3")
 # WIN-AUTH-1 reads the attempts the BRUTE rules' preparation built, and their findings.
@@ -652,7 +684,7 @@ LEVEL = {"WIN-BRUTE-1": "medium", "WIN-BRUTE-2": "medium", "WIN-BRUTE-3": "mediu
          "WIN-HOST-1": "high", "WIN-HOST-2": "high", "WIN-MAL-1": "high", "WIN-INTEL-1": "high",
          "WIN-INTEL-2": "medium",
          # Story 5f: high; a finding the event itself lowers writes medium (rules.apply_rules).
-         "WIN-MAL-2": "high", "WIN-HOST-3": "high"}
+         "WIN-MAL-2": "high", "WIN-HOST-3": "high", "WIN-HOST-4": "high"}
 LABELS = {"WIN-BRUTE-1": "password guessing", "WIN-BRUTE-2": "password spray",
           "WIN-BRUTE-3": "distributed guessing", "WIN-BRUTE-4": "low-and-slow guessing",
           "WIN-AUTH-1": "login after failures",
@@ -660,7 +692,8 @@ LABELS = {"WIN-BRUTE-1": "password guessing", "WIN-BRUTE-2": "password spray",
           "WIN-LAT-3": "NTLM without Kerberos", "WIN-LAT-4": "file copied to admin share, then run",
           "WIN-HOST-1": "Kerberoasting", "WIN-HOST-2": "LSASS dump",
           "WIN-MAL-1": "beaconing", "WIN-INTEL-1": "known-bad destination", "WIN-INTEL-2": "known-bad sign-in source",
-          "WIN-MAL-2": "Defender detection", "WIN-HOST-3": "Defender turned off"}
+          "WIN-MAL-2": "Defender detection", "WIN-HOST-3": "Defender turned off",
+          "WIN-HOST-4": "log cleared after setup"}
 # The sign-in and beaconing rules count in their generic twins' family (R2), the feed matches in R3's;
 # a host behaviour has none to share, nor has Defender's verdict - its own evidence (AV).
 FAMILY = {r: ("AV" if r == "WIN-MAL-2" else

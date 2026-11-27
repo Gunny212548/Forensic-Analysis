@@ -358,8 +358,9 @@ def main() -> int:
     check({"WIN-BRUTE-1", "WIN-BRUTE-2", "WIN-BRUTE-3"} <= set(w.get("account-attacks", {}).get("rules", [])),
           "Brute force on Windows runs the WIN rules")
     check(set(w.get("lateral-movement", {}).get("rules", [])) == {"WIN-LAT-1", "WIN-LAT-2", "WIN-LAT-3", "WIN-LAT-4"}
-          and set(w.get("host-activity", {}).get("rules", [])) == {"WIN-HOST-1", "WIN-HOST-2", "WIN-HOST-3"},
-          "the two host areas run the 5b rules (and 5f's WIN-HOST-3)")
+          and set(w.get("host-activity", {}).get("rules", [])) == {"WIN-HOST-1", "WIN-HOST-2", "WIN-HOST-3",
+                                                                   "WIN-HOST-4"},
+          "the two host areas run the 5b rules (and 5f's WIN-HOST-3, P2's WIN-HOST-4)")
     lat2 = con.execute("SELECT count(DISTINCT descr) FROM findings WHERE rid = 'WIN-LAT-2' "
                        "AND descr LIKE '%Zabbix%'").fetchone()[0]
     check(lat2 == 4, f"the agent rollout to 4 servers is found - a benign true positive for the analyst ({lat2})")

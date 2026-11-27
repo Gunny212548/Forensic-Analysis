@@ -952,6 +952,29 @@ RULE_META.update({
     },
 })
 
+RULE_META["WIN-HOST-4"] = {
+    "id": "3fb9a1bf-de47-467e-be0b-ca3d117fad1d",
+    "title": "Windows: Security log cleared by the session that set something up",
+    "status": "experimental",
+    "techniques": ["T1070.001"],
+    "category": None, "log_sources": WINDOWS_SOURCES,
+    "falsepositives": ["An administrator who installs a service, then clears the log in the same session (a "
+                       "build or imaging script)"],
+    "ads": {
+        "goal": "Detect indicator removal after setup: the session that installed a service, created a task or an "
+                "account then cleared the Security log (T1070 DET0184 AN0520).",
+        "strategy": "A 1102 (The audit log was cleared) and an earlier 4697 / 4698 / 4720 on the same host with the "
+                    "same SubjectLogonId - one logon session, no window (W-D2; AN0520's TimeWindow has no value). "
+                    "SYSTEM's and the other shared sessions left out. A lone 1102 is SigmaHQ's rule (W-D1).",
+        "technical_context": "Needs the Security log's 1102 and 4697 / 4698 / 4720 with their SubjectLogonId "
+                             "(Microsoft's event templates, app/data/windows). 104 (another log cleared) names no session.",
+        "blind_spots": "A clear from another session (a second logon of the same account); a log cleared by "
+                       "wevtutil under SYSTEM; persistence set by registry or WMI (no Security event).",
+        "validation": "Synthetic: tests/check_windows_host4.py (one session set up, then cleared; five look-alikes not).",
+        "response": "High: the session's other actions are the evidence left - read them on the timeline.",
+    },
+}
+
 # OpenSSH sign-ins (rules_linux.py, rules_esxi.py; D19): the Windows sign-in rules' method on sshd's
 # attempts (rules_auth.sshd_attempts). Measured 2026-11-27 on tests/gen_usecase.py's nightfall-auth.log
 # and the real ESXi auth.log (776 lines).

@@ -64,7 +64,7 @@ FGT-INTEL-1..3, FGT-DATA-1, over one row per session (gotcha #90) · **Linux / E
 ESX-BRUTE-1..4, ESX-AUTH-1 - the sign-in template (`rules_auth.py`, D19) on sshd's attempts (gotcha #91) · **Windows** WIN-BRUTE-1..3,
 WIN-AUTH-1 (gotcha #65), WIN-LAT-1..3, WIN-HOST-1..2 (gotcha #66), WIN-MAL-1, WIN-INTEL-1..2
 (gotcha #67), WIN-BRUTE-4, WIN-LAT-4 (gotcha #68), WIN-MAL-2 Defender detection, WIN-HOST-3 Defender
-turned off (gotcha #76) · **generic** (every other product's rows; superseded on Palo Alto /
+turned off (gotcha #76), WIN-HOST-4 log cleared by the session that set something up (story 5h) · **generic** (every other product's rows; superseded on Palo Alto /
 Check Point / FortiGate rows, and the sign-in ones on Windows / Linux / ESXi rows, gotchas #63, #91): R2000 brute-force burst · R2002
 port scan · R2003 service sweep · R2004 policy gap · R2005 spray (many sources, one account) ·
 R2006 multi-source logins within an hour · R2007 beaconing · R2008 login after brute force ·
