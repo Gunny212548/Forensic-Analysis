@@ -30,8 +30,8 @@ AREAS: list[dict] = [
      "rids": ("R2007", "R3002", "PAN-MAL-1", "PAN-MAL-2", "CP-MAL-1", "CP-MAL-2", "FGT-MAL-1",
               "WIN-MAL-1", "WIN-MAL-2")},
     {"id": "data-apps", "name": "Data transfer",
-     "about": "Large outbound transfers",
-     "rids": ("R3001",)},
+     "about": "Large outbound transfers; data sent to a destination few internal hosts reach",
+     "rids": ("R3001", "PAN-DATA-1", "CP-DATA-1", "FGT-DATA-1")},
     # Host areas (docs/specs/windows_rules.md W-D3, Q83): what a host's own log shows.
     {"id": "lateral-movement", "name": "Lateral movement",
      "about": "Uncommon RDP followed by commands, remote services and tasks, files copied to admin shares "

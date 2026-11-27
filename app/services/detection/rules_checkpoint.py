@@ -33,7 +33,17 @@ from . import rules_firewall
 from .rules import NON_PUBLIC_IPV4_RE
 
 PRODUCT = "checkpoint"
-_SHARED = rules_firewall.build(PRODUCT, "CP", service="coalesce(dstport, app)", unit="services")
+# A Log Exporter connection's bytes are on its update logs (the first record has none): a connection's
+# bytes are the most any record of its loguid carries (gotcha #59). A SmartConsole row has no loguid -
+# its own column.
+_LOGUID = "regexp_extract(raw, 'loguid:\"*(\\{[^}]*\\})', 1)"
+_BYTES = f"""
+    SELECT e.row_id, coalesce(b.bytes, e.bytes_sent) AS bytes
+    FROM product_events e
+    LEFT JOIN (SELECT {_LOGUID} AS lu, max(bytes_sent) AS bytes FROM raw_events
+               WHERE product = 'checkpoint' AND {_LOGUID} <> '' GROUP BY 1) b ON b.lu = {_LOGUID.replace("raw", "e.raw")}
+"""
+_SHARED = rules_firewall.build(PRODUCT, "CP", service="coalesce(dstport, app)", unit="services", bytes_sql=_BYTES)
 
 # One row per connection (D17, gotcha #90): a Log Exporter connection's later update logs share its
 # `loguid` and are `log_update` rows with no verdict (checkpoint_le.py, Log Exporter guide Appendix

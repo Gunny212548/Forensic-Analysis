@@ -2117,14 +2117,14 @@
  },
  "Search_Report-2026_10_21-10_23_21_869.csv": [
   {
-   "flagged": 60,
+   "flagged": 117,
    "md5": "dc301d76bad6e32f5a5a89a4c30ed672",
    "rows": 20000,
    "rules": {
+    "CP-DATA-1": 59,
     "CP-INTEL-2": 3,
     "CP-SCAN-1": 25,
-    "CP-SCAN-2": 30,
-    "R3001": 2
+    "CP-SCAN-2": 30
    }
   },
   {
@@ -3151,12 +3151,10 @@
   }
  },
  "dst10-8-2-37.csv": {
-  "flagged": 82,
+  "flagged": 0,
   "md5": "d0aa0e05e1b09d5ab0099f97d0b20fdb",
   "rows": 5120,
-  "rules": {
-   "R3001": 82
-  }
+  "rules": {}
  },
  "dst10-8-3-215.csv": {
   "flagged": 0,
@@ -3255,11 +3253,11 @@
   }
  },
  "eventlog-analyzer-search-export.csv": {
-  "flagged": 2,
+  "flagged": 1,
   "md5": "e1b7ff6a5d147122ba92e7970240661a",
   "rows": 10,
   "rules": {
-   "R3001": 2
+   "CP-DATA-1": 1
   }
  },
  "evtx_data.csv": {
@@ -3655,12 +3653,10 @@
   "rules": {}
  },
  "log_10_.csv": {
-  "flagged": 103,
+  "flagged": 0,
   "md5": "436b6d03d628b915f92cf7f3f4f80120",
   "rows": 7467,
-  "rules": {
-   "R3001": 103
-  }
+  "rules": {}
  },
  "log_11_.csv": {
   "flagged": 0,
@@ -3759,30 +3755,27 @@
   }
  },
  "log_25_.csv": {
-  "flagged": 93,
+  "flagged": 92,
   "md5": "e1af82c59a4860617421aaad052f01c3",
   "rows": 1941,
   "rules": {
-   "PAN-INTEL-2": 92,
-   "R3001": 1
+   "PAN-INTEL-2": 92
   }
  },
  "log_26_.csv": {
-  "flagged": 93,
+  "flagged": 92,
   "md5": "e1af82c59a4860617421aaad052f01c3",
   "rows": 1941,
   "rules": {
-   "PAN-INTEL-2": 92,
-   "R3001": 1
+   "PAN-INTEL-2": 92
   }
  },
  "log_27_.csv": {
-  "flagged": 74,
+  "flagged": 73,
   "md5": "9fce9f35e55bd14bb300d728f3c10659",
   "rows": 1178,
   "rules": {
-   "PAN-INTEL-2": 73,
-   "R3001": 1
+   "PAN-INTEL-2": 73
   }
  },
  "log_28_.csv": {
@@ -3971,9 +3964,9 @@
   "md5": "1576144a3f04ddd89990a7242c376438",
   "rows": 26,
   "rules": {
+   "PAN-DATA-1": 3,
    "PAN-MAL-2": 1,
-   "PAN-SCAN-1": 15,
-   "R3001": 2
+   "PAN-SCAN-1": 15
   }
  },
  "nightfall-firewall.json": {
@@ -3981,9 +3974,9 @@
   "md5": "56e8d58d9035f0582ffd4611e167c631",
   "rows": 26,
   "rules": {
+   "PAN-DATA-1": 3,
    "PAN-MAL-2": 1,
-   "PAN-SCAN-1": 15,
-   "R3001": 2
+   "PAN-SCAN-1": 15
   }
  },
  "panache_sysmon_vs_EDRTestingScript.evtx": {
@@ -5414,20 +5407,20 @@
   "rules": {}
  },
  "src10-8-2-37.csv": {
-  "flagged": 2,
+  "flagged": 46,
   "md5": "af57501854c1ceb0ad72723adb8f71a9",
   "rows": 8702,
   "rules": {
-   "R3001": 2
+   "PAN-DATA-1": 46
   }
  },
  "src10-8-3-215.csv": {
-  "flagged": 1175,
+  "flagged": 1316,
   "md5": "386d3134becb5c4923bc8a4b576459fe",
   "rows": 25579,
   "rules": {
-   "PAN-MAL-1": 1167,
-   "R3001": 8
+   "PAN-DATA-1": 149,
+   "PAN-MAL-1": 1167
   }
  },
  "storagerm.log": {

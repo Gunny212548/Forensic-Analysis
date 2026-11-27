@@ -108,7 +108,9 @@ def main() -> int:
           f"9 records, 1 row that is not one, 7 connections, 2 update logs ({le})")
     check(verdicts == {"allow": 2, "drop": 1, "reject": 1, "block": 1, "detect": 1, "log_update": 2, "-": 2},
           f"one verdict per connection; Key Install and the non-record carry none ({verdicts})")
-    check(matched == {"R3001": 2}, f"R3001 on the two update rows that carry > 50 MB ({matched})")
+    # The two update rows carrying > 50 MB are one connection's (gotcha #92): CP-DATA-1 flags that
+    # connection once, on its own record; R3001, which flagged each update row, no longer runs here.
+    check(matched == {"CP-DATA-1": 1}, f"one connection's transfer, once (CP-DATA-1; R3001 had 2 rows) ({matched})")
     events = {e["row_id"]: e for e in db.list_raw(m["case_id"], 20, 0)}
     check(events[0]["ts"].startswith("2026-10-21 10:23:08") and events[0]["ts_raw"] == "1792552988",
           f"epoch seconds -> GMT+7 ({events[0]['ts']})")

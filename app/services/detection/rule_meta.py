@@ -738,6 +738,35 @@ RULE_META["CP-MAL-2"] = {
     },
 }
 
+# D1 data transfer (P6, Q70; rules_firewall.py): per firewall product.
+for _prefix, _name, _sources in (("PAN", "Palo Alto", PALOALTO_SOURCES), ("CP", "Check Point", CHECKPOINT_SOURCES)):
+    RULE_META[f"{_prefix}-DATA-1"] = {
+        "id": {"PAN": "4bee9d1d-f221-4247-b9c8-f05a26513d17", "CP": "ad8a9b70-5dbe-4004-b9e0-9042e25c50b2"}[_prefix],
+        "title": f"{_name}: data sent to a rare destination",
+        "status": "experimental",
+        "techniques": ["T1041"],
+        "category": "firewall", "log_sources": _sources,
+        "falsepositives": ["A backup or sync to a service few hosts use (a new vendor, a personal cloud account the "
+                           "policy allows)", "A software update mirror reached by one server"],
+        "ads": {
+            "goal": "Detect an internal host sending an uncommon volume to a destination few internal hosts reach "
+                    "(behaviour D1; T1041 DET0348 AN0988, T1048 DET0131 AN0367).",
+            "strategy": "Bytes sent per (internal source, public destination) within any hour (a sliding window). "
+                        "The line is twice the 99th percentile of the most any pair to a destination more than 2% "
+                        "of the internal hosts reach sent in an hour (D16; Q70's legitimate members); flagged when a "
+                        "pair to a destination no more than 2% of them reach (RITA's rare prevalence, Q70) passes it "
+                        "and 1 MB (AN0988's example).",
+            "technical_context": "Needs source, destination, bytes sent and time. One row per connection "
+                                 "(rules.PRODUCT_CONNECTIONS); Check Point's bytes are on its update logs.",
+            "blind_spots": "Exfiltration to a service many hosts use (T1567 to OneDrive / Google Drive) - by design "
+                           "the popular destinations are the line; a transfer slower than the line per hour.",
+            "validation": "Lotus Check Point quarter (tests/gen_checkpoint_quarter.py): the I2 exfiltration to MEGA "
+                          "(4,989 MB in an hour, one host) flagged, none of the 14 large uploads to common services "
+                          "(57-66 hosts) - R3001 flagged all 15. tests/check_firewall_rules.py.",
+            "response": "Medium: read what else the source did; the destination's own name is no proof either way.",
+        },
+    }
+
 # FortiGate (rules_fortigate.py, story 7; gotcha #90): the shared firewall rules on FortiGate
 # traffic-log rows counted one row per session - FortiOS repeats a long session in statistics logs
 # (message 20). Measured on a customer's FortiGate-200F traffic log (480,298 rows, 2026-03-02
@@ -755,6 +784,7 @@ _FORTIGATE = {
     "INTEL-1": "cc07a078-7f52-4944-bbe1-0866e68721b5",
     "INTEL-2": "9a10cb6d-a287-4a12-9554-d83ea11d9dd2",
     "INTEL-3": "129c9d7e-9bd3-48a5-9e93-d16a993aed89",
+    "DATA-1": "9459b532-6917-431e-b454-9866988246c9",
 }
 # What the customer's file gave each rule (gotcha #90); synthetic cases in tests/check_firewall_rules.py.
 FORTIGATE_VALIDATION: dict[str, str] = {
@@ -764,14 +794,15 @@ FORTIGATE_VALIDATION: dict[str, str] = {
               "them later had an allowed session to a host they had probed. The generic R2002 (10 refused "
               "ports over the whole file) had 93 sources. Second file (09:18-10:22, 1,000,173 rows): 286 scanners.",
     "SCAN-1": "Customer file: line above 6 ports (2 x the 99th percentile of 6,363 benign pairs), 58 "
-              "pairs; the generic R2002 / R2003 had 93 / 47 sources. Second file: 102 sources - 71 external, and 30 "
-              "internal clients refused at public hosts on 443 / 80 / AnyDesk / TeamViewer ports (Q139).",
+              "pairs; the generic R2002 / R2003 had 93 / 47 sources. Second file: 75 sources (102 before Q139 left "
+              "out 30 internal clients refused at public hosts on 443 / 80 / AnyDesk / TeamViewer ports).",
     "SCAN-3": "Customer file: line 0 (the 6,363 benign pairs' 99th percentile), minimum 2 refused ports in "
-              "the hour before: 12 pairs; the generic R2004 (allowed despite 20 blocks over the file) had 173. "
-              "Second file: 14 (R2004 153).",
+              "the hour before: 11 pairs; the generic R2004 (allowed despite 20 blocks over the file) had 173. "
+              "Second file: 7 (R2004 153); no internal -> public pair since Q139.",
     "MAL-1": "Customer file: 177 (source, destination) pairs over the sessions; the generic R2007 over the "
              "rows had 243 - 66 more, from long sessions' statistics logs about every 135 s. Second file "
-             "(working hours): 52 against R2007's 432.",
+             "(working hours): 52 against R2007's 432. A destination more than half the internal hosts reach is "
+             "left out (Q142) - none on either file.",
 }
 for _suffix, _uuid in _FORTIGATE.items():
     _pan = RULE_META[f"PAN-{_suffix}"]
