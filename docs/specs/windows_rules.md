@@ -399,6 +399,14 @@ quarter, unchanged. Parity. Kinnaree and Lotus re-scored, reported as a measurem
   and the other shared sessions (`SYSTEM_SESSIONS`) left out. A lone 1102 stays SigmaHQ's "Security
   Eventlog Cleared" (W-D1). 104 (another log cleared) names a user and a process, no session - not read.
   Tested on synthetic events (`tests/check_windows_host4.py`); measured on EVTX-ATTACK-SAMPLES (below).
+- **W-D19 (P7)** - a fact, not a filter: WIN-LAT-2 / WIN-LAT-4 say on how many days of the evidence the
+  account signed in from the finding's source (two or more; `rules_windows._PAIR_DAYS`, any logon type).
+  Hopper (Ho et al., USENIX Security 2021, §6.1) flags a path where the actor uses credentials that are not
+  their own. Tried first as a filter (leave out a pair seen on two days or more): Mekong's rollouts from
+  adm.it's workstation went (47 days, 23 btp rows) and the blind quarter's PDQ (3 days, 8 look-alike rows),
+  but so did **K10** - pass-the-hash as administrator from APP01, which K8 / K9 had used a week before (2
+  days). No line between 2 and 3 days is the evidence's - it would be fitted to an answer key already read
+  (gotcha #70) - so the analyst gets the count and decides.
 - **Q143 - a host that stops logging** (open). DET0184 has no analytic for the absence of logs, and no
   document read gives one; D15 already lists each evidence item's gaps (days with no event). A rule would
   be an internal method - e.g. a host whose events stop for longer than its own longest gap so far - and
