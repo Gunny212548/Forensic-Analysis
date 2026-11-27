@@ -118,6 +118,10 @@ def _escalations() -> list[tuple[str, str]]:
         # (R2000, >=3 failures), not merely been one of a spray's sources: on
         # the ESXi auth.log, a host that failed twice and got in 9 seconds
         # later was a typo, and R2005 membership alone had escalated it.
+        # Counted by behaviour (generic_sql), so Linux's and ESXi's sign-in rules (D19) escalate as
+        # the generic rules they replace did. Not Windows': its rules never escalated (the ids were
+        # literal until 2026-11-27), and turning it on raised this PC's owner's own mistyped
+        # passwords (WIN-BRUTE-1 + WIN-AUTH-1, 39 rows) to credential compromise - Q140, open.
         ("credential-compromise", f"""
             INSERT INTO escalations
             SELECT f.row_id, f.rid, 'credential-compromise'
@@ -129,7 +133,7 @@ def _escalations() -> list[tuple[str, str]]:
                     SELECT r.srcip, r.username, min(r.ts) AS first_attack
                     FROM findings f
                     JOIN raw_events r USING (row_id)
-                    WHERE f.rid = 'R2000'
+                    WHERE {behaviour} = 'R2000' AND f.rid NOT LIKE 'WIN-%'
                       AND r.srcip IS NOT NULL AND r.username IS NOT NULL
                     GROUP BY r.srcip, r.username
                 ) a
@@ -137,7 +141,7 @@ def _escalations() -> list[tuple[str, str]]:
                   ON s.srcip = a.srcip AND s.username = a.username
                 WHERE s.action = 'auth_success' AND s.ts > a.first_attack
             ) hit ON r.srcip = hit.srcip AND r.username = hit.username
-            WHERE f.rid IN {_AUTH_RULES}
+            WHERE {behaviour} IN {_AUTH_RULES} AND f.rid NOT LIKE 'WIN-%'
         """),
         # Two *different* behaviours, not two rows: one beaconing pair produces
         # hundreds of R2007 rows and is still a single behaviour.

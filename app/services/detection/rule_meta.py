@@ -921,6 +921,57 @@ RULE_META.update({
     },
 })
 
+# OpenSSH sign-ins (rules_linux.py, rules_esxi.py; D19): the Windows sign-in rules' method on sshd's
+# attempts (rules_auth.sshd_attempts). Measured 2026-11-27 on tests/gen_usecase.py's nightfall-auth.log
+# and the real ESXi auth.log (776 lines).
+_SSHD_ATTEMPT = ("Attempts from sshd's own messages (OpenSSH auth.c / auth-pam.c, decode._SSHD_PATTERNS): "
+                 "\"Failed password\" / \"error: PAM: Authentication failure\" a failure, \"Accepted\" a success; "
+                 "\"Invalid user X\" joins the first \"Failed password for invalid user X\" of the same sshd process "
+                 "within 60 s (one attempt, two lines), else is a failure of its own; rsyslog's \"message repeated N "
+                 "times\" is N attempts; pam_unix's report of the same check is not an attempt (gotcha #57).")
+_SSHD_VALIDATION = {
+    "BRUTE-1": "nightfall-auth.log: root guessed 8 times in 30 s - 8 rows, as R2000. Real ESXi auth.log: line "
+               "above 6 failures an hour (21 episodes that ended in a success); two internal sources at 12 and 10 "
+               "failures within the hour on 2025-12-28 flagged (26 rows). R2000 had also flagged 3 failures two "
+               "years apart (2014-2016) and 3 spread over a day - not guessing (D15).",
+    "BRUTE-2": "nightfall-auth.log: 10.20.30.40 tried root and three unknown names - TRW decided a sprayer, its "
+               "11 failures (R2009 had 11 rows in 4 suggestions, one per account). Real ESXi auth.log: none.",
+    "BRUTE-3": "Real ESXi auth.log: root failing from both internal sources within one hour (24 rows); no line "
+               "(1 legitimate account), the 2-source minimum decides.",
+    "BRUTE-4": "Too few attempts in either file to model the normal failure rate (under 20 events of 100).",
+    "AUTH-1": "nightfall-auth.log: the root login after the guessing (1, as R2008). Real ESXi auth.log: 15 "
+              "successes after the flagged failures (R2008: 24).",
+}
+_ENTRA_ATTEMPT = ("One row per attempt (rules_auth.row_attempts; Microsoft: the MFA events of one sign-in appear as "
+                  "one line item). A failure only with a credential-check error code - 50126, 50034, 50053, 50056, "
+                  "50064 (AADSTS error codes); 50057 (disabled), 53003 (Conditional Access) and the interrupts "
+                  "(50140, 50074, 50072) are not attempts. Accounts lower-cased.")
+_ENTRA_VALIDATION = {k: "Measured on the customer's Entra export (KM23) and Splunk's Azure Monitor captures - see "
+                        "docs/specs/per_product_rules.md story 6." for k in ("BRUTE-1", "BRUTE-2", "BRUTE-3",
+                                                                               "BRUTE-4", "AUTH-1")}
+for _prefix, _name, _sources, _uuids in (
+        ("LNX", "Linux", ["openssh-sshd", "linux-pam"],
+         ("88761906-c928-41eb-b03f-645de827a5ba", "1b598f09-d2ee-4d85-a2ef-ad9c3a956cb7",
+          "c08b6eca-9d9d-4336-97ca-b15392681122", "10a6cb7c-8c67-41b7-b9ed-5157c7646ccc",
+          "ab547085-bbe2-4fb9-b3ad-d4386e55e35e")),
+        ("ENT", "Microsoft Entra ID", ["entra-signin", "entra-signin-azure-monitor"],
+         ("7909a258-4c36-431d-8a8f-38be2f2fed6a", "fbb21dc2-f52c-43a5-88bf-fc90a502f3c4",
+          "4fdb84a9-3074-46d8-9c4d-b88a45e65ae8", "8c2ac2d0-857c-4092-9fe1-e4fbbec1139f",
+          "df387d8d-aad0-4c1b-b714-82a75f9f5b71")),
+        ("ESX", "VMware ESXi", ["vmware-esxi", "vmware-esxi-observed"],
+         ("36186f22-fa48-4fb5-9e70-6efa098f0fa7", "f98a76f9-aa09-4cba-8c83-66dd904911fd",
+          "da115efb-5196-4ab3-9042-25bcef18ef43", "50e0d0f6-346f-4f4b-b810-80d9da0fcfe5",
+          "4659ff3e-6df0-46e1-a654-99ad44a6915a"))):
+    for _suffix, _uuid in zip(("BRUTE-1", "BRUTE-2", "BRUTE-3", "BRUTE-4", "AUTH-1"), _uuids):
+        _win = RULE_META[f"WIN-{_suffix}"]
+        RULE_META[f"{_prefix}-{_suffix}"] = {
+            **_win, "id": _uuid, "title": _win["title"].replace("Windows", _name),
+            "status": "experimental", "log_sources": _sources,
+            "ads": {**_win["ads"],
+                    "technical_context": _ENTRA_ATTEMPT if _prefix == "ENT" else _SSHD_ATTEMPT,
+                    "validation": (_ENTRA_VALIDATION if _prefix == "ENT" else _SSHD_VALIDATION)[_suffix]},
+        }
+
 # Story 5b: sequences on one host, joined by the logon session (TargetLogonId -> SubjectLogonId /
 # Sysmon LogonId) or the Sysmon process GUID - no window, no number (W-D2).
 _WIN_SESSION = ("Joined by the session: a 4624's TargetLogonId is the SubjectLogonId of the 4688 / 4697 / "

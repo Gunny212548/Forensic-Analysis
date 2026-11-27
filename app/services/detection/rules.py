@@ -522,7 +522,7 @@ def family_sql(rid: str) -> str:
 
 # Story 4 (D13): a generic rule no longer runs on the rows of a product whose
 # own rules match the same behaviour - generic rule id -> those products. It
-# still runs on every other row (ESXi, sshd, Entra, Cisco; Windows' and FortiGate's
+# still runs on every other row (Entra, Cisco; Windows', FortiGate's, Linux's and ESXi's
 # for the behaviours their rules do not cover yet). Filled from the product modules below.
 RULE_SUPERSEDED: dict[str, set[str]] = {}
 
@@ -652,12 +652,13 @@ def _products_present(con: duckdb.DuckDBPyConnection) -> set[str]:
 
 # Product rule sets (D11), after everything above they import. They run after
 # the generic rules, which stay until story 4 retires them.
-from . import (rules_checkpoint, rules_firewall, rules_fortigate, rules_paloalto,  # noqa: E402
-               rules_sigma, rules_windows)
+from . import (rules_checkpoint, rules_esxi, rules_firewall, rules_fortigate,  # noqa: E402
+               rules_entra, rules_linux, rules_paloalto, rules_sigma, rules_windows)
 
 _GENERIC = dict(RULES)
 # SigmaHQ's high / critical Windows rules last: after the in-house ones (S-D9).
-for _mod in (rules_paloalto, rules_checkpoint, rules_fortigate, rules_windows, rules_sigma):
+for _mod in (rules_paloalto, rules_checkpoint, rules_fortigate, rules_windows, rules_linux, rules_esxi,
+             rules_entra, rules_sigma):
     if getattr(_mod, "CONNECTIONS", None):
         PRODUCT_CONNECTIONS[_mod.PRODUCT] = _mod.CONNECTIONS
     for _rid, _sql in _mod.RULES + rules_firewall.from_generic(_mod.FROM_GENERIC, _GENERIC):

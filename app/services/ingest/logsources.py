@@ -58,6 +58,12 @@ class Profile:
     notes: tuple[str, ...] = ()
     # Values the documentation defines as "no data" for a column.
     null_values: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # A failed sign-in counts as one (auth_failed) only when its error code is one of these - the
+    # codes the documentation names as a credential check failing; any other failure (a disabled
+    # account, a Conditional Access block) is a refusal, not a guess, and maps to nothing. Read from
+    # the first of `failure_code_columns` the file has. Empty: every failure counts.
+    failure_codes: tuple[str, ...] = ()
+    failure_code_columns: tuple[str, ...] = ()
 
 
 PROFILES: tuple[Profile, ...] = (
@@ -109,6 +115,8 @@ PROFILES: tuple[Profile, ...] = (
             ("Microsoft Learn - Sign-in log activity details (User, Username, IP address)",
              "https://learn.microsoft.com/en-us/entra/identity/monitoring-health/"
              "concept-sign-in-log-activity-details"),
+            ("Microsoft Entra authentication & authorization error codes (AADSTS)",
+             "https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes"),
         ),
         signature=("Date (UTC)", "Request ID", "Correlation ID", "Username",
                    "IP address", "Status"),
@@ -124,7 +132,14 @@ PROFILES: tuple[Profile, ...] = (
         # "Interrupted" is a documented third outcome (an MFA or
         # keep-me-signed-in prompt), not a failed authentication.
         auth_values={"success": "auth_success", "failure": "auth_failed"},
+        # As the Azure Monitor export below reads status.errorCode (gotcha #91): the AADSTS codes of a
+        # credential check failing. The customer's export (KM23, 91 rows) held 14 failures: 8 x 50126
+        # and 1 x 50053 are these; 4 x 50057 (account disabled) and 1 x 90072 are not guesses.
+        failure_codes=("50126", "50034", "50053", "50056", "50064"),
+        failure_code_columns=("Sign-in error code",),
         notes=("Status 'Interrupted' is not counted as a failed sign-in.",
+               "A failure counts only with a credential-check error code (50126, 50034, 50053, 50056, "
+               "50064); a disabled account or a Conditional Access block is a refusal.",
                "A sign-in has no firewall verdict; none is mapped."),
     ),
     # The same sign-in, as Azure Monitor diagnostic settings export it (to a

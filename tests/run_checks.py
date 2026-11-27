@@ -35,7 +35,7 @@ REPO = Path(__file__).resolve().parent.parent
 SCRATCH_REPO = ["auth", "case_flow", "checkpoint_le", "customer_isolation", "ingest", "products",
                 "windows", "windows_rules", "workflow", "mcp", "triage"]   # <scratch> --repo DIR
 REPO_SCRATCH = ["authz", "google_login", "llm_settings", "projects", "report"]           # [repo] --scratch DIR
-REPO_ONLY = ["firewall_rules", "profiles"]                               # --repo DIR
+REPO_ONLY = ["firewall_rules", "profiles", "signin_rules"]                               # --repo DIR
 SCRATCH_ONLY = ["jobs", "manifest_atomic"]                               # <scratch>
 BARE = ["identify", "rule_meta"]
 # The AI review's own check needs it on (a stand-in model, no Ollama); every other check off.
