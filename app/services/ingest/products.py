@@ -54,6 +54,15 @@ NOT_APPLICABLE: dict[tuple[str, str], str] = {
     ("paloalto", "account-attacks"):
         "A Palo Alto Traffic log records sessions, not sign-ins (Q61); needs a GlobalProtect "
         "or Authentication log",
+    # rules_fortigate.py: FortiOS writes sign-ins to its event log, not its traffic log (the only
+    # FortiGate log with a reader) - 32002 LOG_ID_ADMIN_LOGIN_FAIL, 39426 SSL VPN login fail are
+    # "Type: Event" (FortiOS 7.2.4 Log Reference).
+    ("fortigate", "authentication"):
+        "A FortiGate traffic log records sessions, not sign-ins; FortiOS writes those to its event "
+        "log, which has no reader",
+    ("fortigate", "account-attacks"):
+        "A FortiGate traffic log records sessions, not sign-ins; FortiOS writes those to its event "
+        "log, which has no reader",
     # docs/specs/windows_rules.md: the Security and Sysmon logs record no refused
     # connection (the Filtering Platform's 5157 would - not read yet) and no byte count.
     ("windows", "scanning-policy"):

@@ -8,7 +8,10 @@ service is named (Palo Alto writes a port, a Check Point SmartConsole export a
 service name - gotcha #8) and the product's own rules beside these
 (rules_paloalto.py, rules_checkpoint.py).
 
-Every rule reads `product_events` - its product's rows only (rules.apply_rules).
+Every rule reads `product_events` - its product's rows only (rules.apply_rules),
+and for a product that logs one session more than once, one row per session
+(the module's CONNECTIONS, rules.PRODUCT_CONNECTIONS: FortiGate's statistics
+logs, gotcha #90). The lines and TRW read the same rows as the rules they serve.
 A refusal is `verdict IN DENY_VERDICTS`; an allowed connection is `verdict =
 'allow'`. Anything else - Check Point's Detect, a sign-in, an update log - is
 neither, so it is no evidence of a scan either way.
@@ -57,17 +60,16 @@ def build(product: str, prefix: str, service: str = "dstport", unit: str = "port
     """The shared rules of one firewall product: RULES, PREPARE, LEVEL, LABELS,
     FAMILY. `service` is the SQL naming a connection's destination service,
     `unit` what the finding text calls it."""
-    only = f"AND product = '{product}'"
-
+    # The preparations run while rules.apply_rules has `product_events` on this product.
     def trw(con) -> dict:
-        return lines.trw(con, product, DENY_VERDICTS, NON_PUBLIC_IPV4_RE)
+        return lines.trw(con, product, DENY_VERDICTS, NON_PUBLIC_IPV4_RE, rows="product_events")
 
     def benign_pairs(value_sql: str, value: str) -> str:
         """Every (source, host) pair of a TRW-benign source, with its value or 0."""
         return f"""
             SELECT coalesce(max(w.{value}), 0) AS v
-            FROM (SELECT DISTINCT srcip, dstip FROM raw_events
-                  WHERE product = '{product}' AND srcip IS NOT NULL AND dstip IS NOT NULL) p
+            FROM (SELECT DISTINCT srcip, dstip FROM product_events
+                  WHERE srcip IS NOT NULL AND dstip IS NOT NULL) p
             JOIN trw_{product} t ON t.srcip = p.srcip AND t.decision = 'benign'
             LEFT JOIN ({value_sql}) w ON w.srcip = p.srcip AND w.dstip = p.dstip
             GROUP BY p.srcip, p.dstip
@@ -78,8 +80,8 @@ def build(product: str, prefix: str, service: str = "dstport", unit: str = "port
 
     def prepare_scan_1(con):
         trw(con)
-        value_sql = _ONE_HOUR_SERVICES.format(table="raw_events", deny=DENY_VERDICTS,
-                                              service=service, extra=only)
+        value_sql = _ONE_HOUR_SERVICES.format(table="product_events", deny=DENY_VERDICTS,
+                                              service=service, extra="")
         rec = lines.evidence_line(con, benign_pairs(value_sql, "services"), 2,
                                   "(source, host) pairs of the sources TRW decided benign; value = "
                                   f"most distinct refused {unit} in any hour")
@@ -87,8 +89,8 @@ def build(product: str, prefix: str, service: str = "dstport", unit: str = "port
 
     def prepare_scan_3(con):
         trw(con)
-        before = _DENIALS_BEFORE.format(table="raw_events", deny=DENY_VERDICTS, service=service,
-                                        extra=only)
+        before = _DENIALS_BEFORE.format(table="product_events", deny=DENY_VERDICTS, service=service,
+                                        extra="")
         value_sql = f"SELECT * FROM ({before}) WHERE NOT denied"
         rec = lines.evidence_line(con, benign_pairs(value_sql, "denials_before"), 2,
                                   "(source, host) pairs of the sources TRW decided benign; value = "

@@ -35,6 +35,15 @@ from .rules import NON_PUBLIC_IPV4_RE
 PRODUCT = "checkpoint"
 _SHARED = rules_firewall.build(PRODUCT, "CP", service="coalesce(dstport, app)", unit="services")
 
+# One row per connection (D17, gotcha #90): a Log Exporter connection's later update logs share its
+# `loguid` and are `log_update` rows with no verdict (checkpoint_le.py, Log Exporter guide Appendix
+# B) - its first record is the connection. The verdict rules never counted the updates; the
+# beaconing test counts every row with a time, so it took the update as a second connection.
+CONNECTIONS = f"""
+    SELECT row_id FROM raw_events
+    WHERE product = '{PRODUCT}' AND action IS DISTINCT FROM 'log_update'
+"""
+
 # The Threat Prevention blades - sk144192's "Security Gateway - <blade> Fields".
 THREAT_BLADES = ("IPS", "Anti-Bot", "Anti-Virus", "Threat Emulation")
 
