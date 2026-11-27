@@ -1,5 +1,5 @@
 """The LLM page (docs/specs/manage_llm.md, llm_settings.py, gotcha #89): model profiles like
-ARTEX's - `.env` while none is active, creating, changing and deleting profiles, one active, a
+ARTEX's - the AI off while none is active (M-D9, gotcha #90), creating, changing and deleting profiles, one active, a
 key never coming back out (page, log), a profile off this PC refused until its activation is
 confirmed, health from the last test or call, admin only, the change log's hash chain - and that
 the model calls (llm._chat) go where the active profile says.
@@ -92,6 +92,7 @@ LOCAL = f"http://127.0.0.1:{PORT}"
 
 os.environ.update({
     "DATA_DIR": str(scratch / "data"), "AUTH_DIR": str(scratch / "auth"), "TRIAGE_ENABLED": "0",
+    # Read until 2026-11-27; set here to prove nothing reads them now (M-D9).
     "LLM_PROVIDER": "ollama", "OLLAMA_BASE_URL": LOCAL, "OLLAMA_MODEL": "env-model", "GROQ_API_KEY": "",
 })
 sys.path.insert(0, args.repo)
@@ -145,33 +146,45 @@ check("loopback, private, link-local, the Docker host, a single label and a loca
       "a public address or name is not",
       all(llm_settings.is_remote(u) == want for u, want in cases.items()))
 
-print("no profile: .env decides")
-s = llm_settings.active()
-check(".env's Ollama and model", (s["source"], s["kind"], s["model"], s["base_url"]) == ("env", "ollama", "env-model", LOCAL))
+print("no profile: the AI is off - .env names no model (M-D9)")
+check("nothing in use, though .env still sets LLM_PROVIDER / OLLAMA_MODEL", llm_settings.active() is None
+      and llm.model() is None and llm.provider() is None)
 page = admin.get("/api/llm").json()
-check("the page: no profile, nothing active, in use = .env", page["profiles"] == [] and page["active"] is None
-      and page["in_use"]["model"] == "env-model" and page["in_use"]["source"] == "env" and page["history"] == [])
+check("the page: no profile, nothing active, nothing in use, the reason given", page["profiles"] == []
+      and page["active"] is None and page["in_use"] is None and page["off_reason"] == llm_settings.OFF_REASON
+      and "env" not in page and page["history"] == [])
 seen.clear()
-chat({"model": "whatever-the-caller-said", "messages": [{"role": "user", "content": "x"}], "max_tokens": 5})
-check("a model call goes to .env's Ollama, its native /api/chat, with .env's model and context",
-      seen[-1]["path"] == "/api/chat" and seen[-1]["body"]["model"] == "env-model"
-      and seen[-1]["body"]["options"]["num_ctx"] == config.OLLAMA_NUM_CTX and seen[-1]["body"]["think"] is False)
+try:
+    chat({"model": "whatever-the-caller-said", "messages": [{"role": "user", "content": "x"}], "max_tokens": 5})
+    called = "no error"
+except llm.AnalysisNotConfigured as exc:
+    called = str(exc)
+check("a model call is refused with the reason, and nothing is sent", called == llm_settings.OFF_REASON and seen == [])
+try:
+    llm._preflight()
+    pre = "no error"
+except llm.AnalysisNotConfigured as exc:
+    pre = str(exc)
+check("the review's and the summary's preflight say the same", pre == llm_settings.OFF_REASON)
 
 print("admin only")
 check("an analyst may not read the page", analyst.get("/api/llm").status_code == 403)
-check("nor create, test, list or go back to .env",
+check("nor create, test, list or turn the AI off",
       analyst.post("/api/llm/profiles", json={"kind": "ollama", "base_url": LOCAL, "model": "x"}).status_code == 403
       and analyst.post("/api/llm/test", json={"kind": "ollama", "base_url": LOCAL, "model": "x"}).status_code == 403
       and analyst.post("/api/llm/models", json={"kind": "ollama", "base_url": LOCAL}).status_code == 403
-      and analyst.post("/api/llm/use-env").status_code == 403)
+      and analyst.post("/api/llm/off").status_code == 403)
+check("the old way back to .env is gone", admin.post("/api/llm/use-env").status_code in (404, 405))
 
 print("refused profiles")
 bad = [{"kind": "x", "base_url": LOCAL, "model": "m"}, {"kind": "ollama", "base_url": "ftp://h", "model": "m"},
        {"kind": "ollama", "base_url": LOCAL, "model": ""}, {"kind": "openai", "base_url": "http://u:p@h.lan/v1", "model": "m"},
        {"kind": "openai", "base_url": "http://h.lan/v1?k=1", "model": "m"},
        {"kind": "ollama", "base_url": LOCAL, "model": "m", "num_ctx": 100},
-       {"kind": "ollama", "base_url": LOCAL, "model": "m", "max_tokens": 10}]
-check("unknown kind, non-http URL, no model, credentials or a query in the URL, a context or budget out of range: 400",
+       {"kind": "ollama", "base_url": LOCAL, "model": "m", "max_tokens": 10},
+       {"kind": "ollama", "base_url": "", "model": "m"}]
+check("unknown kind, non-http URL, no model, credentials or a query in the URL, a context or budget out of range, "
+      "an Ollama with no URL (none on this PC): 400",
       all(admin.post("/api/llm/profiles", json=b).status_code == 400 for b in bad) and not llm_settings.store_path().exists())
 
 print("profiles")
@@ -186,8 +199,8 @@ groq = admin.post("/api/llm/profiles", json={"name": "Groq", "kind": "openai", "
                                              "model": "qwen/qwen3.8-27b"}).json()
 check("a profile off this PC can be created (nothing is sent until it is active) and says so", groq["remote"] is True)
 page = admin.get("/api/llm")
-check("three cards, none active yet, still .env in use", len(page.json()["profiles"]) == 3 and page.json()["active"] is None
-      and llm.model() == "env-model")
+check("three cards, none active yet, the AI still off", len(page.json()["profiles"]) == 3 and page.json()["active"] is None
+      and llm.model() is None)
 check("the page never gets a key", KEY not in page.text)
 check("the change log never holds a key", KEY not in llm_settings.log_path().read_text(encoding="utf-8"))
 check("the store holds it, in AUTH_DIR",
@@ -285,12 +298,18 @@ check("a URL pasted with its endpoint path is trimmed to the base: Ollama's /v1 
       and nb("ollama", "http://h:11434/api/chat/") == "http://h:11434"
       and nb("openai", "https://api.groq.com/openai/v1/chat/completions") == "https://api.groq.com/openai/v1"
       and nb("anthropic", "https://api.anthropic.com/v1/messages") == "https://api.anthropic.com")
-check("a blank URL is the format's own: this PC's Ollama, OpenAI's, Anthropic's",
-      (nb("ollama", ""), nb("openai", None), nb("anthropic", " ")) == (config.OLLAMA_BASE_URL, "https://api.openai.com/v1",
-                                                                      "https://api.anthropic.com"))
+check("a blank URL is the format's own: OpenAI's, Anthropic's",
+      (nb("openai", None), nb("anthropic", " ")) == ("https://api.openai.com/v1", "https://api.anthropic.com"))
+try:
+    nb("ollama", "")
+    blank_ollama = "accepted"
+except llm_settings.Refused as exc:
+    blank_ollama = str(exc)
+check("an Ollama has no default - never the one on this PC (M-D10)", "needs its URL" in blank_ollama)
 kinds = admin.get("/api/llm").json()["kinds"]
-check("the page lists three formats, each with its default base URL",
-      [k["id"] for k in kinds] == ["ollama", "openai", "anthropic"] and kinds[2]["default_base_url"] == "https://api.anthropic.com")
+check("the page lists three formats, each with its default base URL - none for Ollama",
+      [k["id"] for k in kinds] == ["ollama", "openai", "anthropic"] and kinds[0]["default_base_url"] == ""
+      and kinds[2]["default_base_url"] == "https://api.anthropic.com")
 art = admin.post("/api/llm/profiles", json={"kind": "ollama", "base_url": f"{LOCAL}/v1", "model": "m3"}).json()
 check("an Ollama copied from ARTEX (base URL ending /v1) is saved as its base, spoken natively",
       art["base_url"] == LOCAL and art["remote"] is False)
@@ -332,14 +351,17 @@ admin.post(f"/api/llm/profiles/{lan['id']}/activate", json={})
 for x in (art, cloud, anth):
     admin.delete(f"/api/llm/profiles/{x['id']}")
 
-print("delete, and back to .env")
+print("delete, and the AI turned off")
 r = admin.delete(f"/api/llm/profiles/{groq['id']}")
 check("a profile not in use is deleted", r.status_code == 200 and len(admin.get("/api/llm").json()["profiles"]) == 2)
 check("an unknown profile is 404", admin.delete("/api/llm/profiles/llm-nope").status_code == 404
       and admin.post("/api/llm/profiles/llm-nope/activate", json={}).status_code == 404)
-r = admin.post("/api/llm/use-env")
-check("Use .env: no profile active, .env's model in use", r.status_code == 200 and r.json()["active"] is None
-      and llm.model() == "env-model" and llm.provider() == "ollama")
+r = admin.post("/api/llm/off")
+check("Turn the AI off: no profile active, no model in use", r.status_code == 200 and r.json()["active"] is None
+      and r.json()["in_use"] is None and llm.model() is None and llm.provider() is None)
+last = llm_settings.history()[-1]
+check("the log says who turned it off and which profile was in use", last["action"] == "turned the AI off"
+      and last["actor"] == "admin@corp.test" and last["profile"] == lan["id"])
 check("the profiles stay for later", len(r.json()["profiles"]) == 2)
 v = hashchain.verify(llm_settings.log_path())
 check(f"the change log's hash chain holds ({len(llm_settings.history())} lines)", v.get("intact") is True)

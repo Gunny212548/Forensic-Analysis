@@ -38,12 +38,16 @@ def main() -> int:
     scratch = Path(args.scratch)
     os.environ["DATA_DIR"] = str(scratch / "data")
     os.environ["AUTH_DIR"] = str(scratch / "auth")
-    os.environ["LLM_PROVIDER"] = "ollama"
     sys.path.insert(0, args.repo)
-    from app.services.ai import llm, triage
+    from app.services.ai import llm, llm_settings, triage
     from app.services.case import case_views
     from app.services.findings import review
     from app.services.store import db, storage
+
+    # A model is used only when a profile is active (M-D9); llm._chat is faked below, so the
+    # profile's endpoint is never reached.
+    profile = llm_settings.create("check", {"kind": "ollama", "base_url": "http://127.0.0.1:9", "model": "fake-model"})
+    llm_settings.activate("check", profile["id"])
 
     co = storage.create_company("Triage Co")["company_id"]
     cid = storage.create_case("t.csv", "csv", 1, company_id=co)["case_id"]
@@ -271,6 +275,16 @@ def main() -> int:
     check(res["reviewed"] == 90 and len(calls) == 1 and len(calls[0]) == 1,
           f"Review again sends only the one without advice ({[len(c) for c in calls]})")
 
+    print("no LLM profile active: the review is off, with the reason (M-D9)")
+    llm_settings.activate("check", None)
+    calls.clear()
+    triage.enqueue(cid2)
+    triage.wait_idle(5)
+    a = storage.load_manifest(cid2)["ai_review"]
+    check(a["status"] == "off" and a["reason"] == llm_settings.OFF_REASON and calls == [],
+          f"nothing queued, nothing sent, the reason on the manifest ({a.get('status')}, {a.get('reason')})")
+    llm_settings.activate("check", profile["id"])
+
     print("in the background, after the case is ready (C-D2)")
     calls.clear()
     triage.enqueue(cid2)
@@ -279,6 +293,7 @@ def main() -> int:
     a = storage.load_manifest(cid2)["ai_review"]
     check(a["status"] == "done" and a["done"] == 90 and a["total"] == 90 and a["failed"] == 0,
           f"the manifest counts it to the end ({a})")
+    check(not a.get("reason"), "and no longer carries the reason it was off")
     check(sum(len(c) for c in calls) == 90, "a fresh review sends every suggestion again (new findings, new advice)")
     storage.update_case(cid2, ai_review={**a, "status": "running"})
     check(triage.state_of(cid2, storage.load_manifest(cid2), "R9|x|y", {}, {}) == "pending",

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from .. import config
 from ..services.access import auth, authz
-from ..services.ai import triage
+from ..services.ai import llm_settings, triage
 from ..services.case import case_delete, case_flow, case_views, investigation, projects
 from ..services.detection import profiles
 from ..services.findings import lifecycle, review
@@ -293,6 +293,8 @@ def ai_review_again(case_id: str, request: Request):
         raise HTTPException(409, "The AI review is already queued or running")
     if not config.TRIAGE_ENABLED:
         raise HTTPException(409, "AI review is switched off (TRIAGE_ENABLED)")
+    if llm_settings.active() is None:
+        raise HTTPException(409, f"The AI is off: {llm_settings.OFF_REASON}")
     custody.record(case_id, "ai_review_requested", request.state.user["email"])
     triage.enqueue(case_id, again=True)
     return storage.load_manifest(case_id).get("ai_review")

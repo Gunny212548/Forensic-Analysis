@@ -3,7 +3,7 @@
 Admin only, as the report skeleton is. A key goes in and never comes out: a profile says only
 whether one is set. Activating a profile off this PC and its network - or moving the active one
 there - needs `confirm_remote` (409 without it, naming the host): customer log lines would leave
-the PC.
+the PC. No profile active is the AI off (`POST /api/llm/off`, M-D9).
 """
 
 from fastapi import APIRouter, HTTPException, Request
@@ -34,7 +34,7 @@ def _http(exc: Exception) -> HTTPException:
 class Profile(BaseModel):
     name: str = ""
     kind: str
-    base_url: str = ""              # blank: the format's own (llm_settings.default_base_url)
+    base_url: str = ""              # blank: the format's own (llm_settings.default_base_url); an Ollama has none
     model: str = ""
     api_key: str | None = None      # blank on the same endpoint: keep the saved key
     clear_key: bool = False
@@ -95,9 +95,10 @@ def llm_activate(pid: str, body: Activate, request: Request):
         raise _http(exc)
 
 
-@router.post("/api/llm/use-env")
-def llm_use_env(request: Request):
-    """No profile active: `.env`'s model, as before the LLM page existed."""
+@router.post("/api/llm/off")
+def llm_off(request: Request):
+    """No profile active: the AI is off - no model is called until one is made active again
+    (M-D9; it was `/use-env`, back to `.env`'s model, until 2026-11-27)."""
     user = _require(request)
     return llm_settings.activate(user["email"], None)
 

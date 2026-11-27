@@ -88,61 +88,36 @@ UPLOAD_DISK_FACTOR = float(os.environ.get("UPLOAD_DISK_FACTOR", "2.5"))
 # Leave it at 0 unless you are deliberately sampling a huge file.
 MAX_ROWS = int(os.environ.get("MAX_ROWS", "0"))
 
-ANALYSIS_PROVIDER = os.environ.get("ANALYSIS_PROVIDER", "groq")
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
-GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-
 # Which LLM reviews the suggestions (triage.py) and drafts the report summary
-# (report_summary.py). 'groq' is the hosted qwen3.8-27b every
-# budget note below was measured against; 'ollama' is a local model served on
-# the host through Ollama's OpenAI-compatible surface, which has no API key,
-# no rate limit and no per-minute output-token reservation - so every knob
-# that exists to survive Groq's OTPM cap is bypassed for it (see
-# llm._chat). Defaults to the legacy ANALYSIS_PROVIDER value
-# so an existing deployment behaves exactly as before. With neither set it is
-# the local model, in use since 2026-10-12 (case data never leaves the machine).
-LLM_PROVIDER = (os.environ.get("LLM_PROVIDER") or ANALYSIS_PROVIDER or "ollama").strip().lower()
+# (report_summary.py): the profile made active on the LLM page, and nothing else
+# (llm_settings.active(), docs/specs/manage_llm.md M-D9). Until 2026-11-27 `.env`
+# chose one while no profile was active (LLM_PROVIDER, OLLAMA_BASE_URL /
+# OLLAMA_MODEL - the Ollama on this PC - or GROQ_*); the user moved the AI to the
+# cloud that day, so no profile active means the AI is off, with the reason on the
+# case (gotcha #90). What follows are the limits a profile does not set itself.
 
-# Ollama runs on the Docker *host*, not in this container, so the default is
-# the host gateway name Docker Desktop resolves. Verified reachable from the
-# container without any compose network change.
-OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://host.docker.internal:11434").rstrip("/")
-# qwen3.5:9b since 2026-10-14 (CLAUDE.md's local model benchmark).
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")
-# Ollama's NATIVE chat endpoint, not its OpenAI-compatible /v1 one, and the
-# reason is not style: /v1/chat/completions has no way to set the context
-# window, ignores an "options" block if you send one anyway, and silently
-# truncates the prompt to the server default of 4096 - measured here as a
-# 12,809-character prompt arriving as 2,050 tokens with the SYSTEM prompt (the
-# first message, so the first thing dropped) gone. The model then answered
-# off-schema and every top-level key went missing. The native endpoint takes
-# options.num_ctx, and _chat maps its response back into the OpenAI shape the
-# rest of this module already parses.
-OLLAMA_API_URL = f"{OLLAMA_BASE_URL}/api/chat"
-# Big enough for a batch of suggestions with their facts plus the output budget,
-# with room to spare. KV cache for qwen2.5-7b at this size is ~1GB, which fits
-# beside the 4.7GB of weights on an 8GB card.
+# An Ollama profile is spoken through Ollama's NATIVE chat endpoint (/api/chat),
+# not its OpenAI-compatible /v1 one, and the reason is not style:
+# /v1/chat/completions has no way to set the context window, ignores an
+# "options" block if you send one anyway, and silently truncates the prompt to
+# the server default of 4096 - measured as a 12,809-character prompt arriving
+# as 2,050 tokens with the SYSTEM prompt (the first message, so the first thing
+# dropped) gone. The native endpoint takes options.num_ctx (llm._to_ollama).
+# An Ollama profile's context window when it sets none.
 OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "16384"))
-# A local 7B on a consumer GPU generates at tens of tokens/sec and has to load
-# the model on the first call, so the 90s that is generous for Groq is not.
+# A model served by Ollama loads on its first call and writes tens of tokens a
+# second, wherever it runs (llm_settings.timeout).
 OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "600"))
 
-# qwen3.8-27b enforces a ~1000 output-tokens-per-minute cap on this tier,
-# separate from (and far stricter than) the combined prompt+completion TPM
-# limit. Asking for more than the cap does not raise it - it just means the
-# response stops mid-JSON with finish_reason=length. Stay under it.
-MAX_COMPLETION_TOKENS = int(os.environ.get("MAX_COMPLETION_TOKENS", "950"))
-# Kept apart from MAX_COMPLETION_TOKENS, which is replaced below when the provider is Ollama: a
-# hosted OpenAI-compatible endpoint chosen on the LLM page gets this budget (llm_settings.py).
-OPENAI_MAX_COMPLETION_TOKENS = MAX_COMPLETION_TOKENS
-# How long a hosted endpoint gets (Groq's 90 s); a local one gets OLLAMA_TIMEOUT.
+# A hosted OpenAI-compatible profile's answer budget when it sets none: 950 is
+# where Groq's qwen3.8-27b 1000 output-tokens-per-minute cap lands (gotcha #5) -
+# asking for more stops the answer mid-JSON with finish_reason=length.
+OPENAI_MAX_COMPLETION_TOKENS = int(os.environ.get("MAX_COMPLETION_TOKENS", "950"))
+# How long a hosted API gets (Groq's 90 s); an Ollama gets OLLAMA_TIMEOUT.
 LLM_REMOTE_TIMEOUT = float(os.environ.get("GROQ_TIMEOUT", "90"))
 
-# --- local (Ollama) budget -------------------------------------------------
-# The number above is Groq's constraint: 950 output tokens is where
-# qwen3.8-27b's 1000 OTPM cap lands. A local model pays no per-minute tax;
-# qwen3.5:9b writes 3000 since 2026-10-14. Applies ONLY when LLM_PROVIDER=ollama.
+# An Ollama profile's answer budget when it sets none: a model served by Ollama
+# pays no per-minute tax; qwen3.5:9b wrote 3000 (2026-10-14).
 OLLAMA_MAX_COMPLETION_TOKENS = int(os.environ.get("OLLAMA_MAX_COMPLETION_TOKENS", "3000"))
 # Reproducible output: greedy decoding with a fixed seed, so
 # the same case, model and prompt give the same text - an evidence report
@@ -156,17 +131,3 @@ OLLAMA_SEED = int(os.environ.get("OLLAMA_SEED", "42"))
 TRIAGE_ENABLED = os.environ.get("TRIAGE_ENABLED", "1").strip().lower() not in ("0", "false", "no", "")
 # Suggestions per model call (docs/specs/ai_review_coverage.md C-D5: measured, see gotcha #71).
 TRIAGE_BATCH = max(1, int(os.environ.get("TRIAGE_BATCH", "5")))
-
-# --- effective per-provider settings ---------------------------------------
-# Resolved once here rather than branched at every call site, so everything
-# downstream (llm.py, triage.py, report_summary.py) keeps reading the same names and the provider switch stays a
-# one-line config change. LLM_MODEL/LLM_API_URL are what _meta records.
-if LLM_PROVIDER == "ollama":
-    LLM_MODEL = OLLAMA_MODEL
-    LLM_API_URL = OLLAMA_API_URL
-    LLM_TIMEOUT = OLLAMA_TIMEOUT
-    MAX_COMPLETION_TOKENS = OLLAMA_MAX_COMPLETION_TOKENS
-else:
-    LLM_MODEL = GROQ_MODEL
-    LLM_API_URL = GROQ_API_URL
-    LLM_TIMEOUT = float(os.environ.get("GROQ_TIMEOUT", "90"))
