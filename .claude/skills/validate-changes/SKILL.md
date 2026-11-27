@@ -31,6 +31,10 @@ and the worktree copies with it. The rules since:
    ```
 3. **Stop it when the run is done** - a run takes ~7 min and ~6.7 GB of RAM while it lasts (DuckDB, the
    same on the host); stopped, it takes none.
+   Since 2026-11-27 it is capped (`docker-compose.dev.yml`: `mem_limit` 8 GB, `DEV_MEM_LIMIT`) and
+   processes one case at a time (`JOB_WORKERS` 1, `DEV_JOB_WORKERS`): a parity run beside 8091 and
+   other containers had left the PC 1.4 GB free, and Claude Code stopped the run. A whole `D:/logtest`
+   run is ~30 min - longer than a foreground command may wait: run it folder by folder.
 4. **After a parity run, `down -v`** (`docker compose -p forensic-dev ... down -v`): its store is
    throwaway, and the hundred uploads per run are what filled the disk. The account goes with it -
    make one again before the next parity run (`tools/create_user.py`).
