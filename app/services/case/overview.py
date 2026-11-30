@@ -87,7 +87,7 @@ def _case_facts(case_id: str) -> dict:
     con = db.connect(case_id, read_only=True)
     try:
         for tid, n in con.execute(
-            "SELECT t, count(*) FROM (SELECT unnest(mitre) AS t FROM findings) GROUP BY t"
+            "SELECT t, count(*) FROM (SELECT unnest(mitre) AS t FROM findings) GROUP BY t ORDER BY t"
         ).fetchall():
             techniques[tid] = n
         # A case processed before every row carried its product (gotcha #61) has no
@@ -666,7 +666,9 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
         # one card - naming each customer it was seen in.
         "techniques": [{"id": t, "name": TECHNIQUE_NAMES.get(t, ""), "cases": n, "findings": tech_findings[t],
                         "customers": sorted(tech_customers[t], key=str.lower)}
-                       for t, n in tech_cases.most_common(8)],
+                       # Ties by technique id: most_common keeps insertion order, which followed
+                       # DuckDB's hash order and changed when the per-case cache was rebuilt.
+                       for t, n in sorted(tech_cases.items(), key=lambda kv: (-kv[1], kv[0]))[:8]],
         "recent": recent[:8],
         # company_id / project_id: where a link to the case goes - its task (gotcha #88).
         "cases": [{k: m.get(k) for k in ("case_id", "original_filename", "company_id", "company_name",
