@@ -76,6 +76,7 @@ def main() -> int:
     sys.path.insert(0, args.repo)
     from app.services.ingest import pipeline
     from app.services.store import db, storage
+    from app.services.case import graph_queries
 
     co = storage.create_company("Windows rules")["company_id"]
     # A feed for the feed-match rules (story 5c): one public address for a connection, and the
@@ -405,7 +406,7 @@ def main() -> int:
     # The attack path goes to the computer a logon was logged on, and WS023's address is WS023 -
     # its own Sysmon and its computer account say so - so W7 / W8 read as one pivot.
     keys = [f["key"] for f in w7] + [f["key"] for f in per["WIN-LAT-2"] if f["srcip"] == "10.20.10.33"]
-    graph = db.build_graph(cid, keys=keys)
+    graph = graph_queries.build_graph(cid, keys=keys)
     pairs = {(e["from"], e["to"]) for e in graph["edges"]}
     nodes = {n["id"]: n for n in graph["nodes"]}
     check({("ws023.mekong.local", "rds01.mekong.local"), ("ws023.mekong.local", "sql01.mekong.local")} <= pairs

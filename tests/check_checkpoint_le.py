@@ -55,6 +55,7 @@ def main() -> int:
     sys.path.insert(0, args.repo)
     from app.services.ingest import checkpoint_le, identify, pipeline
     from app.services.store import db, storage
+    from app.services.case import event_queries
 
     print("record grammar")
     f = checkpoint_le.parse_body('11241 - [a:"1"; tag:"x=1;y=2[z\\]"; q:"say \\"hi\\" \\\\ end"; b:""]')
@@ -111,7 +112,7 @@ def main() -> int:
     # The two update rows carrying > 50 MB are one connection's (gotcha #92): CP-DATA-1 flags that
     # connection once, on its own record; R3001, which flagged each update row, no longer runs here.
     check(matched == {"CP-DATA-1": 1}, f"one connection's transfer, once (CP-DATA-1; R3001 had 2 rows) ({matched})")
-    events = {e["row_id"]: e for e in db.list_raw(m["case_id"], 20, 0)}
+    events = {e["row_id"]: e for e in event_queries.list_raw(m["case_id"], 20, 0)}
     check(events[0]["ts"].startswith("2026-10-21 10:23:08") and events[0]["ts_raw"] == "1792552988",
           f"epoch seconds -> GMT+7 ({events[0]['ts']})")
     check(events[7]["ts"].startswith("2026-10-21 10:23:10"), f"epoch milliseconds ({events[7]['ts']})")

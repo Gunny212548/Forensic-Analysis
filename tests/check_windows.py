@@ -454,7 +454,7 @@ def check_splunk(lab: Path | None, scratch: Path, run, win, query) -> None:
     syn.write_text(SPLUNK_SYNTHETIC, encoding="utf-8")
     m = run(syn)
     w = win(m)
-    raw = [e["raw"] for e in __import__("app.services.store.db", fromlist=["db"]).list_raw(m["case_id"], 10, 0)]
+    raw = [e["raw"] for e in __import__("app.services.case.event_queries", fromlist=["event_queries"]).list_raw(m["case_id"], 10, 0)]
     check((w.get("rows"), w.get("events"), w.get("unreadable"), w.get("unmatched_messages")) == (3, 1, 2, 1)
           and any(x.startswith("[not a Splunk WinEventLog record] junk") for x in raw)
           and any(x.startswith("[unreadable Splunk WinEventLog record]") for x in raw),
@@ -529,6 +529,7 @@ def main() -> int:
     sys.path.insert(0, args.repo)
     from app.services.ingest import identify, pipeline
     from app.services.store import db, storage
+    from app.services.case import event_queries
 
     print("identification")
     for name, service in (("windows-sysmon.log", "sysmon"), ("windows-security-xml-spray.log", "security")):
@@ -591,7 +592,7 @@ def main() -> int:
     cmd = query(m["case_id"], "SELECT count(*) FROM win_events WHERE event_id = 4688 "
                 "AND data['CommandLine'] ILIKE '%powershell%'")[0][0]
     check(cmd > 0, f"a Sigma-style query on CommandLine runs on win_events ({cmd} rows)")
-    untyped = [e["event"] for e in db.list_raw(m["case_id"], 300, 0) if e["action"] is None]
+    untyped = [e["event"] for e in event_queries.list_raw(m["case_id"], 300, 0) if e["action"] is None]
     check(untyped and untyped[0] == "Windows event 4634 (Microsoft-Windows-Security-Auditing)",
           f"an event with no type is named, not blank ({untyped[:1]})")
 
@@ -618,7 +619,7 @@ def main() -> int:
     check("SeBackupPrivilege" in native[4672]["PrivilegeList"], "an item that spans lines is whole")
     check(native[1102].get("SubjectUserName") == "mallory", "1102's UserData items are read")
     check(native[9] == {"param1": "first", "param2": "second"}, "unnamed items get param<n>")
-    raw = [e for e in db.list_raw(m["case_id"], 10, 0)]
+    raw = [e for e in event_queries.list_raw(m["case_id"], 10, 0)]
     check(any(e["raw"].startswith("[unreadable event XML]") and e["ts"] is None for e in raw),
           "the damaged event is a text row, never dropped")
     s3 = next(e for e in raw if e["action"] == "network_connection")

@@ -25,6 +25,8 @@ from ..detection import areas, rule_meta, rules
 from ..findings import finding_ids, findings_index, lifecycle, review
 from ..ingest import products
 from ..store import custody, db, filestamp, storage
+from . import graph_queries
+from . import event_queries
 from ..detection.severity import level_of
 
 TZ = timezone(timedelta(hours=config.EVENT_TZ_OFFSET_HOURS))
@@ -129,10 +131,10 @@ def _case_facts(case_id: str) -> dict:
             tactics[t] += 1
 
     entities = []
-    ranked = db.risk_scores(case_id, limit=5)
+    ranked = graph_queries.risk_scores(case_id, limit=5)
     # An account is named with the computers it was seen on and the addresses it
-    # came from (db.account_origins).
-    origins = db.account_origins(case_id, [r["entity"] for r in ranked.get("accounts", [])])
+    # came from (event_queries.account_origins).
+    origins = event_queries.account_origins(case_id, [r["entity"] for r in ranked.get("accounts", [])])
     for role, rows in ranked.items():
         for r in rows:
             seen = origins.get(r["entity"], {}) if role == "accounts" else {}
