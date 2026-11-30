@@ -173,6 +173,21 @@ def end_to_end(scratch: Path) -> None:
           "without the column no product rule runs")
 
 
+PRODUCT_MODULES = ("rules_firewall", "rules_paloalto", "rules_checkpoint", "rules_fortigate",
+                   "rules_windows", "rules_auth", "rules_linux", "rules_esxi", "rules_entra", "rules_sigma")
+
+
+def import_order(repo: str) -> None:
+    """Each product rule set imports first, in a fresh interpreter: they once imported rules.py,
+    which imports them all, so a product module first was an AttributeError (common.py)."""
+    print("a product rule set imports on its own, before rules.py")
+    for m in PRODUCT_MODULES:
+        r = subprocess.run([sys.executable, "-c", f"import app.services.detection.{m}; "
+                            "from app.services.detection import rules; assert rules.RULES"],
+                           cwd=repo, capture_output=True, text=True)
+        check(r.returncode == 0, f"{m} first ({(r.stderr.strip().splitlines() or ['ok'])[-1][:120]})")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("scratch")
@@ -184,6 +199,7 @@ def main() -> int:
     # Before anything imports app/: config reads DATA_DIR once, at import, and unit() imports it -
     # set in end_to_end() it came too late, and the case went into the real store (2026-11-24).
     os.environ["DATA_DIR"] = str(scratch / "store")
+    import_order(args.repo)
     unit()
     uc = scratch / "usecase"
     subprocess.run([sys.executable, str(Path(__file__).with_name("gen_usecase.py")), str(uc)],

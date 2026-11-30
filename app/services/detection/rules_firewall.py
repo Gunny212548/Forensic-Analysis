@@ -22,7 +22,7 @@ the case.
 """
 
 from . import lines
-from .rules import DENY_VERDICTS, IPV4_RE, NON_PUBLIC_IPV4_RE
+from .common import DENY_VERDICTS, IPV4_RE, NON_PUBLIC_IPV4_RE
 
 # D1 data transfer (P6, Q70 - the user, 2026-11-27). A destination is rare when no more than this
 # share of the product's internal hosts reach it - RITA's "prevalence <= 0.02" (default_config.hjson,
