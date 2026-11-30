@@ -102,9 +102,9 @@ app/              FastAPI app - main.py (session middleware, static mount), conf
                        rules_entra rules_sigma sigma rule_meta lines areas severity
                        intel profiles confidence
   services/findings/   review lifecycle finding_ids findings_index related
-  services/case/       case_flow case_views overview projects investigation
-                       case_delete customer_delete
-  services/ai/         llm triage
+  services/case/       case_flow case_views task_views overview projects investigation
+                       case_delete customer_delete window
+  services/ai/         llm llm_settings triage
   services/report/     report report_skeleton report_summary report_th stix_export
                        attack_layer veris
   services/access/     auth authz google_login

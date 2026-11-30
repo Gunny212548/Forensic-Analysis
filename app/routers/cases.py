@@ -1,7 +1,6 @@
 import asyncio
 import re
 from collections import OrderedDict
-from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -9,7 +8,7 @@ from fastapi.responses import JSONResponse
 from .. import config
 from ..services.access import auth, authz
 from ..services.ai import llm_settings, triage
-from ..services.case import case_delete, case_flow, case_views, investigation, projects
+from ..services.case import case_delete, case_flow, case_views, investigation, projects, window
 from ..services.detection import profiles
 from ..services.findings import lifecycle, review
 from ..services.ingest import merge, provenance
@@ -352,7 +351,10 @@ def get_case_events(
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Case not found")
-    lo, hi = _when(since, "since"), _when(until, "until", upper=True)
+    try:
+        lo, hi = window.window(since, until)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
 
     # Inside a window the counts are the window's (an event with no readable time is in none).
     # Cached per case file: the table fetches a page per screenful as it scrolls, and these
@@ -384,30 +386,6 @@ def get_case_events(
         "ts_last": last or None,
         "windowed": bool(lo or hi),
     }
-
-
-_WHEN = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(:\d{2})?(\.\d{1,6})?)?$")
-
-
-def _when(text: str | None, name: str, upper: bool = False):
-    """A naive GMT+7 datetime from YYYY-MM-DD[THH:MM[:SS[.ffffff]]], or None. With
-    `upper`, the first instant after it at the precision written, so the end of the
-    window can be exclusive (db.time_window) and still keep the whole minute or day
-    the analyst named. An offset is refused rather than guessed (gotcha #21)."""
-    if text is None or not text.strip():
-        return None
-    m = _WHEN.match(text.strip())
-    if not m:
-        raise HTTPException(422, f"{name} must be YYYY-MM-DD, or YYYY-MM-DDTHH:MM[:SS], in GMT+7")
-    try:
-        when = datetime.fromisoformat(text.strip().replace(" ", "T"))
-    except ValueError:
-        raise HTTPException(422, f"{name} is not a real date or time")
-    if not upper:
-        return when
-    step = (timedelta(microseconds=1) if m.group(4) else timedelta(seconds=1) if m.group(3)
-            else timedelta(minutes=1) if m.group(2) else timedelta(days=1))
-    return when + step
 
 
 @router.get("/{case_id}/findings/events")
