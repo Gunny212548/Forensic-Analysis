@@ -239,7 +239,7 @@ export default function Findings({ param }) {
                       {r.fd}
                     </a>
                     {r.evidence_problem && (
-                      <div className="cell-sub ev-bad" title="The case's evidence file no longer matches its acquisition digest">
+                      <div className="cell-sub ev-bad" title="The evidence file no longer matches its acquisition digest">
                         evidence changed
                       </div>
                     )}
@@ -291,8 +291,8 @@ export default function Findings({ param }) {
           </button>
         </div>
         <div className="field-hint cust-note">
-          Only high and critical findings get an FD id and are listed here; lower ones stay on their case page.
-          A decision is taken on the case&apos;s Attack events. The counts above describe the selected customer,
+          Only high and critical findings get an FD id and are listed here; lower ones stay on their task.
+          A decision is taken on the task&apos;s Attack events. The counts above describe the selected customer,
           before the decision, severity and search filters. Times are GMT+7.
         </div>
       </div>

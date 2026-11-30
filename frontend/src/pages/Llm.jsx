@@ -95,7 +95,7 @@ export default function Llm() {
           <span className="muted">profile &quot;{data.in_use.name}&quot;</span>
           <button type="button" className="secondary llm-env" disabled={!!busy}
                   title="No model is called until a profile is set active again"
-                  onClick={() => act('off', turnLlmOff, 'The AI is off - a case is processed without its explanations')}>
+                  onClick={() => act('off', turnLlmOff, 'The AI is off - evidence is processed without its explanations')}>
             Turn the AI off
           </button>
         </div>
@@ -104,7 +104,7 @@ export default function Llm() {
           <span className="llm-inuse-label">In use</span>
           <strong>None - the AI is off</strong>
           <span className="muted">
-            A case is processed and its suggestions wait without an explanation; set a profile active, then Review again
+            Evidence is processed and its suggestions wait without an explanation; set a profile active, then Review again
             on the task.
           </span>
         </div>

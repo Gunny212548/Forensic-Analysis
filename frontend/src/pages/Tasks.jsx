@@ -90,7 +90,7 @@ export default function Tasks({ openNew = false }) {
                   <th>Task</th>
                   <th>Customer</th>
                   <th>Status</th>
-                  <th className="num">Cases</th>
+                  <th className="num">Evidence</th>
                   <th>Decided</th>
                   <th>Worst not decided</th>
                   <th>Last activity</th>

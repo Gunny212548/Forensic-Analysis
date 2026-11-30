@@ -80,7 +80,7 @@ export default function CustomerDetail({ companyId }) {
           <div className="panel">
             <h2>At a glance</h2>
             <dl className="cp-dl cp-glance">
-              <dt>Cases</dt>
+              <dt>Evidence</dt>
               <dd>
                 {t.cases} <span className="cell-sub">{t.ready} ready · {t.processing} processing · {t.failed} failed</span>
               </dd>
@@ -133,8 +133,8 @@ function CaseProject({ m, projects, companyId, onChange }) {
   const current = projects.find((p) => p.project_id === m.project_id)
   const locked = current?.status === 'closed'
   const busy = m.status === 'queued' || m.status === 'processing'
-  const reason = why('customer:manage') || (locked ? `"${current.name}" is closed - reopen it to move a case out`
-    : busy ? 'The case is being processed' : '')
+  const reason = why('customer:manage') || (locked ? `"${current.name}" is closed - reopen it to move evidence out`
+    : busy ? 'The evidence is being processed' : '')
   const move = async (e) => {
     setError('')
     try {
@@ -175,7 +175,7 @@ function ProjectsPanel({ companyId, projects, cases }) {
               <th>Status</th>
               <th>Opened</th>
               <th>Closed</th>
-              <th className="num">Cases</th>
+              <th className="num">Evidence</th>
               <th className="num">Not decided</th>
               <th>Highest not decided</th>
               <th>Last activity</th>
@@ -247,7 +247,7 @@ function CasesPanel({ cases, showProject = false, projects = [], companyId, onCh
             {!cases.length && (
               <tr>
                 <td colSpan={cols} className="empty">
-                  No cases yet
+                  No evidence yet
                 </td>
               </tr>
             )}
