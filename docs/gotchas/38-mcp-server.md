@@ -31,9 +31,9 @@ that do not exist. `get_timeline` - the whole case in event-time order, paged.
 `list_confirmed` - the finding groups the analyst confirmed (Accepted /
 Modified), by first event, with who decided; plus the undecided / rejected
 counts - the attack events to build a path from. `get_flow` - the six steps.
-Every row carries the event type (`event`, layer A, from `db.EVENT_TYPES` -
+Every row carries the event type (`event`, layer A, from `event_queries.EVENT_TYPES` -
 the same words the events table shows) and its `context` facts (layer C),
-because all lists of events go through one query, `db._events`. The status
+because all lists of events go through one query, `event_queries._events`. The status
 workflow (lifecycle) is no longer served: Respond left the flow (story 1).
 `get_profile` / `list_unusual` (branch `behaviour-profiles`; `kind` = source or account
 since `esxi-auth-dedupe`) serve the behaviour profiles of gotcha #57 - counted in SQL, so the model reads facts it could not count.

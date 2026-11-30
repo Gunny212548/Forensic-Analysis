@@ -1,6 +1,9 @@
 # Store split - design (draft, 2026-11-30)
 
-**Status:** design written 2026-11-30 for the user's approval. Nothing is built yet.
+**Status:** approved by the user 2026-11-30 ("ok": Q-SS1 yes, Q-SS2 (a), Q-SS3 yes) and built the
+same day. `docs/adr/ADR-007-store-split.md` records what was built and how it was verified,
+including the two places that changed from this design: the module names, and `finding_queries`
+in `findings/`.
 
 Item 2 of the architecture check of 2026-11-30, with item 3's `findings_index` move folded in.
 

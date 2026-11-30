@@ -4,7 +4,7 @@
 Asked to analyse an Azure AD sign-in case, the model called 20 successful
 logins from one Thai ISP address "potential compromise" - the shape of the
 account's own user. It was not reasoning badly: it had counts and nothing
-else, so `success x20` and `success x12` looked alike. `db.source_profiles()`
+else, so `success x20` and `success x12` looked alike. `event_queries.source_profiles()`
 now computes, per source, `auth_ok / auth_fail / allow / deny / days_active /
 span / first_seen` over the whole case, and `_build_prompt()` appends it as a
 compact "Source profiles" table (~15 tokens per source; input is not the

@@ -51,7 +51,7 @@ WHERE row_id BETWEEN <item's first> AND <item's last> AND ts IS NOT NULL
 ```
 
 `raw_events` is derived and rebuilt on every run (`db.drop` first), so this changes no
-evidence; `ts_raw` and `raw/` are untouched. The `_TZ_MARKER` test is the one `db._flags`
+evidence; `ts_raw` and `raw/` are untouched. The `_TZ_MARKER` test is the one `finding_queries._flags`
 already uses for `timezone-unconfirmed`, so "states an offset" means the same everywhere.
 A zip case has one provenance per member (`members[i].provenance`), applied to that member's
 `row_id` range. A zone is given as a UTC offset (`+00:00`, `-05:00`); named zones with DST are

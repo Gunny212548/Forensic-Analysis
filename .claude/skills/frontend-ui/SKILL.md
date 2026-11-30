@@ -62,7 +62,7 @@ A technique card stays *one* card and lists every customer it was seen in:
 the same technique is the same behaviour whoever it happened to. **An account on
 Top affected names where it was seen** (2026-10-27): "on" the computers whose logs
 hold its flagged events and "from" the source addresses - `NT AUTHORITY\SYSTEM` or a
-local `Administrator` is a different account on every computer (`db.account_origins`,
+local `Administrator` is a different account on every computer (`event_queries.account_origins`,
 a query of its own beside `risk_scores()`).
 
 ## The app, its look and the attack graph
@@ -210,7 +210,7 @@ the node's kind (address, host, account), the name underneath and callouts
 finding's level, technique labels in capsules tinted by level (cut at 34
 characters, the whole label its tooltip); every colour a token
 (`.ag-*` in styles.css). A node says only what the evidence does
-(`db.node_facts`): internal is RFC 1918 / loopback / link-local - not
+(`graph_queries.node_facts`): internal is RFC 1918 / loopback / link-local - not
 `ipaddress.is_private`, which also calls the RFC 5737 documentation ranges the
 synthetic attackers use private - and no role such as "domain controller".
 **What a node is (2026-10-30, gotcha #80):** an edge goes to the address it
