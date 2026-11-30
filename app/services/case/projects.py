@@ -23,7 +23,7 @@ the same node in every case of one customer (one network).
 from . import case_delete, case_views, overview
 from ..detection import rule_meta
 from ..findings import review
-from ..store import custody, db, hashchain, storage
+from ..store import custody, hashchain, storage
 from . import graph_queries
 from ..detection.severity import level_of
 

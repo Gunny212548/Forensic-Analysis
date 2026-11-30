@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.services.access import auth, authz  # noqa: E402
 from app.services.case import projects  # noqa: E402
 from app.services.store import db, hashchain, storage  # noqa: E402
+from app.services.findings import finding_queries
 
 failures = 0
 
@@ -107,7 +108,7 @@ busy = storage.create_case("b.log", "log", 1, company_id=CO, project=pj)["case_i
 storage.raw_path(busy, "log").write_text("Oct 1 00:00:01 h sshd[1]: y\n", encoding="utf-8")
 storage.update_case(busy, status="processing")
 print("Accepting several ticked suggestions at once (2026-11-04)")
-keys = [f["key"] for f in db.collapsed_findings(c1)]
+keys = [f["key"] for f in finding_queries.collapsed_findings(c1)]
 B = f"/api/cases/{c1}/review/batch"
 check("a batch that rejects is refused (400) - a rejection needs its reason",
       manager.post(B, json={"finding_keys": keys, "action": "reject"}).status_code == 400)
@@ -150,7 +151,7 @@ r = manager.post("/api/cases/merge", json={"case_ids": [c1, busy]})
 check(f"nor merged into it (409, {r.status_code})", r.status_code == 409 and "closed" in r.json()["detail"])
 # UX audit 2026-11-04: an Undo on a Closed project was taken (200) and left it Closed with a
 # suggestion not decided.
-k1 = db.collapsed_findings(c1)[0]["key"]
+k1 = finding_queries.collapsed_findings(c1)[0]["key"]
 r = manager.post(f"/api/cases/{c1}/review", json={"finding_key": k1, "action": "unreview"})
 check(f"nor a decision changed in it (409, {r.status_code})", r.status_code == 409 and "closed" in r.json()["detail"])
 check("so every suggestion stays decided",
@@ -260,7 +261,7 @@ check("a row is the customer page's row for that project, plus the customer's na
       all({k: v for k, v in r.items() if k != "company_name"}
           == next(p for p in projects.summary(r["company_id"]) if p["project_id"] == r["project_id"]) for r in rows_all))
 check("signed out it is refused", TestClient(app).get("/api/projects").status_code == 401)
-for key in [f["key"] for f in db.collapsed_findings(c2)]:
+for key in [f["key"] for f in finding_queries.collapsed_findings(c2)]:
     manager.post(f"/api/cases/{c2}/review", json={"finding_key": key, "action": "accept"})
 check("(Phishing closes once its case is decided)",
       manager.post(f"/api/companies/{CO}/projects/{OTHER}/close").status_code == 200)
@@ -326,7 +327,7 @@ firewall = timed_case([("2026-05-02 10:00:00", "R2002", "203.0.113.9", "10.0.0.2
 hosts = timed_case([("2026-05-01 09:00:00", "R3001", "203.0.113.9", "10.0.0.20", ["T1041"]),
                     ("2026-05-03 11:00:00", "R2007", "10.0.0.20", "198.51.100.4", ["T1071"])])
 for cid in (firewall, hosts):
-    for f in db.collapsed_findings(cid):
+    for f in finding_queries.collapsed_findings(cid):
         if f["rid"] != "R2007":  # left undecided
             manager.post(f"/api/cases/{cid}/review", json={"finding_key": f["key"], "action": "accept"})
 tl = analyst.get(f"/api/companies/{CO}/projects/{IV}/timeline").json()
@@ -335,7 +336,7 @@ check("the project timeline is empty while a suggestion of any of its cases is n
 gr = analyst.get(f"/api/companies/{CO}/projects/{IV}/graph").json()
 check("...and so is its path",
       not gr["graph"]["edges"] and not gr["risk"] and gr["undecided"] == 1 and gr["confirmed"] == 2)
-beacon = next(f for f in db.collapsed_findings(hosts) if f["rid"] == "R2007")
+beacon = next(f for f in finding_queries.collapsed_findings(hosts) if f["rid"] == "R2007")
 manager.post(f"/api/cases/{hosts}/review",
              json={"finding_key": beacon["key"], "action": "reject", "reason_code": "misinterpretation"})
 tl = analyst.get(f"/api/companies/{CO}/projects/{IV}/timeline").json()
@@ -408,7 +409,7 @@ acc_cases = [timed_case([("2026-05-04 10:00:00", "R2002", "203.0.113.7", "10.0.0
              timed_case([("2026-05-04 10:05:00", "R2002", "203.0.113.7", "10.0.0.30", ["T1110"], "adm.hd@corp.local"),
                          ("2026-05-04 10:06:00", "R2002", "203.0.113.7", "10.0.0.30", ["T1110"], "svc_sql")], acc)]
 for cid in acc_cases:
-    for f in db.collapsed_findings(cid):
+    for f in finding_queries.collapsed_findings(cid):
         manager.post(f"/api/cases/{cid}/review", json={"finding_key": f["key"], "action": "accept"})
 ag = analyst.get(f"/api/companies/{CO}/projects/{acc['project_id']}/graph").json()["graph"]["edges"]
 ae = next((e for e in ag if (e["from"], e["to"]) == ("203.0.113.7", "10.0.0.30")), {})
