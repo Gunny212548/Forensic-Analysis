@@ -13,6 +13,7 @@ from ..detection import areas, confidence, rule_meta
 from ..findings import finding_ids, lifecycle, related, review
 from ..ingest import provenance
 from ..store import custody, db
+from ..findings import finding_queries
 from . import graph_queries
 
 
@@ -108,20 +109,20 @@ def findings_view(case_id: str, manifest: dict, assign_ids: bool = True) -> list
     `assign_ids=False` is for a reader that must not write (the MCP server runs
     in its own process, and the id registry's lock is in-process): it shows the
     ids already handed out and leaves the rest empty."""
-    findings = db.collapsed_findings(case_id)
+    findings = finding_queries.collapsed_findings(case_id)
     # Admiralty grading (confidence.py): source reliability needs the
     # manifest's mapping and evidence plus the custody log; cross-source
     # confirmation needs the zip members' row ranges.
     confidence.annotate(
         manifest, custody.entries(case_id), findings,
-        db.entity_members(case_id, manifest.get("members") or []),
+        finding_queries.entity_members(case_id, manifest.get("members") or []),
     )
     state = review.current(case_id)
     flow = lifecycle.state(case_id)
     # FD-YYYY-nnnn for the findings that enter the workflow (finding_ids.py),
     # and the other findings of the same attack chain (related.py).
     ids = finding_ids.ensure(case_id, manifest, findings) if assign_ids else finding_ids.lookup(case_id)
-    chains = related.chains(db.finding_edges(case_id))
+    chains = related.chains(finding_queries.finding_edges(case_id))
     ai = triage.load(case_id)
     ai_items, ai_failed = ai.get("items") or {}, ai.get("failed") or {}
     for f in findings:
@@ -160,7 +161,7 @@ def decided(case_id: str) -> tuple[list[str], int]:
     narrative's graph are drawn from the confirmed ones only (the user, 2026-10-28)."""
     state = review.current(case_id)
     confirmed, undecided = [], 0
-    for f in db.collapsed_findings(case_id):
+    for f in finding_queries.collapsed_findings(case_id):
         status = (state.get(f["key"]) or {}).get("status", review.UNREVIEWED)
         if status in (review.ACCEPTED, review.MODIFIED):
             confirmed.append(f["key"])
@@ -245,7 +246,7 @@ def log_type(manifest: dict, row_id: int | None = None) -> str:
 def finding_sources(case_id: str, manifest: dict, key: str, limit: int, offset: int = 0) -> dict:
     """The events behind one finding, each with the file it came from - how a
     finding is traced back to its source (FR-4.1)."""
-    res = db.finding_rows(case_id, key, limit, offset)
+    res = finding_queries.finding_rows(case_id, key, limit, offset)
     for row in res["rows"]:
         row["source_file"] = source_file(manifest, row["row_id"])
     return {

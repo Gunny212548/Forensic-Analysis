@@ -21,7 +21,8 @@ from pathlib import Path
 
 from ... import config
 from . import lifecycle
-from ..store import custody, db, hashchain, storage
+from . import finding_queries
+from ..store import custody, hashchain, storage
 
 _lock = threading.Lock()
 
@@ -68,7 +69,7 @@ def ensure(case_id: str, manifest: dict | None = None, findings: list[dict] | No
         return {}
     manifest = manifest or storage.load_manifest(case_id) or {}
     if findings is None:
-        findings = db.collapsed_findings(case_id)
+        findings = finding_queries.collapsed_findings(case_id)
     wanted = sorted((f for f in findings if lifecycle.tracked(f)),
                     key=lambda f: (f.get("ts_min") is None, str(f.get("ts_min") or ""), f["key"]))
     if not wanted:

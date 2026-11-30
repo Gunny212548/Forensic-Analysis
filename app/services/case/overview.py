@@ -25,6 +25,7 @@ from ..detection import areas, rule_meta, rules
 from ..findings import finding_ids, findings_index, lifecycle, review
 from ..ingest import products
 from ..store import custody, db, filestamp, storage
+from ..findings import finding_queries
 from . import graph_queries
 from . import event_queries
 from ..detection.severity import level_of
@@ -101,7 +102,7 @@ def _case_facts(case_id: str) -> dict:
     finally:
         con.close()
 
-    collapsed = db.collapsed_findings(case_id)
+    collapsed = finding_queries.collapsed_findings(case_id)
     keys = [f["key"] for f in collapsed]
     state = review.current(case_id)
     open_lvls = [f["lvl"] or 0 for f in collapsed

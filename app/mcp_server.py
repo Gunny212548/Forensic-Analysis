@@ -46,6 +46,7 @@ from .services.detection import profiles, rule_meta
 from .services.findings import review
 from .services.report import veris
 from .services.store import custody, db, hashchain, storage
+from .services.findings import finding_queries
 from .services.case import event_queries
 from .services.detection.rules import RULE_ID_PATTERN, RULE_LABELS
 from .services.detection.severity import LEVELS, WEIGHT
@@ -251,7 +252,7 @@ def tool_get_finding_events(args: dict) -> dict:
     if not isinstance(key, str) or not _RULE_ID.match(key.split("|", 1)[0]):
         raise ToolError("finding_key is rid|srcip|username, as list_findings returns it")
     limit, offset = _page(args, 50)
-    res = db.finding_rows(m["case_id"], key, limit, offset)
+    res = finding_queries.finding_rows(m["case_id"], key, limit, offset)
     if not res["total"]:
         raise ToolError(f"No rows for finding {key} in {m['case_id']}")
     return {"case_id": m["case_id"], "finding_key": key, "evidence_sha256": _evidence_sha(m),
@@ -297,7 +298,7 @@ def tool_get_attack_graph(args: dict) -> dict:
 def tool_get_escalations(args: dict) -> dict:
     m = _case(args.get("case_id"))
     _ready(m)
-    return {"case_id": m["case_id"], "escalations": db.escalation_paths(m["case_id"])}
+    return {"case_id": m["case_id"], "escalations": finding_queries.escalation_paths(m["case_id"])}
 
 
 def tool_get_veris(args: dict) -> dict:

@@ -76,6 +76,7 @@ def main() -> int:
     sys.path.insert(0, args.repo)
     from app.services.ingest import pipeline
     from app.services.store import db, storage
+    from app.services.findings import finding_queries
     from app.services.case import graph_queries
 
     co = storage.create_company("Windows rules")["company_id"]
@@ -376,7 +377,7 @@ def main() -> int:
     # history is a fact for the AI (E-D2).
     con.close()
     from app.services.ai import triage
-    sugg = db.collapsed_findings(cid)
+    sugg = finding_queries.collapsed_findings(cid)
     per = defaultdict(list)
     for f in sugg:
         per[f["rid"]].append(f)

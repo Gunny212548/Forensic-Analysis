@@ -13,6 +13,7 @@ from . import case_views, projects
 from ..detection import areas, rule_meta
 from ..findings import review
 from ..store import db, storage
+from ..findings import finding_queries
 from . import graph_queries
 from . import event_queries
 
@@ -108,10 +109,10 @@ def events(company_id: str, project_id: str, only_flagged: bool, limit: int, off
             firsts.append(lo)
         if hi:
             lasts.append(hi)
-        for k in db.time_keys(cid, offset + limit, only_flagged, since, until):
+        for k in finding_queries.time_keys(cid, offset + limit, only_flagged, since, until):
             keyed.append(((0, k[0]) if k[0] is not None else _LAST, i, k[1], k[2] if only_flagged else "", cid))
         if only_flagged:
-            total += db.list_findings(cid, 1, 0, order="time", since=since, until=until)["total"]
+            total += finding_queries.list_findings(cid, 1, 0, order="time", since=since, until=until)["total"]
     if not only_flagged:
         total = total_rows
     keyed.sort(key=lambda k: k[:4])
@@ -125,7 +126,7 @@ def events(company_id: str, project_id: str, only_flagged: bool, limit: int, off
         want = by_case.get(cid)
         if not want:
             continue
-        got = (db.finding_lines(cid, want) if only_flagged
+        got = (finding_queries.finding_lines(cid, want) if only_flagged
                else event_queries.events_by_id(cid, [r for r, _ in want]))
         for row in got:
             row.update(_case_ref(m))

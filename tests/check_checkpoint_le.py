@@ -55,6 +55,7 @@ def main() -> int:
     sys.path.insert(0, args.repo)
     from app.services.ingest import checkpoint_le, identify, pipeline
     from app.services.store import db, storage
+    from app.services.findings import finding_queries
     from app.services.case import event_queries
 
     print("record grammar")
@@ -121,7 +122,7 @@ def main() -> int:
     check(events[1]["event"] == "Log update (same connection)", "an update row is typed as one")
     check(events[8]["ts"] is None and events[8]["raw"].startswith("12345 - not a Check Point"),
           "the row that is not a record is loaded with its text")
-    flags = {fl for fd in db.collapsed_findings(m["case_id"]) for fl in fd["flags"]}
+    flags = {fl for fd in finding_queries.collapsed_findings(m["case_id"]) for fl in fd["flags"]}
     check("timezone-unconfirmed" not in flags, f"an epoch states its zone - no timezone-unconfirmed ({flags})")
     base = facts(m)[1:]
 
