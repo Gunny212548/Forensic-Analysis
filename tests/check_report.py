@@ -213,12 +213,16 @@ refusals = {
     "tag(s) no draft fills (a typo?): custmer": skeleton(extra="{{ custmer }}"),
     "a tag does not parse": skeleton(extra="{{ customer "),
     "INCLUDEPICTURE field": skeleton(field='INCLUDEPICTURE "https://example.com/logo.png" \\* MERGEFORMATINET'),
+    "INCLUDEPICTURE field (lowercase)": skeleton(field='includepicture "https://example.com/logo.png"'),
     "outside the file": skeleton(external=(RT.IMAGE, "https://example.com/logo.png")),
+    "outside the file (spoofed hyperlink path)": skeleton(external=(RT.IMAGE, "https://example.com/relationships/hyperlink")),
+    "a test render failed": skeleton(extra="{{ customer.__class__.__mro__ }}"),
 }
 for why, data in refusals.items():
     r = put_skeleton(admin, data)
     probs = (r.json().get("detail") or {}).get("problems", []) if r.status_code == 400 else []
-    check(f"refused, naming '{why}' ({r.status_code})", r.status_code == 400 and any(why in p for p in probs))
+    want = why.split(" (")[0]
+    check(f"refused, naming '{why}' ({r.status_code})", r.status_code == 400 and any(want in p for p in probs))
 check("nothing refused became the skeleton", report_skeleton.current() is None)
 r = put_skeleton(admin, skeleton(external=(RT.HYPERLINK, "https://www.example.com/")), "with-link.docx")
 check("a hyperlink to a website is allowed (it loads nothing)", r.status_code == 200)
@@ -337,6 +341,24 @@ for name, files, why in (
                                       "svg": ("g.svg", io.BytesIO(SVG.replace(
                                           b"<circle", b'<circle fill="url(https://x/p.svg#g)"/><circle')),
                                           "image/svg+xml")}, "outside"),
+        ("an event handler after '>' in an attribute", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                                                        "svg": ("g.svg", io.BytesIO(SVG.replace(
+                                                            b"<circle", b'<g title="a>b" onload="alert(1)"/><circle')),
+                                                            "image/svg+xml")}, "event handler"),
+        ("an unprefixed handler element", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                                           "svg": ("g.svg", io.BytesIO(SVG.replace(
+                                               b"<circle", b"<handler>x</handler><circle")),
+                                               "image/svg+xml")}, "handler"),
+        ("a data: href in the SVG", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                                     "svg": ("g.svg", io.BytesIO(SVG.replace(
+                                         b"<circle", b'<a href="data:text/html,x"/><circle')),
+                                         "image/svg+xml")}, "outside"),
+        ("an animated href in the SVG", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                                         "svg": ("g.svg", io.BytesIO(SVG.replace(
+                                             b"<circle", b'<animate attributeName="href" to="https://x/y"/><circle')),
+                                             "image/svg+xml")}, "animated"),
+        ("broken XML as SVG", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                               "svg": ("g.svg", io.BytesIO(b"<svg><unclosed>"), "image/svg+xml")}, "valid SVG"),
         ("an SVG without its PNG", {"svg": ("g.svg", io.BytesIO(SVG), "image/svg+xml")}, "PNG")):
     r = analyst.post(f"{BASE}/draft", files=files)
     check(f"{name}: refused (400, {r.status_code})", r.status_code == 400 and why in r.json()["detail"])

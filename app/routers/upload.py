@@ -118,23 +118,27 @@ def upload_log(
             if project is None:
                 _authorize(user, authz.CUSTOMERS)  # so is a new project
                 project = storage.create_project(company["company_id"], project_name, user["email"])
-    # A closed investigation stays as it was reported (Q111): reopen it first.
-    if storage.project_status(project) == storage.PROJECT_CLOSED:
-        raise HTTPException(409, f"Task \"{project['name']}\" is closed - reopen it to add evidence")
-
-    manifest = storage.create_case(
-        original_filename=filename,
-        file_kind=kind,
-        size_bytes=0,
-        note=note,
-        company_id=company["company_id"],
-        company_name=company["name"],
-        project=project,
-    )
-    case_id = manifest["case_id"]
-    # Until the whole file is on disk a restart must fail this case, not leave it
-    # `queued` for ever (services/store/jobs.py).
-    jobs.begin(case_id)
+    # Check closed status and create the case atomically under PROJECT_LOCK so an upload
+    # cannot race with projects.close() (Q111).
+    with storage.PROJECT_LOCK:
+        project = storage.load_project(company["company_id"], project["project_id"])
+        if project is None:
+            raise HTTPException(409, "Task not found for this customer")
+        if storage.project_status(project) == storage.PROJECT_CLOSED:
+            raise HTTPException(409, f"Task \"{project['name']}\" is closed - reopen it to add evidence")
+        manifest = storage.create_case(
+            original_filename=filename,
+            file_kind=kind,
+            size_bytes=0,
+            note=note,
+            company_id=company["company_id"],
+            company_name=company["name"],
+            project=project,
+        )
+        case_id = manifest["case_id"]
+        # Until the whole file is on disk a restart must fail this case, not leave it
+        # `queued` for ever (services/store/jobs.py).
+        jobs.begin(case_id)
     # The raw copy keeps the analyst's bytes as uploaded - compressed stays
     # compressed; the pipeline reads it through gzip/zip itself.
     dest = storage.raw_path(case_id, f"{kind}.gz" if compression == "gz" else kind)

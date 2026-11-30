@@ -141,9 +141,10 @@ print("what is off this PC")
 cases = {"http://127.0.0.1:11434": False, "http://10.1.2.3:8000/v1": False, "http://192.168.1.5": False,
          "http://host.docker.internal:11434": False, "http://ollama:11434": False, "http://lm.local:1234/v1": False,
          "http://[::1]:11434": False, "http://box.lan:8000": False, "https://api.groq.com/openai/v1": True,
-         "http://8.8.8.8/v1": True, "https://llm.example.com/v1": True}
-check("loopback, private, link-local, the Docker host, a single label and a local suffix are on the network; "
-      "a public address or name is not",
+         "http://8.8.8.8/v1": True, "https://llm.example.com/v1": True,
+         "http://134744072/v1": True, "http://0x08080808/v1": True, "http://169.254.169.254/v1": True}
+check("loopback, private, the Docker host, a single label and a local suffix are on the network; "
+      "a public, numeric/hex IP, link-local metadata address or public name is not",
       all(llm_settings.is_remote(u) == want for u, want in cases.items()))
 
 print("no profile: the AI is off - .env names no model (M-D9)")
@@ -182,7 +183,10 @@ bad = [{"kind": "x", "base_url": LOCAL, "model": "m"}, {"kind": "ollama", "base_
        {"kind": "openai", "base_url": "http://h.lan/v1?k=1", "model": "m"},
        {"kind": "ollama", "base_url": LOCAL, "model": "m", "num_ctx": 100},
        {"kind": "ollama", "base_url": LOCAL, "model": "m", "max_tokens": 10},
-       {"kind": "ollama", "base_url": "", "model": "m"}]
+       {"kind": "ollama", "base_url": "", "model": "m"},
+       {"kind": "openai", "base_url": "http://134744072/v1", "model": "m"},
+       {"kind": "openai", "base_url": "http://0x08080808/v1", "model": "m"},
+       {"kind": "openai", "base_url": "http://169.254.169.254/latest/meta-data", "model": "m"}]
 check("unknown kind, non-http URL, no model, credentials or a query in the URL, a context or budget out of range, "
       "an Ollama with no URL (none on this PC): 400",
       all(admin.post("/api/llm/profiles", json=b).status_code == 400 for b in bad) and not llm_settings.store_path().exists())

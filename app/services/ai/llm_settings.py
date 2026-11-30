@@ -23,6 +23,7 @@ the log line says it was confirmed.
 import ipaddress
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -118,17 +119,38 @@ def health_path() -> Path:
     return _dir() / "health.json"
 
 
-def is_remote(base_url: str) -> bool:
-    """True when the endpoint is not on this PC or its local network: a public address, or a
-    name that is not the Docker host, localhost, a single label or a local-only suffix. A
-    name is judged by its spelling, not resolved - a public name pointing at a private address
-    is still called remote, which errs on the side of the warning."""
-    host = (urlparse(base_url).hostname or "").lower()
+_NUM_LABEL = re.compile(r"^(?:0x[0-9a-f]+|0[0-7]+|\d+)$")
+
+
+def _is_numeric_ip_host(host: str) -> bool:
+    """True for non-canonical numeric IPv4 spellings (decimal 134744072, hex 0x08080808,
+    short 127.1, octal 010.0.0.1) that standard DNS/OS resolvers map to IPv4 addresses."""
     if not host:
+        return False
+    parts = host.split(".")
+    if not all(_NUM_LABEL.match(p) for p in parts):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False  # canonical dotted-quad IPv4
+    except ValueError:
+        return True
+
+
+def is_remote(base_url: str) -> bool:
+    """True when the endpoint is not on this PC or its local network: a public address, a
+    link-local/metadata address, a non-canonical numeric IP, or a name that is not the Docker
+    host, localhost, a single label or a local-only suffix. A name is judged by its spelling,
+    not resolved - a public name pointing at a private address is still called remote, which
+    errs on the side of the warning."""
+    host = (urlparse(base_url).hostname or "").lower()
+    if not host or _is_numeric_ip_host(host):
         return True
     try:
         ip = ipaddress.ip_address(host)
-        return not (ip.is_private or ip.is_loopback or ip.is_link_local)
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            return True
+        return not (ip.is_private or ip.is_loopback)
     except ValueError:
         pass
     if host in ("localhost", "host.docker.internal") or "." not in host:
@@ -296,6 +318,15 @@ def _kind_and_url(fields: dict) -> tuple[str, str]:
         raise Refused("the base URL must start with http:// or https:// and name a host")
     if u.query or u.fragment or u.username or u.password:
         raise Refused("the base URL takes no query, fragment or user name - put a key in API key")
+    host = u.hostname.lower()
+    if _is_numeric_ip_host(host):
+        raise Refused("the base URL must use a standard IP address or hostname")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_link_local or ip.is_multicast or ip.is_unspecified):
+        raise Refused("link-local, multicast and unspecified addresses are not allowed")
     return kind, base_url
 
 
@@ -437,14 +468,14 @@ async def models(s: dict) -> list[str]:
     """The endpoint's own model list: Ollama's /api/tags, Anthropic's /v1/models, or /models."""
     url = s["base_url"] + {"ollama": "/api/tags", "anthropic": "/v1/models"}.get(s["kind"], "/models")
     try:
-        async with httpx.AsyncClient(timeout=10) as c:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as c:
             r = await c.get(url, params={"limit": 1000} if s["kind"] == "anthropic" else None, headers=headers(s))
     except httpx.HTTPError as exc:
         # Name the URL: with the base URL left blank the page never showed which one was tried.
         hint = " - is Ollama running (ollama serve)?" if s["kind"] == "ollama" and not is_remote(url) else ""
         raise EndpointError(f"{url} did not answer ({type(exc).__name__}){hint}") from exc
     if r.status_code != 200:
-        raise EndpointError(f"{url} answered {r.status_code}: {r.text[:200]}")
+        raise EndpointError(f"{url} answered {r.status_code}")
     body = r.json()
     rows = body.get("models") if s["kind"] == "ollama" else body.get("data")
     names = [m.get("name") or m.get("model") or m.get("id") for m in rows or []]
@@ -464,7 +495,7 @@ async def test(s: dict) -> dict:
         payload = {"model": s["model"], "messages": msgs, "max_tokens": 20, "temperature": 0}
     started = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=timeout(s)) as c:
+        async with httpx.AsyncClient(timeout=timeout(s), follow_redirects=False) as c:
             r = await c.post(chat_url(s), json=payload, headers=headers(s))
     except httpx.HTTPError as exc:
         out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300], "seconds": round(time.monotonic() - started, 2)}
@@ -473,7 +504,7 @@ async def test(s: dict) -> dict:
     seconds = round(time.monotonic() - started, 2)
     out = None
     if r.status_code != 200:
-        out = {"ok": False, "error": f"{chat_url(s)} answered {r.status_code}: {r.text[:200]}", "seconds": seconds}
+        out = {"ok": False, "error": f"{chat_url(s)} answered {r.status_code}", "seconds": seconds}
     else:
         try:
             body = r.json()

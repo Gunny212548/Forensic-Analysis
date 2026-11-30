@@ -29,7 +29,7 @@ from datetime import datetime
 import duckdb
 
 from ..detection.common import DENY_VERDICTS
-from ..store import db
+from ..store import db, storage
 from ..store.db import _fmt_ts
 from . import graph_queries
 
@@ -69,20 +69,25 @@ def _columns(con, schema: str, table: str) -> set[str]:
 def open_task(case_ids: list[str]) -> tuple[duckdb.DuckDBPyConnection, dict[int, str]]:
     """One in-memory connection over every case, with `raw_events`, `win_events` and `marks` as
     views over all of them. Returns it and {index: case_id}."""
-    con = duckdb.connect()
+    con = duckdb.connect(config=db.DB_CONFIG)
     con.execute(f"SET TimeZone = '{db.config.EVENT_TZ_NAME}'")
     raw, win, marks, index = [], [], [], {}
     for i, cid in enumerate(case_ids):
+        if not storage.valid_case_id(cid):
+            con.close()
+            raise ValueError(f"not a case id: {cid!r}")
         path = db.db_path(cid)
         if not path.exists():
             continue
         alias = f"c{i}"
-        con.execute(f"ATTACH '{path.as_posix()}' AS {alias} (READ_ONLY)")
+        p_sql = path.as_posix().replace("'", "''")
+        c_sql = cid.replace("'", "''")
+        con.execute(f"ATTACH '{p_sql}' AS {alias} (READ_ONLY)")
         index[i] = cid
         shift = f"(({i}::BIGINT << {_SHIFT}) + r.row_id)"
         cols = _columns(con, alias, "raw_events")
         product = "r.product" if "product" in cols else "NULL::VARCHAR"
-        raw.append(f"SELECT {shift} AS row_id, '{cid}' AS case_id, r.row_id AS case_row, r.ts, r.srcip, "
+        raw.append(f"SELECT {shift} AS row_id, '{c_sql}' AS case_id, r.row_id AS case_row, r.ts, r.srcip, "
                    f"r.dstip, r.dstport, r.username, r.program, r.hostname, r.action, r.verdict, "
                    f"r.bytes_sent, r.raw, {product} AS product FROM {alias}.raw_events r")
         tables = {t for (t,) in con.execute(

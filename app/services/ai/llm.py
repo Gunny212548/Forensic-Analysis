@@ -90,7 +90,8 @@ def max_tokens() -> int:
 
 def _client() -> httpx.AsyncClient:
     s = llm_settings.active()
-    return httpx.AsyncClient(timeout=llm_settings.timeout(s) if s else config.LLM_REMOTE_TIMEOUT)
+    return httpx.AsyncClient(timeout=llm_settings.timeout(s) if s else config.LLM_REMOTE_TIMEOUT,
+                             follow_redirects=False)
 
 
 def _to_ollama(payload: dict, s: dict | None = None) -> dict:
