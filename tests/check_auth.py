@@ -135,6 +135,10 @@ def main() -> int:
         c.cookies.set(auth.COOKIE_NAME, old_cookie.rsplit(".", 1)[0] + ".AAAA")
         check(c.get("/api/auth/me").status_code == 401, "a forged signature is refused")
         c.cookies.clear()
+        # compare_digest raises TypeError on a non-ASCII str - it was a 500 (docs/OPEN.md).
+        for bad in ("abc.\u00e9", "\u00e9.\u00e9", old_cookie.rsplit(".", 1)[0] + ".\u00e9\u00e9"):
+            r = c.get("/api/auth/me", headers={"Cookie": f"{auth.COOKIE_NAME}={bad}".encode()})
+            check(r.status_code == 401, f"a non-ASCII cookie {bad[-6:]!r} -> 401, not 500 ({r.status_code})")
         legacy = auth._b64(json.dumps({"email": ALICE, "exp": int(time.time()) + 3600}).encode())
         sig = auth._b64(__import__("hmac").new(auth._secret(), legacy.encode(), "sha256").digest())
         c.cookies.set(auth.COOKIE_NAME, f"{legacy}.{sig}")
