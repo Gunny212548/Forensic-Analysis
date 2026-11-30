@@ -22,7 +22,8 @@ from datetime import datetime, timedelta, timezone
 from ... import config
 from . import case_views
 from ..detection import areas, rule_meta, rules
-from ..findings import finding_ids, findings_index, lifecycle, review
+from . import findings_index
+from ..findings import finding_ids, lifecycle, review
 from ..ingest import products
 from ..store import custody, db, filestamp, storage
 from ..findings import finding_queries
