@@ -82,6 +82,36 @@ def logout(request: Request, response: Response):
     return {"ok": True}
 
 
+@router.post("/password")
+def change_password(request: Request, response: Response, body: dict = Body(...)):
+    """The signed-in account changes its own password (the user, 2026-11-30). The current
+    password is asked, and a wrong one counts against the sign-in throttle like a failed
+    sign-in, so this route is no way around it. This session stays signed in; others end."""
+    email = request.state.user["email"]
+    current, new = body.get("current") or "", body.get("new") or ""
+    if not (isinstance(current, str) and isinstance(new, str)
+            and len(current) <= auth.MAX_PASSWORD and len(new) <= auth.MAX_PASSWORD):
+        raise HTTPException(400, "current and new must be text")
+    client = _client(request)
+    wait, token, _scope = auth.throttle.begin(email)
+    if token is None:
+        minutes = -(-wait // 60)
+        raise HTTPException(429, f"Too many wrong passwords. Try again in {minutes} minute"
+                                 f"{'s' if minutes != 1 else ''}.", headers={"Retry-After": str(wait)})
+    try:
+        user = auth.change_own_password(email, current, new)
+    except PermissionError as exc:
+        auth.audit("password_change_failed", account=email, client=client)
+        raise HTTPException(403, str(exc))
+    except auth.AccountError as exc:
+        auth.throttle.succeed(email, token)  # a short new password is not a guess at the current one
+        raise HTTPException(400, str(exc))
+    auth.throttle.succeed(email, token)
+    auth.audit("password_changed", account=email, client=client)
+    _set_session(request, response, user)
+    return _session_view(user)
+
+
 @router.get("/me")
 def me(request: Request):
     # The middleware in main.py has already rejected a missing session.

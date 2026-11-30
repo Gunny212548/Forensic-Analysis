@@ -11,6 +11,7 @@ import FindingDetail from './pages/FindingDetail.jsx'
 import Placeholder from './pages/Placeholder.jsx'
 import Login from './pages/Login.jsx'
 import Llm from './pages/Llm.jsx'
+import Password from './pages/Password.jsx'
 import Users from './pages/Users.jsx'
 import Sidebar, { NAV_GROUPS } from './components/Sidebar.jsx'
 import { UserContext } from './permissions.js'
@@ -21,7 +22,7 @@ const MENU = NAV_GROUPS.flatMap((g) => g.items)
 // #/case and #/cases: there is no case page or case list since 2026-11-23 - the work happens on
 // the task, and a case's address opens its task (docs/specs/task_flow.md).
 const LEGACY = ['result', 'reports', 'timeline', 'attack-graph', 'upload', 'cases']
-const PAGES = [...MENU.map((it) => it.route), 'case', 'finding', ...LEGACY]
+const PAGES = [...MENU.map((it) => it.route), 'case', 'finding', 'password', ...LEGACY]
 
 // Where each tab of the old Reports page lives now (docs/specs/case_flow_design.md R13).
 const REPORTS_TAB_STEP = {
@@ -241,6 +242,7 @@ export default function App() {
         )}
         {page === 'settings' && <Users />}
         {page === 'llm' && <Llm />}
+        {page === 'password' && <Password onChanged={setUser} />}
         {placeholder && <Placeholder title={placeholder.label} />}
       </main>
     </div>

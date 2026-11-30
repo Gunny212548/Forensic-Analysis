@@ -31,8 +31,10 @@ export const NAV_GROUPS = [
     items: [
       { route: 'customers', label: 'Customers' },
       // The AI's model profiles, admin (the user, 2026-11-24: a manager like ARTEX's).
-      { route: 'llm', label: 'LLM' },
-      { route: 'settings', label: 'Settings' },
+      // `need`: shown only to a role that may use the page (the user, 2026-11-30 - an
+      // analyst used to open both and find only "needs Admin").
+      { route: 'llm', label: 'LLM', need: 'account:manage' },
+      { route: 'settings', label: 'Settings', need: 'account:manage' },
     ],
   },
 ]
@@ -66,7 +68,7 @@ export default function Sidebar({ active, counts = {}, user, onLogout }) {
         {NAV_GROUPS.map((g) => (
           <div className="sidebar-group" key={g.label}>
             <div className={`sidebar-group-label tone-${g.tone}`}>{g.label}</div>
-            {g.items.map((it) => (
+            {g.items.filter((it) => !it.need || (user.permissions || []).includes(it.need)).map((it) => (
               <a
                 key={it.route}
                 href={`#/${it.route}`}
@@ -95,6 +97,9 @@ export default function Sidebar({ active, counts = {}, user, onLogout }) {
         <div>
           <div className="sidebar-user-name" title={user.email}>{user.name}</div>
           <div className="sidebar-user-role">{ROLE_NAMES[user.role] || user.role}</div>
+          {user.has_password !== false && (
+            <a className="link-button sidebar-password" href="#/password">Change password</a>
+          )}
           <button type="button" className="link-button" onClick={onLogout}>
             Log out
           </button>

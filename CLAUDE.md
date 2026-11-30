@@ -392,6 +392,7 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 **AI** (`triage.py`, `llm.py`, `report_summary.py`, `veris.py`)
 - #89 The AI's model is a profile on the LLM page, like ARTEX's (admin; docs/specs/manage_llm.md): cards, one active, health from the last test / call, a side-sheet editor; a format - Ollama (native `/api/chat`), OpenAI Chat Completions or Anthropic (Messages API, the schema as a forced tool) - its base URL automatic (blank = the format's own, a pasted `/v1` or endpoint path trimmed, 2026-11-26), one model for both uses; profiles + keys in `AUTH_DIR/llm/`, a key never returned nor logged; activating one off this PC needs a confirmation (409 without); every call asks `llm_settings.active()`; no profile active = the AI off (#93).
 - #93 No AI on this PC (the user, 2026-11-27; M-D9 / M-D10): `active()` is a profile or None - none is `ai_review` `off` with the reason, Review again 409, the report without its summary; `.env` names no model (`LLM_PROVIDER` / `OLLAMA_MODEL` / `GROQ_*` not read); "Use .env" is Turn the AI off (`POST /api/llm/off`); an Ollama profile needs its URL; every profile is off this PC, so customer data leaves it whenever the AI runs.
+- #94 A per-case cache is stamped on the case's own files and its own slice of a shared file, never the shared file: the Dashboard / Findings caches watched the customer's FD-id registry, so one upload made every case of the customer cold (51 items, 16.7 s -> 0.47 s with `finding_ids.stamp`); the cold build after a restart (~0.3 s an item) is still open.
 - #86 The case narrative (`/analyze`, `analysis.py`, `grounding.py`, MCP `get_analysis`, `bench_llm.py`) was retired on 2026-11-23: no screen showed it, it read rejected suggestions and went stale silently; the report summary replaces it. #5, #13, #36 and #37 below are its history - #13's lesson (hand the model the fact) still holds for triage.
 - #72 The AI explains and never decides (the user, 2026-10-27): no accept / reject / "likely attack" - what happened, why it fired, facts for an attack and for an ordinary cause, what is not shown, check next (Heuer ACH); log values quoted; the review line keeps only model + time; old advice replaced by Review again; one schema per suggestion (a batch-wide enum let 13 of 113 name another rule's false positive), the attack side `minItems: 1` (optional, 16 of 94 attacks came back empty); ~14 s a suggestion.
 - #71 Every suggestion is reviewed by the AI itself, no cap (the user's requirement): the case is ready after the rules and the review runs on in the background (`triage.enqueue`, one worker, resumed at start-up), every rule first, a failed batch retried then sent one by one, what is left listed with "Review again" (`POST /ai-review`); batch size measured (`TRIAGE_BATCH`).
@@ -443,6 +444,11 @@ one; update that table whenever a step changes.
   the resumable upload (IAI-24) is not built.
 - **The analyst decides; the system and the AI only suggest** (gotchas #72, #73). The status
   workflow and MTTC are off the screens; `lifecycle.py` stays for the audit trail.
+- **Accept or Reject, nothing else on a card** (the user, 2026-11-30): Modified left the screen (it
+  asked for nothing; old Modified decisions stay in the log and the Findings filter). A rejection's
+  first reason is "Authorised or harmless (benign true positive)"; reasons show as words. A card
+  stays where it was when decided - not sorted "not decided first" (NFR-9 set aside). An account
+  sees only the menu items its role may use, and changes its own password (`#/password`).
 - Alerts, Threat Intel, Playbooks and Assets pages are cut.
 - Work is tracked in Jira project `IAI` (https://titlenattapat.atlassian.net): the active
   sprint in rank order, a dependent criterion split into a story of the later sprint.

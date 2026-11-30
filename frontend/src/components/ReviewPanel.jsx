@@ -8,9 +8,8 @@ import { useAccess } from '../permissions.js'
 import AiReview from './AiReview.jsx'
 import { Section } from './cards.jsx'
 
-// Unreviewed first, whatever its confidence: a high-confidence finding
-// nobody has looked at must never sit above a reviewed one (NFR-9).
-const ORDER = { Unreviewed: 0, Modified: 1, Accepted: 2, Rejected: 3 }
+// Cards are no longer sorted "Unreviewed first" (NFR-9): the user chose on 2026-11-30 that a
+// decided card stays in place - see the sort below.
 
 /** The review unit is the collapsed finding (rid|srcip|username), not the
  *  row - one case has 20,063 finding rows and 4 reviewable findings, and
@@ -156,16 +155,15 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
   if (error && !data) return <Empty>{error}</Empty>
   if (!data) return <Empty>Loading...</Empty>
 
-  // Within each review status, work in progress first (Investigating /
-  // Contained), then Open, then Resolved, then findings outside the
-  // workflow - and a fixed tie-break, so a finding does not jump away from
-  // under the analyst when the list reloads after a change.
+  // Not by the analyst's decision (the user, 2026-11-30): a card decided stays where it was
+  // instead of dropping to the end of its rule. Work in progress first (Investigating /
+  // Contained), then Open, then Resolved, then findings outside the workflow - none of which
+  // a decision changes - and a fixed tie-break, so nothing jumps when the list reloads.
+  // What is not decided yet is the badge on each card and "Select the N not decided".
   const flowRank = (f) =>
     !f.lifecycle?.tracked ? 3 : { Investigating: 0, Contained: 0, Open: 1, Resolved: 2 }[f.lifecycle.status] ?? 1
   const findings = (data.findings || []).slice().sort((a, b) => {
-    const d = ORDER[a.review.status] - ORDER[b.review.status]
     return (
-      d ||
       flowRank(a) - flowRank(b) ||
       b.lvl - a.lvl ||
       b.cnt - a.cnt ||
@@ -437,7 +435,7 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
         {f.review.actor && (
           <div className="rv-who">
             {f.review.actor} · {shortTs(f.review.ts)}
-            {f.review.reason_code ? ` · ${f.review.reason_code}` : ''}
+            {f.review.reason_code ? ` · ${reasonCodes[f.review.reason_code] || f.review.reason_code}` : ''}
           </div>
         )}
 
@@ -467,7 +465,7 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
               <option value="">- choose a reason -</option>
               {Object.entries(reasonCodes).map(([code, label]) => (
                 <option value={code} key={code}>
-                  {label} ({code})
+                  {label}
                 </option>
               ))}
             </select>
@@ -501,13 +499,6 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
               onClick={() => submit(f, 'accept')}
             >
               Accept
-            </button>
-            <button
-              className="rv-btn rv-modify"
-              disabled={busy || !mayReview || !!data.decisions_locked}
-              onClick={() => submit(f, 'modify')}
-            >
-              Modified
             </button>
             <button
               className="rv-btn rv-reject"

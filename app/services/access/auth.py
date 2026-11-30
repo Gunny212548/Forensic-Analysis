@@ -115,7 +115,9 @@ def public(user: dict) -> dict:
     controls need another role (the server decides regardless)."""
     return {"email": user["email"], "name": user.get("name") or user["email"],
             "role": user.get("role") or DEFAULT_ROLE, "disabled": bool(user.get("disabled")),
-            "permissions": authz.permissions(user)}
+            "permissions": authz.permissions(user),
+            # Whether it has a password here to change (a Google-only account has none).
+            "has_password": has_password(user)}
 
 
 def authenticate(email: str, password: str) -> dict | None:
@@ -415,6 +417,25 @@ _NO_PASSWORD = "!"  # not a scrypt$ hash: _check_hash refuses every password aga
 
 def has_password(user: dict) -> bool:
     return str(user.get("password") or "").startswith("scrypt$")
+
+
+def change_own_password(email: str, current: str, new: str) -> dict:
+    """The signed-in account changes its own password (the user, 2026-11-30): the current one
+    first, the new one under the same rule as an admin's reset; logged as the account itself.
+    Its other sessions end (a session is bound to the hash); the caller re-issues this one."""
+    email = normalize_email(email)
+    _check_password(new)
+    with _accounts_lock:
+        users = load_users()
+        user = users.get(email)
+        if user is None or not has_password(user):
+            raise AccountError("this account signs in with Google and has no password here")
+        if not _check_hash(current or "", user["password"]):
+            raise PermissionError("the current password is not right")
+        _audit_account(email, "password_changed", email)
+        users[email] = {**user, "password": hash_password(new)}
+        save_users(users)
+        return users[email]
 
 
 def google_account(email: str, name: str, sub: str) -> dict:
