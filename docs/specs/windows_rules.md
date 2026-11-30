@@ -389,6 +389,29 @@ Lotus / Mekong / Kinnaree unchanged.
 one source as one account (not flagged), and the same on one day (flagged) - beside the Mekong
 quarter, unchanged. Parity. Kinnaree and Lotus re-scored, reported as a measurement of the fix.
 
+## Story 5h - the log cleared by the session that set something up (built 2026-11-27, P2)
+
+- **W-D18** - WIN-HOST-4, high, T1070.001: a 1102 ("The audit log was cleared") and an earlier 4697
+  (service installed) / 4698 (task created) / 4720 (account created) on the same host with the same
+  `SubjectLogonId` - ATT&CK T1070 DET0184 AN0520 ("deleting or modifying logs ... that follow suspicious
+  process activity or elevated access escalation"), whose TimeWindow ("within X mins after
+  persistence/setup activities") has no value: linked by the session, as W-D2 links everything. SYSTEM's
+  and the other shared sessions (`SYSTEM_SESSIONS`) left out. A lone 1102 stays SigmaHQ's "Security
+  Eventlog Cleared" (W-D1). 104 (another log cleared) names a user and a process, no session - not read.
+  Tested on synthetic events (`tests/check_windows_host4.py`); measured on EVTX-ATTACK-SAMPLES (below).
+- **W-D19 (P7)** - a fact, not a filter: WIN-LAT-2 / WIN-LAT-4 say on how many days of the evidence the
+  account signed in from the finding's source (two or more; `rules_windows._PAIR_DAYS`, any logon type).
+  Hopper (Ho et al., USENIX Security 2021, §6.1) flags a path where the actor uses credentials that are not
+  their own. Tried first as a filter (leave out a pair seen on two days or more): Mekong's rollouts from
+  adm.it's workstation went (47 days, 23 btp rows) and the blind quarter's PDQ (3 days, 8 look-alike rows),
+  but so did **K10** - pass-the-hash as administrator from APP01, which K8 / K9 had used a week before (2
+  days). No line between 2 and 3 days is the evidence's - it would be fitted to an answer key already read
+  (gotcha #70) - so the analyst gets the count and decides.
+- **Q143 - a host that stops logging** (open). DET0184 has no analytic for the absence of logs, and no
+  document read gives one; D15 already lists each evidence item's gaps (days with no event). A rule would
+  be an internal method - e.g. a host whose events stop for longer than its own longest gap so far - and
+  its line is the user's to choose.
+
 ## Questions
 
 - **Q120 - expected remote services (W-D16).** Flag WIN-LAT-2 / WIN-LAT-4 only when their (source,

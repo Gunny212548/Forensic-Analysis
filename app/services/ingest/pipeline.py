@@ -256,6 +256,15 @@ def _ingest_csv_sql(con, path: Path, start: int = 0,
         f"CASE WHEN {user_col} IS NULL OR {user_col} = '' THEN NULL "
         f"ELSE CASE lower(trim({auth_col})) {auth_whens} ELSE NULL END END"
     )
+    # A failure counts only with a credential-check error code, where the profile names them
+    # (logsources.Profile.failure_codes).
+    if profile and profile.failure_codes and action_expr != "NULL":
+        wanted = {c.strip().lower() for c in profile.failure_code_columns}
+        code_col = next((h for h in header if h and h.strip().lower() in wanted), None)
+        if code_col:
+            codes = ", ".join("'" + c.replace("'", "''") + "'" for c in profile.failure_codes)
+            action_expr = (f"CASE WHEN ({action_expr}) = 'auth_failed' AND coalesce(trim({_q(code_col)}), '') "
+                           f"NOT IN ({codes}) THEN NULL ELSE ({action_expr}) END")
 
     # `raw` mirrors the Python decoder: "Col=value" for the first handful of
     # non-empty columns, for analyst context only.

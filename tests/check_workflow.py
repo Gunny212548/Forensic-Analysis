@@ -41,7 +41,9 @@ FAILED: list[str] = []
 FD = re.compile(r"^FD-\d{4}-\d{4}$")
 A_EMAIL, A_PW = "analyst@workflow.local", "workflow-throwaway-pw-1"
 B_EMAIL, B_PW = "lead@workflow.local", "workflow-throwaway-pw-2"
-AUTH_RULES = {"R2000", "R2005", "R2006", "R2008", "R2009"}
+# The sign-in rules: the generic ones, and since 2026-11-27 (D19) the Linux ones nightfall-auth.log runs.
+AUTH_RULES = {"R2000", "R2005", "R2006", "R2008", "R2009",
+              "LNX-BRUTE-1", "LNX-BRUTE-2", "LNX-BRUTE-3", "LNX-BRUTE-4", "LNX-AUTH-1"}
 
 
 def check(ok: bool, what: str) -> None:

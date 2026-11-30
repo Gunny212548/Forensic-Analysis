@@ -49,6 +49,33 @@ and Q61-Q63, Q65-Q68. Q64 paused.
   How they combine is an **internal method** (stated as one): TRW's *benign* sources are the
   "legitimate population" whose tail sets the evidence-derived lines. Details in *Thresholds*.
 
+- **D17 - a rule counts what happened, once** (2026-11-27, story 7; gotcha #90). A product that
+  records one session in several lines gives its rules one row per session: the module's
+  `CONNECTIONS` (SQL over raw_events), which `rules.apply_rules` builds once per run and makes that
+  product's `product_events` - its rules, its lines and TRW read the same sessions. Every row stays
+  in raw_events and on the Timeline. FortiGate's statistics logs (FortiOS message 20) repeated a long
+  session every ~135 s: over rows, 66 of 243 beacon pairs were that timer and summed bytes ×58.
+  Check Point's leaves out its Log Exporter update logs (`log_update`, gotcha #59), which the beaconing
+  test had counted as connections; Palo Alto needs none (one `end` log per session).
+- **D18 - one rule per behaviour per log category, each product mapped into it** (the user,
+  2026-11-27: "I receive logs from many products - which should I use?", then "find the most
+  accurate way and do it"). Amends D11's "written on that product's own fields": a behaviour is
+  written once for its log category - network sessions (`rules_firewall.build`), and next
+  authentication - and each product supplies its rows in that category's columns, citing its own
+  field documentation (D14 2), its own quirks handled there (D17's sessions, gotcha #45's session-end
+  verdicts, gotcha #65's one attempt per 4625 + 4771 / 4776). Rule ids stay per product, a line is
+  still measured on the product's own rows (D16), a product's own verdicts stay its own rules
+  (PAN-MAL-2, CP-MAL-2, WIN-MAL-2), and a category the product's log cannot supply is n/a with the
+  reason (D12). The pattern is the one SIEMs that take many products use - Microsoft Sentinel's ASIM
+  ("Source agnostic content"; parsers per source), Sigma's logsource abstraction, Elastic's ECS
+  (`docs/standards/siem-detection-methods.md`, read 2026-11-27).
+- **D19 - the sign-in rules are one template on attempts** (2026-11-27, story 6; gotcha #91).
+  `rules_auth.build(product, prefix, t, attempts_sql)` holds B1-B5 and the login after them - the
+  Windows rules' SQL and lines, moved unchanged (Windows' findings did not move). A product supplies
+  only its attempts: one row per attempt to sign in, however many lines record it (Windows: 4625 +
+  4771 / 4776, gotcha #65; OpenSSH: `rules_auth.sshd_attempts` - "Invalid user" joined to its
+  "Failed password", rsyslog's "message repeated N times" N attempts, pam_unix's duplicate none).
+
 ## Thresholds (D16) - per behaviour
 
 | Behaviour | Method | Population / parameters | Window |
@@ -223,10 +250,84 @@ docs. Cases processed before keep their R-ids until re-processed.
    and the sign-in rules stay everywhere. Escalations and VERIS count behaviours
    (`RULE_EQUIVALENT`). Baseline 648 -> 668, every move a rename or a new product-rule finding.
 5. Windows - its own design, `docs/specs/windows_rules.md` (5a sign-ins **built 2026-10-26**, gotcha #65;
-   5b lateral movement / host activity, 5c Sysmon network, 5d low-and-slow / reconnects / admin shares) · 6. Linux · 7. FortiGate · 8. Cisco
-   (reader first).
+   5b lateral movement / host activity, 5c Sysmon network, 5d low-and-slow / reconnects / admin shares) · 6. Linux · 8. Cisco (reader first)
+6. **Linux and VMware ESXi sign-ins - built 2026-11-27** (gotcha #91): LNX-BRUTE-1..4, LNX-AUTH-1,
+   ESX-BRUTE-1..4, ESX-AUTH-1 on sshd's attempts (D19); they supersede R2000 / R2005 / R2006 / R2008 /
+   R2009 there. nightfall-auth.log: the same rows under the new ids (8 / 11 / 1; the spray one
+   suggestion, not four). The real ESXi auth.log: 58 -> 42 rows flagged - 3 failures two years apart and 3
+   spread over a day are no longer guessing (D15), the two sources at 12 and 10 failures in an hour are;
+   line above 6 failures an hour from 21 episodes. **Microsoft Entra ID** (ENT-BRUTE-1..4, ENT-AUTH-1)
+   on one row per attempt; a failure only with a credential-check code (50126, 50034, 50053, 50056,
+   50064 - Microsoft's AADSTS error codes, read 2026-11-27): the CSV export now reads its Sign-in error
+   code as the Azure Monitor export read status.errorCode (`Profile.failure_codes`). The customer's KM23
+   export: 14 failures were 9 guesses - 4 x 50057 (account disabled) and 1 x 90072 are refusals. Entra
+   supersedes R2000 / R2008 / R2009 only; R2005 and R2006 keep running there (Q141).
+7. **FortiGate - built 2026-11-27** (branch `detection-methods-research`, gotcha #90): FGT-SCAN-1..3,
+   FGT-MAL-1, FGT-INTEL-1..3 - `rules_firewall.build("fortigate", "FGT", service="dstport")` over one row
+   per session (D17); they supersede R2002-R2004, R2007, R3003-R3005 on FortiGate rows; R3001 / R3002
+   keep running there (no data-transfer rule, Q70; `utmaction` / `crscore` documented by name only).
+   Authentication / Brute force n/a: FortiOS writes sign-ins to its event log (32002, 39426: "Type:
+   Event"), which has no reader. On the customer's FortiGate-200F file (480,298 rows, two hours):
+   FGT-SCAN-1 58 pairs (R2002 93), FGT-SCAN-2 460 external scanners at 15 public addresses (TRW;
+   benign first contacts 98.75%), FGT-SCAN-3 12 (R2004 173), FGT-MAL-1 177 (R2007 243); on its file of
+   09:18-10:22 (1,000,173 rows, 46 s against 44 on `main`): FGT-MAL-1 52 (R2007 432), FGT-SCAN-1 102
+   (R2002 25 - Q139), FGT-SCAN-2 286, FGT-SCAN-3 14 (R2004 153). Parity: no
+   FortiGate file in the corpus; Palo Alto / Check Point unchanged (Logtest 67 files OK).
 
 ## Questions
+
+- **Q142 - answered 2026-11-27 (the user): more than half of the internal hosts, as Q105.** A firewall
+  MAL-1 leaves out a destination more than half of the product's internal hosts reach (none under 20
+  hosts), named on the line record (`rules_firewall.prepare_common`). On the customer's FortiGate files
+  it left out nothing (no destination reached by more than 297 of 594 hosts): FGT-MAL-1 52 / 177 as
+  before. RITA (P5) not adopted: no ground truth shows it better. Was:
+  **Q142 - beacons to a destination many hosts reach (P4) and RITA's scoring (P5)** (2026-11-27, open,
+  measured only - no code). On the customer's FortiGate file of 09:18-10:22 (594 internal hosts) R2007's
+  test over sessions gave 66 (source, destination) pairs: 33 to a destination one internal host reaches,
+  4 to 2-5, 1 to 6-20, **28 to more than 20** - shared services, not a rare destination (ATT&CK AN0076
+  "rare domains"; Beehive whitelists destinations many hosts reach; RITA lowers a beacon's score at
+  prevalence >= 0.5). On the Lotus quarter the I2 beacon and the Zabbix decoy both reach one host, so a
+  prevalence line leaves every planted beacon in. Today only WIN-MAL-1 leaves out a beacon on more than
+  half the hosts (Q105). Open: a firewall beacon to a destination more than N internal hosts reach is
+  left out (named on the line record) - N a fraction, chosen like Q105's half? RITA's timestamp score
+  (Bowley skew + MADM, `docs/standards/siem-detection-methods.md` §5) found the same 2 pairs as the CV
+  test on the Lotus quarter; on the FortiGate file 89 pairs at >= 0.9 against CV's 66, 50 in both - with
+  no ground truth there, no reason to replace the CV test yet.
+
+- **Q141 - answered 2026-11-27 (the user): keep R2005 on Entra's rows.** Was:
+  **Q141 - Entra's slow guessing from rotating addresses** (story 6, 2026-11-27, open). The KM23 export
+  is one account (`itsupport`) guessed with 50126 through Azure CLI from Las Vegas, Wien, Miami, Cheyenne,
+  Sha Tin, Seattle - hours and days apart over 2026-06-04..07 - then disabled (50057) on 06-09. B3 counts
+  sources within an hour, B5 needs thousands of attempts (91 rows here): neither sees it, R2005 (5+
+  failing sources over the whole evidence) does, so R2005 and R2006 still run on Entra's rows. Open: an
+  account-level rule over days with its own documented basis (Microsoft's password spray playbook
+  names failures from many IPs for one account), or keep R2005 there.
+
+- **Q140 - answered 2026-11-27 (the user): leave out a pair that signed in before the failures, for
+  every product.** Windows escalates now: on the synthetic Windows quarter 283 rows, every one W6 / W7's
+  (attack); this PC's own Security log none; nightfall-auth.log and the ESXi auth.log as before. Was:
+  **Q140 - Windows and the credential-compromise escalation** (story 6, 2026-11-27, open). The
+  pattern ("this source brute-forced the account, then logged in to it") named R2000 / R2008 by id, so no
+  product rule ever escalated - against gotcha #63's "escalations count behaviours". Counting behaviours
+  keeps Linux's and ESXi's sign-in rules escalating as the R-rules did; on Windows it would have raised
+  this PC's own Security log (the owner's mistyped passwords, WIN-BRUTE-1 12 / WIN-AUTH-1 36, not an
+  attack) to credential compromise - 39 rows. Windows is left out for now. Proposed: the pattern leaves
+  out a (source, account) that signed in before the failures began (Javed & Paxson §4.2, what WIN-AUTH-1
+  already calls "likely the owner"), for every product - which moves Linux / ESXi escalations too.
+
+- **Q139 - answered 2026-11-27 (the user): left out, as TRW leaves them out.** SCAN-1 / SCAN-3 flag no
+  internal -> public pair; their lines keep their population (leaving those pairs out of it dropped the
+  line to 0 and SCAN-1 rose to 260 / 379). FortiGate 09:18-10:22: SCAN-1 102 -> 75, SCAN-3 14 -> 7; the
+  two-hour file 58 / 12 -> 58 / 11; the Lotus quarter unchanged (I1, I2 kept). Open: whether the line's
+  population should leave them out too. Was:
+  **Q139 - a vertical scan from inside to the internet** (story 7, 2026-11-27, open). `*-SCAN-1` counts
+  refused ports per (source, host) in an hour whichever side the source is on. On the customer's
+  FortiGate file of 09:18-10:22 (1,000,173 rows) FGT-SCAN-1 named 101 sources: 71 external (715 pairs, a
+  scan of the site) and 30 internal clients refused at 334 public hosts on 443, 80, 6568 (AnyDesk), 5938
+  (TeamViewer) - the policy blocking remote-access tools and web sites, not discovery of the site. TRW
+  already leaves internal -> public contacts out (lines.trw: "the paper tests accesses to the site's own
+  addresses"). Leaving them out of SCAN-1 / SCAN-3 too would move Palo Alto's and Check Point's findings
+  as well (the shared builder) - measured and re-baselined, or kept and shown as it is?
 
 - **Q61 - Palo Alto Authentication and Brute force.** A Traffic log has no sign-in events, so both
   cells are n/a on the files you have. The user has no other Palo Alto log (2026-10-22); Elastic's
@@ -237,6 +338,10 @@ docs. Cases processed before keep their R-ids until re-processed.
   when a real GlobalProtect / Authentication export arrives, so every rule is tested on real data.
 - **Q62 - thresholds. Answered 2026-10-22 (D16): evidence-derived + TRW.** Was:
   published (A) / ranked within the evidence (B) / analyst-adjustable (C) / several signals (D).
+- **Q70's D1 criterion - answered 2026-11-27 (the user): a destination no more than 2% of the internal
+  hosts reach is rare; the pairs to the others are the legitimate members.** PAN-DATA-1, CP-DATA-1 and
+  FGT-DATA-1 built (gotcha #92); R3001 stops on their rows (the user). Lotus quarter: the exfiltration
+  only (R3001: 1 of 15).
 - **Q70 - answered 2026-10-22: the line is measured on the legitimate members only.** Found in
   story 2: a 99th percentile over *every* member lets the attackers raise the line above
   themselves unless they are under 1% of the population (computed with DuckDB `quantile_cont`,
