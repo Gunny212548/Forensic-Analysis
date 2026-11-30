@@ -245,9 +245,26 @@ with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
     g = c.get(base + "/graph").json()
     check("the task's Attack path draws it", any(graph_queries.ANALYST_RID in e["rules"] for e in g["graph"]["edges"]))
     drawn = next(e for e in g["graph"]["edges"] if graph_queries.ANALYST_RID in e["rules"])
+    check("  cross-case ties resolve web01 as source of the app01 hop",
+          drawn["from"] == "web01" and drawn["to"] == "app01")
+    check("  every edge carries a chronological step number",
+          all(isinstance(e.get("step"), int) and e["step"] >= 1 for e in g["graph"]["edges"])
+          and sorted(e["step"] for e in g["graph"]["edges"]) == list(range(1, len(g["graph"]["edges"]) + 1)))
     check("  an edge's finding refs never name an event (the Explore panel opens findings)",
           not any(r["key"].startswith("event|") for r in drawn.get("refs", [])))
     check("  the timeline says the sign-in is drawn", tl["events"][0]["drawn"] is True)
+    # P2: a confirmed host-local event (ntdsutil.exe on dc01, srcip IS NULL) appears in node.actions
+    dc_case = cases["dc01.xml"]
+    ntds_row = [e["row_id"] for x in tree["leads"] if x["kind"] == "L4" and "ntdsutil" in (x["to"] or "").lower()
+                for e in x["events"]][0]
+    check("confirm host-local ntdsutil event on dc01",
+          c.post(f"/api/cases/{dc_case}/events/review",
+                 json={"row_ids": [ntds_row], "action": "attack"}).status_code == 200)
+    g2 = c.get(base + "/graph").json()
+    dc_node = next((n for n in g2["graph"]["nodes"] if n["id"] == dc), None)
+    check("host-local confirmed action appears on dc01 node in Attack path",
+          dc_node is not None and any(a["rid"] == graph_queries.ANALYST_RID for a in dc_node.get("actions") or []))
+    c.post(f"/api/cases/{dc_case}/events/review", json={"row_ids": [ntds_row], "action": "unreview"})
 
     r = c.post(base + "/leads/events", json={"events": [night_case_row]})
     check("POST leads/events describes a page with its decision",

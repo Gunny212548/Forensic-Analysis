@@ -151,6 +151,26 @@ def _ties(con, win: bool) -> None:
     """)
 
 
+def task_ties(case_ids: list[str]) -> dict[str, str]:
+    """Cross-case {addr: host} map for a task's attack graph (Windows host_addr + firewall-to-sshd
+    port_ties). Uses the Windows hostname spelling when a Windows case names that host so nodes
+    from firewall and Windows files merge cleanly."""
+    if not case_ids:
+        return {}
+    try:
+        con, _ = open_task(case_ids)
+    except LookupError:
+        return {}
+    try:
+        preferred = {short: full for short, full in con.execute(
+            "SELECT lower(split_part(host, '.', 1)), min(host) FROM host_addr GROUP BY 1"
+        ).fetchall()}
+        return {addr: preferred.get(short, short)
+                for addr, short in con.execute("SELECT addr, host FROM ties").fetchall()}
+    finally:
+        con.close()
+
+
 def _events(con) -> None:
     """`ev`: every row with what the links read - the account and computer as one spelling, the
     computer each address is, a firewall's translated destination. A firewall row's own

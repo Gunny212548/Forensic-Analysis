@@ -849,6 +849,10 @@
   .agx-ai { color: var(--text); line-height: 1.5; font-size: 12px; overflow-wrap: anywhere; }
   .agx-ai-tag { display: inline-block; margin-right: 4px; padding: 0 6px; border-radius: 3px; font-size: 10px; font-weight: 600;
     background: var(--subtle); color: var(--text-2); vertical-align: 1px; }
+  .agx-host-actions { margin-top: 4px; display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    background: var(--subtle); color: var(--text-2); border: 1px solid var(--line); }
+  .agx-pivot-acct { padding: 6px 10px; border-radius: 4px; font-size: 11.5px; line-height: 1.45;
+    background: var(--warn-tint); color: var(--warn); }
   @media (prefers-reduced-motion: reduce) { .agx-node, .agx-edge { transition: none; } }
 
   /* Result-page workspace: sidebar tabs + content pane, instead of one long scroll */

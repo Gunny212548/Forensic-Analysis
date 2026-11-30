@@ -167,8 +167,9 @@ export default function AttackGraph({ graph }) {
     const x2 = b.cx - R - 4
     const y2 = b.cy
     const mitre = e.mitre || []
-    const full = `${mitre.length ? `${mitre.join(' ')} · ` : ''}${e.label || ''}`
-    const tech = mitre[0] || ''
+    const stepTag = e.step ? `#${e.step}` : ''
+    const full = `${stepTag ? `${stepTag} · ` : ''}${mitre.length ? `${mitre.join(' ')} · ` : ''}${e.label || ''}`
+    const tech = [stepTag, mitre[0]].filter(Boolean).join(' ')
     const rows = wrap(e.label || '', LINE_MAX)
     const techW = tech.length * TECH_W + (tech ? 8 : 0)
     const labelW = Math.max(techW + rows[0].length * TEXT_W, rows[1] ? rows[1].length * TEXT_W : 0) + 20
