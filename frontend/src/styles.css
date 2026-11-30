@@ -1369,3 +1369,15 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
 /* Change password (pages/Password.jsx, 2026-11-30). */
 .pw-form { display: grid; gap: 8px; max-width: 360px; }
 .pw-form label { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+/* Following the attacker from a confirmed event (components/FollowPanel.jsx, docs/specs/attack_tracking.md). */
+.fl-lead { display: flex; flex-direction: column; gap: 4px; }
+.fl-facts { display: flex; flex-wrap: wrap; gap: 4px; }
+.fl-events { margin-top: 6px; }
+.fl-events td { vertical-align: top; }
+.fl-row-actions { white-space: nowrap; display: flex; gap: 4px; }
+.fl-start { font-size: 11px; }
+.fl-followed { margin-top: 18px; }
+.fl-h { margin: 0 0 8px; font-size: 14px; }
+.fl-events .fl-raw { max-width: 380px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }

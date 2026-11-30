@@ -10,7 +10,7 @@ import json
 import re
 
 from ..detection.rules import RULE_LABELS
-from ..detection.severity import level_of
+from ..detection.severity import WEIGHT, level_of
 from ..store.db import _fmt_ts, connect, db_path, entity_sql
 from .event_queries import EVENT_TYPES, _listed
 
@@ -35,6 +35,22 @@ def _kept_sql(con, keys: list[str] | None) -> str:
             f" IN (SELECT k FROM kept_keys)")
 
 
+# An event the analyst confirmed from a lead (docs/specs/attack_tracking.md AT-D7) is drawn beside the
+# confirmed groups under this name. No rule rated it, so it carries the middle Sigma level: it
+# neither falls off a busy graph's edge budget first nor outranks a rule's high or critical.
+ANALYST_RID = "ANALYST"
+ANALYST_LABEL = "Confirmed from a lead"
+
+
+def _kept_events(con, events: list[int] | None) -> bool:
+    """`kept_events (row_id)` in the connection: the events the analyst confirmed. True when any."""
+    if not events:
+        return False
+    con.execute("CREATE OR REPLACE TEMP TABLE kept_events AS "
+                "SELECT unnest(from_json(?, '[\"BIGINT\"]')) AS row_id", [json.dumps(sorted(set(events)))])
+    return True
+
+
 def account_key(user: str) -> tuple[str, str]:
     """(the account, the spelling): Sysmon writes DOMAIN\\user, a 4769 user@REALM, the Security
     log the bare name - one account, keyed on the bare name in lower case."""
@@ -57,7 +73,7 @@ def accounts_label(accounts: list[str]) -> str:
 
 
 def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
-                tally_out: bool = False) -> dict:
+                tally_out: bool = False, events: list[int] | None = None) -> dict:
     """Build the attack graph directly from findings, in SQL.
 
     The graph is not interpretation - it is structure that already exists in
@@ -80,21 +96,23 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
     RDS01 -> FS01, the pivot it is, not two unrelated nodes.
 
     `tally_out` adds `account_tally` and `rule_label` to each edge, for joining cases.
+    `events`: rows the analyst confirmed from a lead, drawn as ANALYST_RID (AT-D7).
     """
-    if not db_path(case_id).exists() or keys == []:
+    if not db_path(case_id).exists() or (keys == [] and not events):
         return {"nodes": [], "edges": []}
 
     con = connect(case_id, read_only=True)
     listed: dict[str, str] = {}
     try:
         kept = _kept_sql(con, keys)
+        with_events = _kept_events(con, events)
         own = _host_addresses(con)
         rows = con.execute(
             f"""
             SELECT src, dst, dst_host, rid, username,
                    max(lvl), count(*), arg_min(mitre, row_id), min(row_id),
                    min(ts), max(ts), list(DISTINCT fkey ORDER BY fkey)
-            FROM ({_graph_rows_sql(con, kept)})
+            FROM ({_graph_rows_sql(con, kept, with_events)})
             GROUP BY src, dst, dst_host, rid, username
             ORDER BY 1, 2, 4, 5 NULLS FIRST
             """
@@ -122,7 +140,8 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
             s[0] = ts_min
         if ts_max is not None and (s[1] is None or ts_max > s[1]):
             s[1] = ts_max
-        keys_of.setdefault((src, dst), set()).update(fkeys or [])
+        # Only finding groups: an event confirmed from a lead (`event|<row>`) is no finding to open.
+        keys_of.setdefault((src, dst), set()).update(k for k in fkeys or [] if not k.startswith("event|"))
         h = pairs.setdefault((src, dst), {}).setdefault(
             rid, {"rid": rid, "lvl": lvl, "n": 0, "mitre": list(mitre or []), "first": first})
         h["lvl"] = max(h["lvl"], lvl)
@@ -137,7 +156,8 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
     edges = []
     for (src, dst), by_rule in pairs.items():
         hits = sorted(by_rule.values(), key=lambda h: (-h["lvl"], -h["n"]))
-        parts = [f"{RULE_LABELS.get(h['rid'], h['rid'])} x{h['n']}" for h in hits[:2]]
+        parts = [f"{ANALYST_LABEL if h['rid'] == ANALYST_RID else RULE_LABELS.get(h['rid'], h['rid'])} "
+                 f"x{h['n']}" for h in hits[:2]]
         if len(hits) > 2:
             parts.append(f"+{len(hits) - 2} more")
         tally = accounts_of.get((src, dst), {})
@@ -192,12 +212,24 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
     return {"nodes": nodes, "edges": edges}
 
 
-def _graph_rows_sql(con, kept: str) -> str:
+def _graph_rows_sql(con, kept: str, events: bool = False) -> str:
     """One row per (finding, event) the attack graph draws, with the edge it belongs to: `src`
     and `dst` as build_graph names them (an address as its host when host_addr ties it to one,
     gotcha #80) and the finding's key (`fkey`, finding_key's spelling). Needs host_addr
-    (_host_addresses) and, with `kept`, kept_keys (_kept_sql) in the connection."""
+    (_host_addresses) and, with `kept`, kept_keys (_kept_sql) in the connection. With `events`,
+    the analyst's confirmed events too (kept_events, _kept_events), keyed `event|<row_id>`."""
     k_src, k_user = entity_sql(con)
+    analyst = f"""
+            UNION ALL
+            SELECT coalesce(hs.host, r.srcip), coalesce(hd.host, r.dstip, r.hostname, r.username),
+                   hd.host IS NOT NULL OR (r.dstip IS NULL AND r.hostname IS NOT NULL),
+                   '{ANALYST_RID}', r.username, {WEIGHT['medium']}, []::VARCHAR[], r.row_id, r.ts,
+                   'event|' || r.row_id
+            FROM kept_events k
+            JOIN raw_events r USING (row_id)
+            LEFT JOIN host_addr hs ON hs.addr = r.srcip
+            LEFT JOIN host_addr hd ON hd.addr = r.dstip
+            WHERE r.srcip IS NOT NULL""" if events else ""
     return f"""
         SELECT * FROM (
             SELECT coalesce(hs.host, r.srcip)                           AS src,
@@ -209,13 +241,13 @@ def _graph_rows_sql(con, kept: str) -> str:
             JOIN raw_events r USING (row_id)
             LEFT JOIN host_addr hs ON hs.addr = r.srcip
             LEFT JOIN host_addr hd ON hd.addr = r.dstip
-            WHERE r.srcip IS NOT NULL{kept}
+            WHERE r.srcip IS NOT NULL{kept}{analyst}
         )
         WHERE dst IS NOT NULL AND src <> dst"""
 
 
 def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None,
-                with_accounts: bool = False) -> dict:
+                with_accounts: bool = False, events: list[int] | None = None) -> dict:
     """What happened on one edge of the attack graph (src -> dst as build_graph names them):
     each kind of event on it, in the order it first happened, with the programs, ports,
     accounts and verdicts it carried. With `keys`, only those finding groups (the confirmed
@@ -224,14 +256,16 @@ def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None,
     Accounts are counted as build_graph counts them (account_key: DOMAIN\\user and user@REALM
     are one; the edge's own target is not one of its accounts). `with_accounts` adds each
     step's `account_keys`, so a task can join cases without counting an account twice."""
-    if not db_path(case_id).exists() or keys == []:
+    if not db_path(case_id).exists() or (keys == [] and not events):
         return {"total": 0, "summary": []}
     con = connect(case_id, read_only=True)
     try:
         kept = _kept_sql(con, keys)
+        with_events = _kept_events(con, events)
         _host_addresses(con)
         con.execute(
-            f"CREATE OR REPLACE TEMP TABLE edge_rows AS SELECT DISTINCT row_id FROM ({_graph_rows_sql(con, kept)}) "
+            "CREATE OR REPLACE TEMP TABLE edge_rows AS SELECT DISTINCT row_id FROM "
+            f"({_graph_rows_sql(con, kept, with_events)}) "
             "WHERE src = ? AND dst = ?", [src, dst])
         total = con.execute("SELECT count(*) FROM edge_rows").fetchone()[0]
         steps = con.execute(
@@ -262,7 +296,7 @@ def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None,
     return {"total": total, "summary": summary}
 
 
-def _host_addresses(con) -> dict[str, str]:
+def _host_addresses(con, win: bool | None = None) -> dict[str, str]:
     """address -> the computer it belongs to, as the Windows events say:
       - the computer's own Sysmon 3, its end of a connection - SourceIp when it opened it
         (Initiated true), DestinationIp when it took it;
@@ -271,9 +305,12 @@ def _host_addresses(con) -> dict[str, str]:
         name logged events in the case.
     Only an address one computer claims: a DHCP address two hosts held in turn stays an address,
     and so does a loopback. Also left in the connection as `host_addr`, for build_graph's join;
-    a case with no Windows events has none."""
+    a case with no Windows events has none. `win` says whether `win_events` exists, for a
+    connection where it is a view over several cases (tracking.py); None looks for the table."""
     con.execute("CREATE OR REPLACE TEMP TABLE host_addr (addr VARCHAR, host VARCHAR)")
-    if con.execute("SELECT count(*) FROM duckdb_tables() WHERE table_name = 'win_events'").fetchone()[0]:
+    if win is None:
+        win = bool(con.execute("SELECT count(*) FROM duckdb_tables() WHERE table_name = 'win_events'").fetchone()[0])
+    if win:
         con.execute(
             """
             INSERT INTO host_addr

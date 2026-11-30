@@ -6,6 +6,7 @@ import FindingEvents from './FindingEvents.jsx'
 import RuleCard from './RuleCard.jsx'
 import { useAccess } from '../permissions.js'
 import AiReview from './AiReview.jsx'
+import FollowPanel from './FollowPanel.jsx'
 import { Section } from './cards.jsx'
 
 // Cards are no longer sorted "Unreviewed first" (NFR-9): the user chose on 2026-11-30 that a
@@ -37,6 +38,8 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
   const [picked, setPicked] = useState(() => new Set())
   const [bulkBusy, setBulkBusy] = useState(false)
   const [bulkError, setBulkError] = useState('') // said in the bar, where the analyst is looking
+  // The walk open from an accepted suggestion (FollowPanel, docs/specs/attack_tracking.md), or null.
+  const [following, setFollowing] = useState(null)
   const togglePick = (keys, on) =>
     setPicked((prev) => {
       const next = new Set(prev)
@@ -279,6 +282,11 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
 
       {/* What is ticked and the one thing done with it - shown only while something is ticked.
           After the list, so `sticky; bottom` keeps it on screen while the analyst scrolls it. */}
+      {following && (
+        <FollowPanel task={task} start={following.query} label={following.label}
+                     onClose={() => setFollowing(null)} onChanged={onChanged} />
+      )}
+
       {pickedNow.length > 0 && (
         <div className="rv-bulk" role="region" aria-label="Selected suggestions">
           <span>
@@ -516,6 +524,19 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
                 Undo
               </button>
             )}
+            {/* Follow the attacker from a confirmed suggestion (attack_tracking.md AT-D1). */}
+            {task && (st === 'Accepted' || st === 'Modified') && ['forward', 'backward'].map((d) => (
+              <button
+                key={d}
+                className="rv-btn"
+                onClick={() => setFollowing({
+                  query: { start: { case_id: caseOf(f), key: f.key }, direction: d, side: 'all' },
+                  label: `${f.fd ? `${f.fd} ` : ''}${f.rid} ${f.srcip || f.username || ''}`.trim(),
+                })}
+              >
+                {d === 'forward' ? 'What happened next ▸' : '◂ How did it get here'}
+              </button>
+            ))}
             {!mayReview && <span className="cell-sub">{why('finding:review')}</span>}
             {/* The project is Closed: the server refuses a change (409), so say it before a click. */}
             {mayReview && data.decisions_locked && <span className="cell-sub">{data.decisions_locked}</span>}
