@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from ..services.access import authz
-from ..services.case import case_flow, customer_delete, overview, projects, task_views
+from ..services.case import case_flow, customer_delete, overview, projects, task_views, window
 from ..services.store import storage
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
@@ -204,8 +204,10 @@ def task_events(
 ):
     """The task's Timeline: the events of every case in event time, each naming its case and
     file (task_views.events). `since` / `until` as on a case's /events, GMT+7."""
-    from .cases import _when  # the one parser of the analyst's time window
-    lo, hi = _when(since, "since"), _when(until, "until", upper=True)
+    try:
+        lo, hi = window.window(since, until)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
     try:
         return task_views.events(company_id, project_id, only_flagged, limit, offset, lo, hi)
     except LookupError:
