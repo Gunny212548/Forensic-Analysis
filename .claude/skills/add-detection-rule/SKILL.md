@@ -12,7 +12,11 @@ Then prove it with the `validate-changes` skill: the product's own check, `tests
 **A new rule is a product rule now** (`docs/specs/per_product_rules.md`). Firewall products share
 `rules_firewall.build(product, prefix, service, unit)` - vertical / horizontal scan, allowed after
 probing, beaconing, feed matches - and add their own in `rules_<product>.py` (Palo Alto's PAN-DB
-category, Check Point's Threat Prevention verdict); `rules.py` appends each module's `RULES`,
+category, Check Point's Threat Prevention verdict); `rules.py` imports every rule set to register it, so **a rule set never imports `rules.py`**:
+the vocabulary they share (`DENY_VERDICTS`, `IPV4_RE`, `NON_PUBLIC_IPV4_RE`) is `common.py` -
+importing `rules.py` from one made importing it first an `AttributeError` (a cycle, fixed
+2026-11-30; `tests/check_products.py` imports each module first, so add a new one to its
+`PRODUCT_MODULES`). `rules.py` appends each module's `RULES`,
 `PREPARE` (lines), `LEVEL`, `LABELS`, `FAMILY` (confidence family = the generic twin's),
 `EQUIVALENT` (the generic rule of the same behaviour, for escalations and VERIS) and
 `SUPERSEDES` (generic rules that stop on its rows). A product rule reads `product_events`; a

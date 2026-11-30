@@ -30,7 +30,7 @@ A Prevent is a refusal, so its level is capped at medium like any refused row
 """
 
 from . import rules_firewall
-from .rules import NON_PUBLIC_IPV4_RE
+from .common import NON_PUBLIC_IPV4_RE
 
 PRODUCT = "checkpoint"
 # A Log Exporter connection's bytes are on its update logs (the first record has none): a connection's

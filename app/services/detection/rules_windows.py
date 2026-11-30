@@ -51,7 +51,7 @@ window); System 7045 (no Microsoft page found - not typed).
 """
 
 from . import lines, rules_auth
-from .rules import IPV4_RE, NON_PUBLIC_IPV4_RE
+from .common import IPV4_RE, NON_PUBLIC_IPV4_RE
 from .rules_auth import _params
 from .severity import WEIGHT
 

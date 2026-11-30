@@ -35,12 +35,8 @@ the next story (rules_review.md Q18, measured on our own data).
 import duckdb
 
 from ..ingest.products import PRODUCTS
+from .common import DENY_VERDICTS, IPV4_RE, NON_PUBLIC_IPV4_RE  # noqa: F401 - re-exported
 from .severity import WEIGHT
-
-DENY_VERDICTS = (
-    "('deny', 'drop', 'block', 'blocked', 'reject', 'prevent', "
-    "'reset-both', 'reset-client', 'reset-server', 'block-url')"
-)
 
 # A source counted as brute-forcing: R2000's condition, shared with R2008 so
 # "login after brute force" can never disagree with what R2000 flagged.
@@ -50,13 +46,8 @@ BRUTE_FORCE_SOURCES = """
     GROUP BY srcip HAVING count(*) >= 3
 """
 
-# What R2007 treats as a public IPv4 destination - the same two expressions
-# written into its SQL below, kept here so behaviour profiles (profiles.py)
-# count "bytes to public addresses" over exactly the same ranges.
-# tests/check_profiles.py fails if R2007's SQL stops containing them verbatim.
-IPV4_RE = r"^[0-9]{1,3}(\.[0-9]{1,3}){3}$"
-NON_PUBLIC_IPV4_RE = (r"^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|"
-                      r"100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|22[4-9]\.|23[0-9]\.|24[0-9]\.|25[0-5]\.)")
+# IPV4_RE / NON_PUBLIC_IPV4_RE (common.py): what R2007 treats as a public IPv4 destination,
+# written into its SQL below verbatim (tests/check_profiles.py checks it).
 
 # R2009: distinct accounts one source failed against. Measured 2026-10-20 over
 # every source with a failed sign-in in the store and in the Entra export
@@ -655,8 +646,9 @@ def _products_present(con: duckdb.DuckDBPyConnection) -> set[str]:
         "SELECT DISTINCT product FROM raw_events WHERE product IS NOT NULL").fetchall()}
 
 
-# Product rule sets (D11), after everything above they import. They run after
-# the generic rules, which stay until story 4 retires them.
+# Product rule sets (D11), registered below. They import nothing from this module - the
+# vocabulary they share is common.py - so importing any of them first is safe. They run
+# after the generic rules, which stay until story 4 retires them.
 from . import (rules_checkpoint, rules_esxi, rules_firewall, rules_fortigate,  # noqa: E402
                rules_entra, rules_linux, rules_paloalto, rules_sigma, rules_windows)
 
