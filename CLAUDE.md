@@ -97,8 +97,9 @@ app/              FastAPI app - main.py (session middleware, static mount), conf
                   mcp_server.py
   services/ingest/     archive identify logsources parsers decode pipeline winevent
                        checkpoint_le products period provenance repro merge
-  services/detection/  rules rules_firewall rules_paloalto rules_checkpoint
-                       rules_windows rules_sigma sigma rule_meta lines areas severity
+  services/detection/  rules common rules_firewall rules_paloalto rules_checkpoint
+                       rules_fortigate rules_windows rules_auth rules_linux rules_esxi
+                       rules_entra rules_sigma sigma rule_meta lines areas severity
                        intel profiles confidence
   services/findings/   review lifecycle finding_ids findings_index related
   services/case/       case_flow case_views overview projects investigation
