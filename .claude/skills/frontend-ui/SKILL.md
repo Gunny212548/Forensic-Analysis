@@ -227,8 +227,8 @@ started on (`CaseFlow.jsx` `GraphAndRisk`, gone) - the graph is shown only as **
 switch was removed the same day at the user's word, so the SVG above is no longer on the case
 page (`components/AttackGraphExplore.jsx`): the same `GET /graph` data on a React Flow canvas
 (`@xyflow/react` 12.12.1, pinned, bundled into the one chunk, ~190 kB gzip with it -
-`vite.config.js` `chunkSizeWarningLimit`). Only the case page has it; the project page and
-`ReportPanel` keep the SVG alone, and `svgExport.js` never sees the canvas. It adds nothing to
+`vite.config.js` `chunkSizeWarningLimit`). Only the task page's Attack path step has it;
+`ReportPanel` keeps the SVG alone, and `svgExport.js` never sees the canvas. It adds nothing to
 the graph: cards with the SVG's role colours, icons and callouts (exported from
 `AttackGraph.jsx`), edges coloured by level with the first technique as their label; hover a
 node and the rest steps back, click a node for its about line and its edges in and out (each

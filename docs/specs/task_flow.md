@@ -1,7 +1,7 @@
 # The work happens on the Task - design (draft, 2026-11-23)
 
 **Status:** design answered by the user 2026-11-23 (Q-T1..Q-T4 below); built on branch `task-workspace`
-(gotcha #88), not merged yet.
+(gotcha #88); merged into `main`, deployed on 8091 and pushed (2026-11-30).
 
 ## Why
 
@@ -83,8 +83,8 @@ The word Evidence for Case, tabs vs one long page (the steps keep today's step b
 ## Where it stands (end of 2026-11-23) - pick up here
 
 Built on branch `task-workspace` (from `main` 47cb5df), committed there as 1145643 and, with the user's
-answers of 2026-11-24 (item 4 below), 5a9524a - reviewed, checked in the browser, 21 of 21 checks pass; not
-merged, not pushed, 8091 not deployed. Design and traps: gotcha #88.
+answers of 2026-11-24 (item 4 below), 5a9524a - reviewed, checked in the browser, 21 of 21 checks pass; since
+merged, deployed on 8091 and pushed (2026-11-30). Design and traps: gotcha #88.
 
 Done:
 - Backend: `app/services/case/task_views.py` (findings, events, edge_story), `case_flow.build_task`,

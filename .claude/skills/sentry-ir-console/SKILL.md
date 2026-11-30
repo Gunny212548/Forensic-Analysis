@@ -38,7 +38,8 @@ Built in Sprint 1 (verified in Docker, 2026-09-29):
 - **IAI-20 case list** - was the table on the Overview; since 2026-10-19 the Overview has
   no case table (gotcha #50) and cases are reached from Customers or Findings. The Jira
   story still says Overview.
-- **IAI-18/19 Customers** - a customer is added on the Upload page only
+- **IAI-18/19 Customers** - a customer is added in the upload panel only ("+ New task"; the
+  Upload page until 2026-11-23)
   (see *Decisions*); the Customers page's one action is deleting a customer
   (admin / manager, gotcha #74) and it shows, per
   customer, open cases of total / decided (the API's `closed`; since 2026-11-04 only a
@@ -58,7 +59,8 @@ Built in Sprint 1 (verified in Docker, 2026-09-29):
   shown as **AI analyses** on purpose: no report feature exists yet (IAI-55).
 - **Projects (2026-10-15, the user's request, no story).** A project is one
   investigation of one customer, grouping the cases uploaded for it
-  (customer -> project -> case). Chosen on the Upload page under the
+  (customer -> project -> case; a project is a "task" on screen since 2026-11-23). Chosen in the
+  upload panel (the Upload page until 2026-11-23) under the
   customer ("+ Add new project..." creates one, idempotent by name within
   the customer, like customers); **required since 2026-10-28** (gotcha #75,
   docs/specs/projects.md P1 - the API refuses an upload naming none, so every

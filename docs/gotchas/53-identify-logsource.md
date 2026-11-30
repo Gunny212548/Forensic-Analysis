@@ -1,7 +1,7 @@
 # Gotcha #53
 
 **53. Every file is identified before a row is read, and nothing is guessed
-(2026-10-20, IAI-92; branch `IAI-92-identify-logsource`, not merged).** The user's rule:
+(2026-10-20, IAI-92; branch `IAI-92-identify-logsource`, merged since).** The user's rule:
 the system must not guess what a log is - every file has its product's format.
 
 - **`app/services/ingest/identify.py`** answers in the Sigma logsource taxonomy v2.1.0 (read):

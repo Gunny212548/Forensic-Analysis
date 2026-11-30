@@ -25,7 +25,7 @@ and the worktree copies with it. The rules since:
    whatever store it ran in, 8091's included). Set `DATA_DIR` before the first `app` import.
    ```bash
    docker compose -p forensic-dev -f docker-compose.yml -f docker-compose.dev.yml up -d
-   docker exec -w /app forensic-dev-forensic-analyzer-1 python tests/run_checks.py        # all 21
+   docker exec -w /app forensic-dev-forensic-analyzer-1 python tests/run_checks.py        # all 25
    docker exec -w /app forensic-dev-forensic-analyzer-1 python tests/run_checks.py ingest projects
    docker compose -p forensic-dev -f docker-compose.yml -f docker-compose.dev.yml stop    # when done
    ```
@@ -48,7 +48,13 @@ and the worktree copies with it. The rules since:
 The image of 2026-11-24 was built at 4e0fbdd (story 6 round 2): it has `/opt/sigma`, DuckDB 2.0.0 and a
 `static/` of that commit - the UI is checked through `npm run dev` against 8092, not that bundle.
 
-**The figures of the full run on 2026-11-24** (branch `task-workspace` + that day's changes, 21 checks,
+**The figures of the full run on 2026-11-30** (branch `cloud-only-llm` with `main` c878dd8 merged in,
+25 checks, all PASS, 1,218 `ok` lines): workflow 167, report 122, projects 91, mcp 70, windows_rules 69,
+google_login 67, authz 65, llm_settings 65, case_flow 56, windows 55, ingest 53, triage 52, jobs 45,
+firewall_rules 43, auth 38, customer_isolation 32, products 31, profiles 29, checkpoint_le 18,
+identify 17, signin_rules 17, breadth 8, manifest_atomic 5, windows_host4 3, rule_meta OK.
+
+The run of 2026-11-24 (branch `task-workspace` + that day's changes, 21 checks,
 all PASS): workflow 156, report 122, projects 91, mcp 70, windows_rules 69, google_login 67, authz 65,
 case_flow 56, windows 55, ingest 53, triage 50, jobs 45, auth 38, customer_isolation 32, products 31,
 profiles 29, firewall_rules 24, checkpoint_le 18, identify 17, manifest_atomic 5, rule_meta OK - 1,093

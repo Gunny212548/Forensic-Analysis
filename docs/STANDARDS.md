@@ -153,15 +153,18 @@ gotchas #64, #71, #72) and the report's Thai summary (`report_summary.py`, gotch
 same alignment: computed facts in, one JSON schema, the output checked against those facts, the
 analyst deciding.
 
-The model (a local Ollama model - `qwen3.5:9b` since 2026-10-14,
-`qwen2.5:7b-instruct` from 2026-10-12; Groq-hosted qwen before) writes prose only. Everything a reader could act on
+The model (the profile made active on the LLM page - on the cloud since 2026-11-27, none on this
+PC, gotcha #93; a local Ollama `qwen3.5:9b` from 2026-10-14, `qwen2.5:7b-instruct` from 2026-10-12;
+Groq-hosted qwen before) writes prose only. Everything a reader could act on
 is computed without it. How that maps onto the RMF's four functions -
 aligned with, not certified against:
 
 - **GOVERN** - a final report needs every finding reviewed by an analyst
   (FR-5.6 export gate); the review and status history are hash-chained.
-  With the local model, case data no longer leaves the machine to produce
-  the narrative.
+  With the local model, case data did not leave the machine; since 2026-11-27
+  (gotcha #93) it leaves it whenever the AI runs, only after an admin confirmed
+  that host on the LLM page (manage_llm.md M-D3); with no profile active no
+  model is called.
 - **MAP** - the model is given computed facts: rule-tagged ATT&CK ids,
   Sigma levels, source profiles, risk ranking and the VERIS classification,
   and told not to re-grade or reclassify them (CLAUDE.md gotcha #13).
