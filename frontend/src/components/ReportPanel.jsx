@@ -166,7 +166,7 @@ export default function ReportPanel({ project, fromCase = false }) {
 
   const sub = !data ? '' : gate.open
     ? `Ready - ${gate.confirmed} confirmed finding${gate.confirmed === 1 ? '' : 's'}`
-      + (fromCase ? ' · one report per task, from every case in it' : '')
+      + (fromCase ? ' · one report per task, from all its evidence' : '')
     : 'Waiting - see below'
   return (
     <Section icon="report" tone={drafts.length ? 'ok' : gate && !gate.open ? 'warn' : 'muted'}

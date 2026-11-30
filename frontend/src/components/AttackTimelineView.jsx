@@ -58,7 +58,7 @@ export default function AttackTimelineView({ rows, tacticOrder, findingHref, sho
               <th>Last event</th>
               <th>Stage</th>
               <th>What happened</th>
-              {showCase && <th>Case</th>}
+              {showCase && <th>Evidence</th>}
               <th>ATT&amp;CK</th>
               <th>Events</th>
             </tr>

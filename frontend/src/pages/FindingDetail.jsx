@@ -52,13 +52,13 @@ export default function FindingDetail({ caseId, findingKey }) {
       <div className="panel">
         {error && <Empty>Could not load: {error}</Empty>}
         {!error && manifest && manifest.status !== 'ready' && !refused && (
-          <Empty>This case is not ready - its findings are not available.</Empty>
+          <Empty>This evidence is not processed yet - its findings are not available.</Empty>
         )}
         {refused && (
           <div className="rv-chain ev-bad">
-            The evidence file of this case no longer matches the digest recorded when it was acquired, and
-            re-processing was refused. This finding is from the last run on the unaltered file; check the
-            case&apos;s Evidence before acting on it.
+            This evidence file no longer matches the digest recorded when it was acquired, and
+            re-processing was refused. This finding is from the last run on the unaltered file; check its
+            custody in the task&apos;s Evidence before acting on it.
           </div>
         )}
         {!error && (!manifest || manifest.status === 'ready' || refused) && (
