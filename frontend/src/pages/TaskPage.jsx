@@ -161,7 +161,7 @@ function TaskStep({ step, task, project, cases, caseId, hrefOf, onChanged }) {
     case 'timeline':
       return cases.some((m) => m.status === 'ready')
         ? <EventsTable task={task} order="time" />
-        : <Empty>The timeline opens once a file has been processed (see Cases).</Empty>
+        : <Empty>The timeline opens once a file has been processed (see Evidence).</Empty>
     case 'attack-events':
       return <ReviewPanel task={task} onChanged={onChanged} />
     case 'attack-timeline':

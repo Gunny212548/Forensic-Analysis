@@ -110,7 +110,7 @@ async def _project_change(request: Request, action: str, company_id: str, change
     except projects.Refused as exc:
         raise HTTPException(409, str(exc))
     except LookupError:
-        raise HTTPException(404, "Task or case not found")
+        raise HTTPException(404, "Task or evidence not found")
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
@@ -148,7 +148,7 @@ async def move_case(company_id: str, project_id: str, payload: MoveIn, request: 
     across customers, into or out of a Closed project, or while the case is processed."""
     manifest = storage.load_manifest(payload.case_id) if storage.valid_case_id(payload.case_id) else None
     if manifest is None or manifest.get("company_id") != company_id:
-        raise HTTPException(404, "Case not found for this customer")
+        raise HTTPException(404, "Evidence not found for this customer")
     return await _project_change(request, authz.CUSTOMERS, company_id, projects.move_case,
                                  payload.case_id, project_id)
 

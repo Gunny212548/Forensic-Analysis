@@ -193,7 +193,7 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
       </label>
     )
   }
-  if (single && !shown.length) return <Empty>This finding is not in the case (it may have been re-processed away).</Empty>
+  if (single && !shown.length) return <Empty>This finding is not in the evidence (it may have been re-processed away).</Empty>
 
   return (
     <>

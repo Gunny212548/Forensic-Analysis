@@ -6,7 +6,7 @@ const TYPE = { firewall: 'Firewall', os: 'OS' }
  *  span, days with events, gaps and events per day. */
 export function Periods({ periods }) {
   if (!periods) {
-    return <div className="muted">Not recorded - this case was processed before periods were kept; re-process it.</div>
+    return <div className="muted">Not recorded - this evidence was processed before periods were kept; re-process it.</div>
   }
   if (!periods.length) return <div className="muted">No evidence item produced events.</div>
   return (

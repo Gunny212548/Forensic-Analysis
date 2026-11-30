@@ -315,7 +315,7 @@ def recover() -> dict:
         if job.get("state") == RECEIVING:
             storage.update_case(
                 case_id, status="failed", progress=None,
-                error="The application restarted before this case's evidence was completely "
+                error="The application restarted before this evidence was completely "
                       "written (an upload or a merge was in progress), so the stored copy is "
                       "incomplete. Upload it, or merge, again.")
             custody.record(case_id, "upload_interrupted", "system",

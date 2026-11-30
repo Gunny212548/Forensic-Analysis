@@ -100,7 +100,7 @@ def _close_blocker(f: dict) -> str | None:
     """Why the project cannot close now, or None (Q110)."""
     if f["not_ready"]:
         n = len(f["not_ready"])
-        return f"{n} {'case is' if n == 1 else 'cases are'} not processed ({f['not_ready'][0]['file']}, " \
+        return f"{n} {'evidence item is' if n == 1 else 'evidence items are'} not processed ({f['not_ready'][0]['file']}, " \
                f"{f['not_ready'][0]['status']}) - wait, re-process or delete {'it' if n == 1 else 'them'}"
     if f["unreviewed"]:
         n = f["unreviewed"]
@@ -205,15 +205,15 @@ def move_case(case_id: str, project_id: str, actor: str) -> dict:
         raise LookupError(case_id)
     company_id = manifest["company_id"]
     if manifest.get("status") in case_delete.BUSY:
-        raise Refused(f"the case is {manifest.get('status')} - wait until it is done")
+        raise Refused(f"the evidence is {manifest.get('status')} - wait until it is done")
     with storage.PROJECT_LOCK:
-        target = _open_project(company_id, project_id, "move a case into it")
+        target = _open_project(company_id, project_id, "move evidence into it")
         source_id = manifest.get("project_id")
         if source_id == project_id:
-            raise Refused(f"the case is already in \"{target['name']}\"")
+            raise Refused(f"the evidence is already in \"{target['name']}\"")
         source = storage.load_project(company_id, source_id) if source_id else None
         if source is not None and storage.project_status(source) == storage.PROJECT_CLOSED:
-            raise Refused(f"task \"{source['name']}\" is closed - reopen it to move a case out of it")
+            raise Refused(f"task \"{source['name']}\" is closed - reopen it to move evidence out of it")
         moved = {"from_project": source_id, "to_project": project_id}
         custody.record(case_id, "moved", actor, **moved,
                        from_name=(source or {}).get("name"), to_name=target["name"])
@@ -244,7 +244,7 @@ def delete(company_id: str, project_id: str, actor: str) -> dict:
     and its log, recorded on one more line there that carries the project's log."""
     pre = preview_delete(company_id, project_id)
     if pre["busy"]:
-        raise Refused("wait until these cases are done: "
+        raise Refused("wait until this evidence is done: "
                       + "; ".join(f"{b['file'] or b['case_id']} ({b['reason']})" for b in pre["busy"]))
     with storage.PROJECT_LOCK:
         project = storage.load_project(company_id, project_id)
