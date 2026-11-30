@@ -1,7 +1,7 @@
 # Gotcha #52
 
 **52. The case page is six steps, and each step's state comes from the server
-(2026-10-20, IAI-89; branch `IAI-89-case-flow-shell`, not merged).**
+(2026-10-20, IAI-89; branch `IAI-89-case-flow-shell`, merged since; superseded by #88).**
 
 - **Branches.** `sprint/4` (worktree `D:/forensic-analyzer-s4`) merges Sprint 3's two
   sibling branches, `IAI-fd-detail` and `arch/split-routers`. The only conflict was

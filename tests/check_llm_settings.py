@@ -1,5 +1,5 @@
 """The LLM page (docs/specs/manage_llm.md, llm_settings.py, gotcha #89): model profiles like
-ARTEX's - the AI off while none is active (M-D9, gotcha #90), creating, changing and deleting profiles, one active, a
+ARTEX's - the AI off while none is active (M-D9, gotcha #93), creating, changing and deleting profiles, one active, a
 key never coming back out (page, log), a profile off this PC refused until its activation is
 confirmed, health from the last test or call, admin only, the change log's hash chain - and that
 the model calls (llm._chat) go where the active profile says.

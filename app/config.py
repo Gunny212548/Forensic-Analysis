@@ -94,7 +94,7 @@ MAX_ROWS = int(os.environ.get("MAX_ROWS", "0"))
 # chose one while no profile was active (LLM_PROVIDER, OLLAMA_BASE_URL /
 # OLLAMA_MODEL - the Ollama on this PC - or GROQ_*); the user moved the AI to the
 # cloud that day, so no profile active means the AI is off, with the reason on the
-# case (gotcha #90). What follows are the limits a profile does not set itself.
+# case (gotcha #93). What follows are the limits a profile does not set itself.
 
 # An Ollama profile is spoken through Ollama's NATIVE chat endpoint (/api/chat),
 # not its OpenAI-compatible /v1 one, and the reason is not style:

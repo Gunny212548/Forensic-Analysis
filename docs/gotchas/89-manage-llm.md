@@ -1,7 +1,9 @@
 # Gotcha #89
 
 **89. The AI's model is chosen on the LLM page, as profiles like ARTEX's; `.env` is only the
-default (2026-11-24, docs/specs/manage_llm.md, branch `manage-llm`).** The user asked for a page
+default (2026-11-24, docs/specs/manage_llm.md, branch `manage-llm`).** *Since 2026-11-27 `.env` is not
+even that: no profile active is the AI off, and an Ollama needs its URL (gotcha #93, M-D9 / M-D10) -
+what follows about `.env` and "this PC's Ollama" is history.* The user asked for a page
 to choose the AI ("ทำหน้า Manage LLM ด้วย เพื่อที่จะเลือกใช้ AI ได้"), answered the open points
 (any OpenAI-compatible endpoint or an Ollama, one model for both uses, admin only, settings and keys
 in `AUTH_DIR`, an endpoint off this PC warned about and confirmed), then, seeing a one-model form on
