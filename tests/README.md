@@ -48,9 +48,12 @@ findings** — they're the false-positive check.
 
 | rule | meaning | count |
 |---|---|---|
-| R2000 | repeated brute-force (same source) | 8 |
-| R2009 | password spray: one source, >=3 accounts (root x8 + 3 invalid users) | 11 |
-| R2008 | login succeeded after brute force (the root login) | 1 |
+| LNX-BRUTE-1 | password guessing: root 8 times within an hour (was R2000) | 8 |
+| LNX-BRUTE-2 | password spray: TRW decided the source after root + 3 unknown names (was R2009) | 11 |
+| LNX-AUTH-1 | sign-in after the flagged failures (the root login; was R2008) | 1 |
+
+Since story 6 of `docs/specs/per_product_rules.md` (2026-11-27, gotcha #91) the generic sign-in rules do
+not run on Linux / ESXi rows: the shared sign-in rules (`rules_auth.py`) do, on sshd's attempts.
 
 Single sign-in events (failed, succeeded, invalid user, connection, password
 change) are no longer findings: they are the event type (layer A), shown on
@@ -62,7 +65,7 @@ ones and the 3 ordinary high-risk-app sessions):
 | rule | meaning | count |
 |---|---|---|
 | PAN-SCAN-1 | vertical scan: 15 distinct ports refused within an hour (was R2002) | 15 |
-| R3001 | large outbound transfer (no Palo Alto data-transfer rule yet) | 2 |
+| PAN-DATA-1 | 224 MB within an hour to a destination one host reaches (was R3001, 2 rows; gotcha #92) | 3 |
 | PAN-MAL-2 | PAN-DB category `malware` (was R3002) | 1 |
 
 Since story 4 of `docs/specs/per_product_rules.md` (2026-10-22) the generic R2002 / R3002 do not
@@ -98,7 +101,7 @@ Not asserted by `check_parity.py` - check the case's `severity` and
 
 | file | case level | escalation |
 |---|---|---|
-| `nightfall-auth.log` | high | `credential-compromise` (17 findings: R2000 x8, R2009 x8 on root, R2008 x1): `10.20.30.40` brute-forced `root`, then logged in from the same address |
+| `nightfall-auth.log` | high | `credential-compromise` (17 findings: LNX-BRUTE-1 x8, LNX-BRUTE-2 x8 on root, LNX-AUTH-1 x1): `10.20.30.40` brute-forced `root`, then logged in from the same address |
 | `nightfall-firewall.csv` | critical | `compromised-host` (3): `10.10.1.5` has both the malware-flagged and the two >50MB transfers |
 | both JSON twins | critical | the same as the CSV |
 

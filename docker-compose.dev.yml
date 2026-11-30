@@ -16,6 +16,11 @@ services:
     restart: "no"
     ports: !override
       - "127.0.0.1:8092:8000"
+    # A ceiling on the test container (the user, 2026-11-27): a full check run took ~6.7 GB, and a
+    # parity run beside 8091 and other containers left the PC 1.4 GB free - the run was stopped. Over
+    # the ceiling DuckDB spills to disk or the container is killed, not the PC.
+    # DEV_MEM_LIMIT to change it.
+    mem_limit: ${DEV_MEM_LIMIT:-8g}
     # Polling: file events from a Windows bind mount do not reach the
     # container, so watchfiles would never see a save.
     environment:
@@ -23,6 +28,9 @@ services:
       # Off here by default: parity uploads a hundred cases, and the AI review takes minutes
       # each. DEV_TRIAGE_ENABLED=1 to try it.
       - TRIAGE_ENABLED=${DEV_TRIAGE_ENABLED:-0}
+      # One case at a time here (8091 keeps its 2): two large uploads processed together double
+      # the memory, and a parity run uploads one after another anyway. DEV_JOB_WORKERS to change it.
+      - JOB_WORKERS=${DEV_JOB_WORKERS:-1}
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
               "--reload", "--reload-dir", "/app/app"]
     volumes:

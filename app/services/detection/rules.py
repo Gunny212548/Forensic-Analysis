@@ -499,6 +499,13 @@ RULE_ID_PATTERN = (r"(?:R\d{4}|[A-Z]{2,4}-[A-Z]{3,5}-\d{1,3}"
 # R-rules, until story 4 retires them.
 RULE_PRODUCT: dict[str, str] = {}
 
+# A product whose log records one session more than once: the SQL (over raw_events) giving the
+# row_id of one row per session, which is then that product's `product_events` - its rules, lines and TRW count
+# sessions, not log lines. Every row stays in raw_events and on the Timeline; only what the rules
+# count changes. FortiGate's statistics logs (logid 20) repeat a long session every ~2 minutes
+# with its byte count so far (gotcha #90). A product absent here: product_events is its rows.
+PRODUCT_CONNECTIONS: dict[str, str] = {}
+
 # The rule family confidence counts (confidence.py, gotcha #20): an R-rule's is
 # its first two characters (R2 correlation / R3 network). A product rule is in
 # the family of the generic rule it matches the same behaviour as, so a scan
@@ -515,8 +522,8 @@ def family_sql(rid: str) -> str:
 
 # Story 4 (D13): a generic rule no longer runs on the rows of a product whose
 # own rules match the same behaviour - generic rule id -> those products. It
-# still runs on every other row (FortiGate, ESXi, sshd, Entra, Windows), which
-# have no rule set of their own yet. Filled from the product modules below.
+# still runs on every other row (Entra, Cisco; Windows', FortiGate's, Linux's and ESXi's
+# for the behaviours their rules do not cover yet). Filled from the product modules below.
 RULE_SUPERSEDED: dict[str, set[str]] = {}
 
 # A product rule -> the generic rule matching the same behaviour, for whatever
@@ -534,6 +541,9 @@ def generic_sql(rid: str) -> str:
 # SQL's named parameters ($above, $minimum) and the line's record, which the
 # case keeps (apply_rules' `lines`).
 RULE_PREPARE: dict = {}
+# rid -> applies(con, rid, cache): False when the rule cannot match anything in this case, so it is
+# not run (SigmaHQ's rules with no event of their logsource - rules_sigma.applies).
+RULE_APPLIES: dict = {}
 # Rules whose SQL writes the finding's entity (entity_src, entity_user) after mitre.
 RULE_ENTITY: set = set()
 
@@ -554,16 +564,30 @@ def apply_rules(con: duckdb.DuckDBPyConnection, on_rule=None, rules=None,
     rule_superseded = RULE_SUPERSEDED if rule_superseded is None else rule_superseded
     present = _products_present(con)
     matched: dict[str, int] = {}
+    sessions: set[str] = set()   # products whose one-row-per-session table this run built
+    applies_cache: dict = {}
     for i, (rid, sql) in enumerate(rules, 1):
         product = rule_product.get(rid)
         if product is not None:
-            if product not in present:
+            if product not in present or (rid in RULE_APPLIES
+                                          and not RULE_APPLIES[rid](con, rid, applies_cache)):
                 if on_rule:
                     on_rule(i, len(rules))
                 continue
             # The value is one of products.PRODUCTS' ids (checked), never input.
-            con.execute("CREATE OR REPLACE TEMP VIEW product_events AS "
-                        f"SELECT * FROM raw_events WHERE product = '{_product_id(product)}'")
+            p = _product_id(product)
+            if p in PRODUCT_CONNECTIONS:
+                # Built once per run, not per rule: the windows over the product's rows are the
+                # costly part. Only row ids are kept; the view reads the rows from raw_events.
+                if p not in sessions:
+                    con.execute(f"CREATE OR REPLACE TEMP TABLE product_sessions_{p} AS "
+                                f"SELECT row_id FROM ({PRODUCT_CONNECTIONS[p]})")
+                    sessions.add(p)
+                con.execute(f"CREATE OR REPLACE TEMP VIEW product_events AS SELECT * FROM raw_events "
+                            f"WHERE product = '{p}' AND row_id IN (SELECT row_id FROM product_sessions_{p})")
+            else:
+                con.execute(f"CREATE OR REPLACE TEMP VIEW product_events AS "
+                            f"SELECT * FROM raw_events WHERE product = '{p}'")
         elif present & rule_superseded.get(rid, set()):
             # A generic rule on every row but the superseding products' (story 4).
             out = ", ".join(f"'{_product_id(p)}'" for p in sorted(rule_superseded[rid]))
@@ -633,15 +657,20 @@ def _products_present(con: duckdb.DuckDBPyConnection) -> set[str]:
 
 # Product rule sets (D11), after everything above they import. They run after
 # the generic rules, which stay until story 4 retires them.
-from . import rules_checkpoint, rules_firewall, rules_paloalto, rules_sigma, rules_windows  # noqa: E402
+from . import (rules_checkpoint, rules_esxi, rules_firewall, rules_fortigate,  # noqa: E402
+               rules_entra, rules_linux, rules_paloalto, rules_sigma, rules_windows)
 
 _GENERIC = dict(RULES)
 # SigmaHQ's high / critical Windows rules last: after the in-house ones (S-D9).
-for _mod in (rules_paloalto, rules_checkpoint, rules_windows, rules_sigma):
+for _mod in (rules_paloalto, rules_checkpoint, rules_fortigate, rules_windows, rules_linux, rules_esxi,
+             rules_entra, rules_sigma):
+    if getattr(_mod, "CONNECTIONS", None):
+        PRODUCT_CONNECTIONS[_mod.PRODUCT] = _mod.CONNECTIONS
     for _rid, _sql in _mod.RULES + rules_firewall.from_generic(_mod.FROM_GENERIC, _GENERIC):
         RULES.append((_rid, _sql))
         RULE_PRODUCT[_rid] = _mod.PRODUCT
     RULE_PREPARE.update(_mod.PREPARE)
+    RULE_APPLIES.update(getattr(_mod, "APPLIES", {}))
     RULE_ENTITY.update(getattr(_mod, "ENTITY", ()))
     RULE_FAMILY.update(_mod.FAMILY)
     RULE_EQUIVALENT.update(_mod.EQUIVALENT)

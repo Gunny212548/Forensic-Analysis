@@ -23,6 +23,29 @@ def _prepare_4688(con):
 
 
 PREPARE = {r["rid"]: _prepare_4688 for r in _SUGGEST if sigma.scope_4688(r) is not None}
+_BY_RID = {r["rid"]: r for r in _SUGGEST}
+
+
+def applies(con, rid: str, cache: dict) -> bool:
+    """False when the case has no event of the rule's logsource (and no 4688 it reads): it would
+    match nothing, so it is not run - the test sigma.apply_marks makes for a mark. Each of the 1,492
+    rules was one statement and two counts: 9 of a 7-row .evtx's 9.7 s (2026-11-27)."""
+    r = _BY_RID.get(rid)
+    if r is None:
+        return True
+    if "__4688" not in cache:
+        sigma.prepare_4688(con)
+        cache["__4688"] = con.execute("SELECT count(*) FROM sigma_4688").fetchone()[0]
+    w = r["where"]
+    if w not in cache:
+        try:
+            cache[w] = con.execute(f"SELECT EXISTS (SELECT 1 FROM win_events w WHERE {w})").fetchone()[0]
+        except Exception:  # the rule runs, and its own failure is listed (S-D9)
+            cache[w] = True
+    return bool(cache[w]) or (cache["__4688"] > 0 and sigma.scope_4688(r) is not None)
+
+
+APPLIES = {r["rid"]: applies for r in _SUGGEST}
 ENTITY = tuple(r["rid"] for r in _SUGGEST)
 LEVEL = {r["rid"]: r["level"] for r in _SUGGEST}
 LABELS = {r["rid"]: r["title"] for r in _SUGGEST}
