@@ -80,7 +80,10 @@ def _ai_review(states: list[dict | None], total: int) -> dict | None:
                   states[0].get("status") if len({x.get("status") for x in states}) == 1 else "done")
     return {"status": status, "done": sum(x.get("done") or 0 for x in states),
             "failed": sum(x.get("failed") or 0 for x in states), "total": total,
-            "model": next((x.get("model") for x in states if x.get("model")), None)}
+            "model": next((x.get("model") for x in states if x.get("model")), None),
+            # Why a case has no advice: its review was off (no profile active, M-D9) or stopped.
+            "reason": next((x.get("reason") for x in states if x.get("status") == "off" and x.get("reason")), None),
+            "error": next((x.get("error") for x in states if x.get("status") == "failed" and x.get("error")), None)}
 
 
 def events(company_id: str, project_id: str, only_flagged: bool, limit: int, offset: int,

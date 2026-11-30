@@ -2,9 +2,10 @@
 chat call with the per-minute-budget handling, and the errors it raises - for the AI review of
 suggestions (triage.py) and the report's summary (report_summary.py).
 
-Which endpoint and model is `llm_settings.active()`: chosen on the LLM page since
-2026-11-24 (docs/specs/manage_llm.md), else `.env` as before. Asked on every call, so a change
-applies to the next request; a batch already sent finishes on the model it was sent to.
+Which endpoint and model is `llm_settings.active()`: the profile made active on the LLM page
+(docs/specs/manage_llm.md); none active, no call is made - the AI is off (M-D9, 2026-11-27; `.env`
+chose one until then). Asked on every call, so a change applies to the next request; a batch
+already sent finishes on the model it was sent to.
 
 Split out of the narrative's analysis.py (ADR-004); the narrative itself was
 retired on 2026-11-23 (gotcha #86). Nothing here knows what a finding is.
@@ -63,22 +64,33 @@ def _retry_after_seconds(resp) -> float | None:
     return float(match.group(1)) if match else None
 
 
-def model() -> str:
-    """The model in use - what a review line and a report summary record."""
-    return llm_settings.active()["model"]
+def _in_use() -> dict:
+    """The active profile, or AnalysisNotConfigured naming why there is none."""
+    s = llm_settings.active()
+    if s is None:
+        raise AnalysisNotConfigured(llm_settings.OFF_REASON)
+    return s
 
 
-def provider() -> str:
-    return llm_settings.active()["provider"]
+def model() -> str | None:
+    """The model in use - what a review line and a report summary record; None while the AI is off."""
+    s = llm_settings.active()
+    return s["model"] if s else None
+
+
+def provider() -> str | None:
+    s = llm_settings.active()
+    return s["provider"] if s else None
 
 
 def max_tokens() -> int:
     """The answer's budget for the endpoint in use (llm_settings.max_tokens)."""
-    return llm_settings.max_tokens(llm_settings.active())
+    return llm_settings.max_tokens(_in_use())
 
 
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=llm_settings.timeout(llm_settings.active()))
+    s = llm_settings.active()
+    return httpx.AsyncClient(timeout=llm_settings.timeout(s) if s else config.LLM_REMOTE_TIMEOUT)
 
 
 def _to_ollama(payload: dict, s: dict | None = None) -> dict:
@@ -87,7 +99,7 @@ def _to_ollama(payload: dict, s: dict | None = None) -> dict:
     Only the transport differs - same messages, same JSON-object mode, same
     temperature. What the native endpoint adds, and the only reason it is used,
     is options.num_ctx: without it the server truncates the prompt at 4096
-    tokens and the system prompt is what disappears (see config.OLLAMA_API_URL).
+    tokens and the system prompt is what disappears (see config.OLLAMA_NUM_CTX).
     """
     body = {
         "model": payload["model"],
@@ -104,8 +116,8 @@ def _to_ollama(payload: dict, s: dict | None = None) -> dict:
             # (config.OLLAMA_TEMPERATURE). The 0.2 in the payload is Groq's.
             "temperature": config.OLLAMA_TEMPERATURE,
             "seed": config.OLLAMA_SEED,
-            "num_predict": payload.get("max_tokens", config.MAX_COMPLETION_TOKENS),
-            "num_ctx": llm_settings.num_ctx(s) if s else config.OLLAMA_NUM_CTX,
+            "num_predict": payload.get("max_tokens") or llm_settings.max_tokens(s),
+            "num_ctx": llm_settings.num_ctx(s),
         },
     }
     if payload.get("_schema"):
@@ -136,8 +148,8 @@ def _from_ollama(body: dict, s: dict | None = None) -> dict:
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
             "total_time": round((body.get("total_duration") or 0) / 1e9, 3),
-            # The window this call was sent with - the profile's, not .env's (it said 16384 always).
-            "num_ctx": llm_settings.num_ctx(s) if s else config.OLLAMA_NUM_CTX,
+            # The window this call was sent with - the profile's (it said .env's 16384 always).
+            "num_ctx": llm_settings.num_ctx(s),
         },
     }
 
@@ -146,7 +158,7 @@ async def _chat(client, payload: dict, auto_retry_max_wait: float = AUTO_RETRY_M
     """One chat completion to the model in use (llm_settings.active()), and the outcome kept as
     that profile's health on the LLM page - a working call clears a failure. A per-minute limit
     is not a failure of the endpoint, so it leaves the health alone."""
-    s = llm_settings.active()
+    s = _in_use()
     started = time.monotonic()
     try:
         body = await _send(client, payload, s, auto_retry_max_wait)
@@ -275,25 +287,8 @@ def _content_of(body: dict) -> tuple[str, str | None]:
 
 
 def _preflight() -> None:
-    """Only the endpoint in use has to be configured - running local must not require a Groq
-    key, and vice versa. A profile on the LLM page was checked when it was saved
-    (llm_settings.create / update); one from `.env` is checked here, as before."""
-    s = llm_settings.active()
-    if s["source"] == "profile":
-        if not s["model"]:
-            raise AnalysisNotConfigured("The active profile names no model - see the LLM page.")
-        return
-    if config.LLM_PROVIDER == "ollama":
-        if not config.OLLAMA_MODEL:
-            raise AnalysisNotConfigured(
-                "OLLAMA_MODEL is not set. Add it to .env and restart the container."
-            )
-        return
-    if config.LLM_PROVIDER != "groq":
-        raise AnalysisNotConfigured(
-            f"LLM_PROVIDER is set to '{config.LLM_PROVIDER}'; supported values are 'groq' and 'ollama'."
-        )
-    if not config.GROQ_API_KEY:
-        raise AnalysisNotConfigured(
-            "GROQ_API_KEY is not set. Add it to .env and restart the container."
-        )
+    """A profile is active and names a model (it was checked when it was saved,
+    llm_settings.create / update); none active is AnalysisNotConfigured with the reason a
+    case records (M-D9)."""
+    if not _in_use().get("model"):
+        raise AnalysisNotConfigured("The active profile names no model - see the LLM page.")

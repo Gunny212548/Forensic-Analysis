@@ -16,9 +16,10 @@ write prose; neither decides (gotcha #72) and neither draws the graph, which is 
   confirmed groups, every reference checked (gotcha #83).
 The case narrative (`analysis.py`) was retired on 2026-11-23 (gotcha #86); its
 measurements below are kept because they are where the lessons came from. The model is
-the local **Ollama `qwen3.5:9b`** since 2026-10-14 (`LLM_PROVIDER=ollama`,
-`think: false`, temperature 0, seed 42 - CLAUDE.md *Environment*); before that it was
-Groq `qwen/qwen3.8-27b`, and the token-budget section below is Groq's.
+the profile made active on the LLM page - on the cloud since 2026-11-27, none on this PC
+(gotcha #93); from 2026-10-14 it was the local **Ollama `qwen3.5:9b`** (`think: false`,
+temperature 0, seed 42 - the `local-llm` skill), before that Groq `qwen/qwen3.8-27b`, and the
+token-budget section below is Groq's.
 
 ## Write prompts with the prompt-engineer skill
 
@@ -142,9 +143,9 @@ the references it refused, time and tokens (~12 s, runs identical).
 because the sentence contained both "external" and a private IP. Check what a
 grader actually matched before believing it.
 
-`LLM_PROVIDER`, `OLLAMA_MODEL`, `OLLAMA_MAX_COMPLETION_TOKENS` (and for the Groq
-path `GROQ_API_KEY`, `GROQ_MODEL`, `MAX_COMPLETION_TOKENS`) live in `.env`
-(gitignored).
+The model, its endpoint and key are an LLM profile (`AUTH_DIR/llm/`, gotcha #89); `.env`
+keeps only the limits a profile does not set (`OLLAMA_MAX_COMPLETION_TOKENS`,
+`MAX_COMPLETION_TOKENS`). No profile active is the AI off (gotcha #93).
 
 ## Reporting back
 
