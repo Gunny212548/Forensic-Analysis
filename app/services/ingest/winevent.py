@@ -204,7 +204,7 @@ SYSMON_TYPES = {
     29: "file_executable_detected", 255: "sysmon_error",
 }
 
-# Event type -> what the timeline shows (merged into db.EVENT_TYPES).
+# Event type -> what the timeline shows (merged into event_queries.EVENT_TYPES).
 TYPE_NAMES = {
     "explicit_credentials": "Logon with explicit credentials",
     "special_privileges": "Special privileges assigned to logon",

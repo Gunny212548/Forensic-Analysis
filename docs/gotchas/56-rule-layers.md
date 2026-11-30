@@ -9,7 +9,7 @@ event comes in three layers.
 |---|---|---|
 | A | What is this event? | the event's `action` / `verdict`, written by the log source profile; the events table's *event* column |
 | B | Does it fit a known attack pattern? | `rules.py` - the only thing that makes a finding |
-| C | Is it unusual here? | facts computed at read time by `db.list_raw` (`context`), never a finding, no threshold of ours |
+| C | Is it unusual here? | facts computed at read time by `event_queries.list_raw` (`context`), never a finding, no threshold of ours |
 
 What moved, and why:
 

@@ -22,9 +22,13 @@ from datetime import datetime, timedelta, timezone
 from ... import config
 from . import case_views
 from ..detection import areas, rule_meta, rules
-from ..findings import finding_ids, findings_index, lifecycle, review
+from . import findings_index
+from ..findings import finding_ids, lifecycle, review
 from ..ingest import products
 from ..store import custody, db, filestamp, storage
+from ..findings import finding_queries
+from . import graph_queries
+from . import event_queries
 from ..detection.severity import level_of
 
 TZ = timezone(timedelta(hours=config.EVENT_TZ_OFFSET_HOURS))
@@ -83,7 +87,7 @@ def _case_facts(case_id: str) -> dict:
     con = db.connect(case_id, read_only=True)
     try:
         for tid, n in con.execute(
-            "SELECT t, count(*) FROM (SELECT unnest(mitre) AS t FROM findings) GROUP BY t"
+            "SELECT t, count(*) FROM (SELECT unnest(mitre) AS t FROM findings) GROUP BY t ORDER BY t"
         ).fetchall():
             techniques[tid] = n
         # A case processed before every row carried its product (gotcha #61) has no
@@ -99,7 +103,7 @@ def _case_facts(case_id: str) -> dict:
     finally:
         con.close()
 
-    collapsed = db.collapsed_findings(case_id)
+    collapsed = finding_queries.collapsed_findings(case_id)
     keys = [f["key"] for f in collapsed]
     state = review.current(case_id)
     open_lvls = [f["lvl"] or 0 for f in collapsed
@@ -129,10 +133,10 @@ def _case_facts(case_id: str) -> dict:
             tactics[t] += 1
 
     entities = []
-    ranked = db.risk_scores(case_id, limit=5)
+    ranked = graph_queries.risk_scores(case_id, limit=5)
     # An account is named with the computers it was seen on and the addresses it
-    # came from (db.account_origins).
-    origins = db.account_origins(case_id, [r["entity"] for r in ranked.get("accounts", [])])
+    # came from (event_queries.account_origins).
+    origins = event_queries.account_origins(case_id, [r["entity"] for r in ranked.get("accounts", [])])
     for role, rows in ranked.items():
         for r in rows:
             seen = origins.get(r["entity"], {}) if role == "accounts" else {}
@@ -662,7 +666,9 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
         # one card - naming each customer it was seen in.
         "techniques": [{"id": t, "name": TECHNIQUE_NAMES.get(t, ""), "cases": n, "findings": tech_findings[t],
                         "customers": sorted(tech_customers[t], key=str.lower)}
-                       for t, n in tech_cases.most_common(8)],
+                       # Ties by technique id: most_common keeps insertion order, which followed
+                       # DuckDB's hash order and changed when the per-case cache was rebuilt.
+                       for t, n in sorted(tech_cases.items(), key=lambda kv: (-kv[1], kv[0]))[:8]],
         "recent": recent[:8],
         # company_id / project_id: where a link to the case goes - its task (gotcha #88).
         "cases": [{k: m.get(k) for k in ("case_id", "original_filename", "company_id", "company_name",

@@ -71,7 +71,7 @@ Open cases, Customers) -> **Detection areas** (six cards) -> findings per day
   computers whose logs hold its flagged events (`hostname`, the machine that wrote the event), most
   events first, every full name on hover; "computer not recorded" when the log has none (sshd /
   ESXi lines, gotcha #3). A second line, asked for the same day, names the addresses it came from
-  (`srcip`: "from 198.51.100.149 (138) · ..."). `db.account_origins()` is its own query:
+  (`srcip`: "from 198.51.100.149 (138) · ..."). `event_queries.account_origins()` is its own query:
   `risk_scores()` feeds the narrative's prompt (analysis_jobs), which must not move.
 - **2026-10-28: "By customer" on the unscoped Overview** (the user: with All customers, show what
   each customer holds; chosen over splitting every section by customer and over one mini-board per

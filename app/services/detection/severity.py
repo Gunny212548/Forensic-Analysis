@@ -60,7 +60,7 @@ Two layers, applied in this order after the rules have run:
    the escalation without knowing it exists.
 
 `findings.lvl` holds the level's *weight*, not a free number: each level is
-worth twice the one below it, so in `db.risk_scores()` one `high` finding
+worth twice the one below it, so in `graph_queries.risk_scores()` one `high` finding
 outweighs a `medium` and a `low` together. The weight only orders and scores;
 the label shown anywhere is always `level_of(lvl)`.
 """

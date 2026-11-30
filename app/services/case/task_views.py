@@ -13,6 +13,9 @@ from . import case_views, projects
 from ..detection import areas, rule_meta
 from ..findings import review
 from ..store import db, storage
+from ..findings import finding_queries
+from . import graph_queries
+from . import event_queries
 
 # A row with no parsed time sorts after every timed one, as `ts NULLS LAST` does in a case.
 _LAST = (1,)
@@ -106,10 +109,10 @@ def events(company_id: str, project_id: str, only_flagged: bool, limit: int, off
             firsts.append(lo)
         if hi:
             lasts.append(hi)
-        for k in db.time_keys(cid, offset + limit, only_flagged, since, until):
+        for k in finding_queries.time_keys(cid, offset + limit, only_flagged, since, until):
             keyed.append(((0, k[0]) if k[0] is not None else _LAST, i, k[1], k[2] if only_flagged else "", cid))
         if only_flagged:
-            total += db.list_findings(cid, 1, 0, order="time", since=since, until=until)["total"]
+            total += finding_queries.list_findings(cid, 1, 0, order="time", since=since, until=until)["total"]
     if not only_flagged:
         total = total_rows
     keyed.sort(key=lambda k: k[:4])
@@ -123,8 +126,8 @@ def events(company_id: str, project_id: str, only_flagged: bool, limit: int, off
         want = by_case.get(cid)
         if not want:
             continue
-        got = (db.finding_lines(cid, want) if only_flagged
-               else db.events_by_id(cid, [r for r, _ in want]))
+        got = (finding_queries.finding_lines(cid, want) if only_flagged
+               else event_queries.events_by_id(cid, [r for r, _ in want]))
         for row in got:
             row.update(_case_ref(m))
             rows[(cid, row["row_id"], row.get("rid", "") if only_flagged else "")] = row
@@ -148,7 +151,7 @@ def events(company_id: str, project_id: str, only_flagged: bool, limit: int, off
 
 def edge_story(company_id: str, project_id: str, src: str, dst: str) -> dict:
     """What happened on one edge of the task's attack path, by kind of event, over every case
-    (db.edge_events of each case's confirmed groups, merged by kind). Empty, with `undecided`,
+    (graph_queries.edge_events of each case's confirmed groups, merged by kind). Empty, with `undecided`,
     while any suggestion of the task is not decided - as the graph is (projects.graph)."""
     cases = [m for m in _cases(company_id, project_id) if case_views.holds_findings(m)]
     decisions = {m["case_id"]: case_views.decided(m["case_id"]) for m in cases}
@@ -161,7 +164,7 @@ def edge_story(company_id: str, project_id: str, src: str, dst: str) -> dict:
         keys = decisions[m["case_id"]][0]
         if not keys:
             continue
-        story = db.edge_events(m["case_id"], src, dst, keys=keys, with_accounts=True)
+        story = graph_queries.edge_events(m["case_id"], src, dst, keys=keys, with_accounts=True)
         if not story["total"]:
             continue
         total += story["total"]

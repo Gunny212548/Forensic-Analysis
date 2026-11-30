@@ -58,7 +58,7 @@ Three recorded instances:
 - The model called 20 successful logins from one Thai ISP address "potential
   compromise" — it was the account's own habitual user, active on 4 separate
   days. It had counts and nothing else, so `success x20` and `success x12`
-  looked alike. `db.source_profiles()` (per source: `auth_ok / auth_fail /
+  looked alike. `event_queries.source_profiles()` (per source: `auth_ok / auth_fail /
   allow / deny / days_active / span / first_seen`) now appends a compact
   "Source profiles" table and the narrative correctly leads with the
   `89.251.0.0/24` burst instead.
@@ -115,14 +115,14 @@ The narrative's schema was `summary → attack_chain → recommendations →
 timeline`; triage's is one schema per suggestion (gotcha #72). Models generate keys in schema order, so **that order is what
 survives when the budget runs out. Don't reorder casually.**
 
-- **Never ask the model for the graph.** See `db.build_graph()` — it is
+- **Never ask the model for the graph.** See `graph_queries.build_graph()` — it is
   derived in SQL from `findings` joined to `raw_events`, so it is exact,
   complete, free, and every edge traces to real `row_id`s. When the model drew
   it, a firewall case returned four narrated stages and
   `missing_keys: [graph, recommendations, timeline]` — the picture gone, the
   prose intact — plus invented nodes (a `Network` node appeared in testing).
   Every prompt still leaves the graph out.
-- `db.risk_scores()` uses `sum(lvl * (1 + ln(n)))` per distinct rule, not flat
+- `graph_queries.risk_scores()` uses `sum(lvl * (1 + ln(n)))` per distinct rule, not flat
   `sum(lvl)`: flat summing ranked a noisy scanned host (79,500) above the
   actual C2 destination. Diminishing returns measures how many different ways
   an entity is implicated.

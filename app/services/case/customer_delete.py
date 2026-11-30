@@ -20,6 +20,7 @@ from ... import config
 from . import case_delete
 from ..findings import finding_ids, review
 from ..store import db, hashchain, storage
+from ..findings import finding_queries
 
 
 class Busy(Exception):
@@ -45,7 +46,7 @@ def preview(company_id: str) -> dict:
     suggestions = decisions = fd_ids = 0
     for m in manifests:
         if db.db_path(m["case_id"]).exists():
-            suggestions += len(db.collapsed_findings(m["case_id"]))
+            suggestions += len(finding_queries.collapsed_findings(m["case_id"]))
         decisions += sum(1 for s in review.current(m["case_id"]).values()
                          if s.get("status", review.UNREVIEWED) != review.UNREVIEWED)
         fd_ids += len(finding_ids.lookup(m["case_id"]))
