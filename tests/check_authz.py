@@ -84,6 +84,8 @@ cases = [
     ("contain their own", me, "contain", {"assignee": "ana@x"}, {}, True),
     ("resolve their own", me, "resolve", {"assignee": "ana@x"}, {}, False),
     ("reopen", me, "reopen", {"assignee": "ana@x"}, {}, False),
+    ("use an unknown lifecycle action (fail-closed)", me, "delete", {"assignee": "ana@x"}, {}, False),
+    ("pass a non-string assignee without crashing", me, "assign", None, {"assignee": 123}, False),
 ]
 for name, user, action, current, body, want in cases:
     check(f"analyst may {'' if want else 'not '}{name}", allowed(user, action, current, body) == want)

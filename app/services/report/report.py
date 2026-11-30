@@ -403,29 +403,84 @@ def check_png(data: bytes | None) -> None:
         raise BadInput("the attack path picture is not a readable PNG") from None
 
 
+_SVG_BAD_TAGS = frozenset({"script", "foreignobject", "iframe", "handler", "object", "embed", "applet"})
+_SVG_ANIM_TAGS = frozenset({"animate", "set", "animatemotion", "animatetransform"})
+_SVG_URL_ATTRS = frozenset({"href", "src", "action", "formaction"})
+_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+_CSS_HEX_ESCAPE = re.compile(r"\\([0-9a-fA-F]{1,6})\s?")
+_CSS_URL = re.compile(r"url\(\s*([^)]*)\)", re.I)
+
+
+def _unescape_css(text: str) -> str:
+    def _hex(m):
+        code = int(m.group(1), 16)
+        return chr(code) if 0 < code <= 0x10FFFF else ""
+    text = _CSS_COMMENT.sub("", text)
+    text = _CSS_HEX_ESCAPE.sub(_hex, text)
+    return re.sub(r"\\(.)", r"\1", text)
+
+
+def _check_svg_css(text: str) -> None:
+    clean = _unescape_css(text)
+    low = clean.lower()
+    if "javascript:" in low or "vbscript:" in low or "expression(" in low:
+        raise BadInput("the attack path SVG holds script in style - refused")
+    if "@import" in low:
+        raise BadInput("the attack path SVG refers to something outside itself - refused")
+    for m in _CSS_URL.finditer(clean):
+        target = m.group(1).strip().strip("\"'").strip()
+        if not target.startswith("#"):
+            raise BadInput("the attack path SVG refers to something outside itself - refused")
+
+
 def check_svg(data: bytes | None) -> None:
     """An SVG goes into the Word file as it is: nothing in it may run or load."""
     if not data:
         return
     if len(data) > IMAGE_MAX:
         raise BadInput("the attack path SVG is over 8 MB")
-    head = data[:2000].lstrip().lower()
-    if not (head.startswith(b"<svg") or head.startswith(b"<?xml")) or b"<svg" not in data[:4000].lower():
-        raise BadInput("the attack path drawing is not an SVG")
     low = data.lower()
-    for bad in (b"<script", b"<foreignobject", b"javascript:", b"<!entity", b"<iframe", b"<!doctype",
-                b"<?xml-stylesheet"):
+    for bad in (b"<!entity", b"<!doctype", b"<?xml-stylesheet"):
         if bad in low:
             raise BadInput(f"the attack path SVG holds {bad.decode()} - refused")
-    # An event handler (<svg onload=...>) or a prefixed element (<s:script>) ran past the list
-    # above - code review, 2026-11-03. The page's own export writes neither.
-    if re.search(rb"<[^>]*\son[a-z]+\s*=", low):
-        raise BadInput("the attack path SVG holds an event handler (on...=) - refused")
-    if re.search(rb"<[a-z0-9_.-]+:(?:script|foreignobject|iframe|handler)\b", low):
-        raise BadInput("the attack path SVG holds a prefixed script element - refused")
-    if re.search(rb"""(?:href|src)\s*=\s*["'](?!#|data:)""", low) or b"@import" in low \
-            or re.search(rb"""url\(\s*["']?(?!#|data:)""", low):
-        raise BadInput("the attack path SVG refers to something outside itself - refused")
+    from lxml import etree
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+    try:
+        root = etree.fromstring(data, parser=parser)
+    except etree.XMLSyntaxError:
+        raise BadInput("the attack path drawing is not a valid SVG") from None
+    root_local = (root.tag.rsplit("}", 1)[-1] if isinstance(root.tag, str) else "").lower()
+    if root_local != "svg":
+        raise BadInput("the attack path drawing is not an SVG")
+    for el in root.iter():
+        if isinstance(el, etree._ProcessingInstruction):
+            raise BadInput("the attack path SVG holds a processing instruction - refused")
+        if not isinstance(el.tag, str):
+            continue
+        loc = el.tag.rsplit("}", 1)[-1].lower()
+        if loc in _SVG_BAD_TAGS:
+            raise BadInput(f"the attack path SVG holds <{loc}> - refused")
+        if loc == "style" and el.text:
+            _check_svg_css(el.text)
+        for k, v in el.attrib.items():
+            attr = k.rsplit("}", 1)[-1].lower()
+            if attr.startswith("on"):
+                raise BadInput("the attack path SVG holds an event handler (on...=) - refused")
+            if attr == "base":
+                raise BadInput("the attack path SVG refers to something outside itself - refused")
+            val = (v or "").strip()
+            compact = re.sub(r"[\s\x00-\x1f]+", "", val).lower()
+            if "javascript:" in compact or "vbscript:" in compact:
+                raise BadInput("the attack path SVG holds script - refused")
+            if attr in _SVG_URL_ATTRS:
+                if not val.startswith("#"):
+                    raise BadInput("the attack path SVG refers to something outside itself - refused")
+            elif attr == "style" or "url(" in val.lower():
+                _check_svg_css(val)
+            if loc in _SVG_ANIM_TAGS and attr == "attributename":
+                target_attr = val.rsplit(":", 1)[-1].lower()
+                if target_attr in _SVG_URL_ATTRS or target_attr.startswith("on"):
+                    raise BadInput("the attack path SVG holds animated script or external target - refused")
 
 
 def _attach_svg(doc_bytes: bytes, png_sha: str, svg: bytes) -> bytes:
@@ -507,9 +562,9 @@ def make_draft(company_id: str, project_id: str, actor: dict, *, details: str = 
     tpl = DocxTemplate(str(report_skeleton.path(skeleton["sha256"])))
     ctx["attack_path_image"] = (InlineImage(tpl, io.BytesIO(png), width=Mm(160)) if png else
                                 "[ไม่ได้แนบภาพเส้นทางการโจมตี - ผู้วิเคราะห์ใส่เองได้จากหน้า Attack path]")
-    # Escaped: without it an "&" in any value was dropped ("MITRE ATT&CK" came out "MITRE ATT",
-    # measured 2026-11-03) and a "<" would break the document. InlineImage is markup-safe.
-    tpl.render(ctx, autoescape=True)
+    # Escaped and sandboxed: without autoescape an "&" in any value was dropped ("MITRE ATT&CK"
+    # came out "MITRE ATT", measured 2026-11-03); sandbox_env blocks Jinja SSTI (dunder access).
+    tpl.render(ctx, jinja_env=report_skeleton.sandbox_env(), autoescape=True)
     buf = io.BytesIO()
     tpl.save(buf)
     data = buf.getvalue()

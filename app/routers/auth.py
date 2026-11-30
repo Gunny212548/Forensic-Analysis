@@ -93,8 +93,10 @@ def change_password(request: Request, response: Response, body: dict = Body(...)
             and len(current) <= auth.MAX_PASSWORD and len(new) <= auth.MAX_PASSWORD):
         raise HTTPException(400, "current and new must be text")
     client = _client(request)
-    wait, token, _scope = auth.throttle.begin(email)
+    wait, token, scope = auth.throttle.begin(email)
     if token is None:
+        if auth.throttle.first_refusal(scope):
+            auth.audit("password_change_throttled", account=email, client=client)
         minutes = -(-wait // 60)
         raise HTTPException(429, f"Too many wrong passwords. Try again in {minutes} minute"
                                  f"{'s' if minutes != 1 else ''}.", headers={"Retry-After": str(wait)})
@@ -104,7 +106,7 @@ def change_password(request: Request, response: Response, body: dict = Body(...)
         auth.audit("password_change_failed", account=email, client=client)
         raise HTTPException(403, str(exc))
     except auth.AccountError as exc:
-        auth.throttle.succeed(email, token)  # a short new password is not a guess at the current one
+        auth.throttle.release(email, token)  # undo only this attempt; keep prior failed guesses
         raise HTTPException(400, str(exc))
     auth.throttle.succeed(email, token)
     auth.audit("password_changed", account=email, client=client)

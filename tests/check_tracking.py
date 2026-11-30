@@ -268,6 +268,22 @@ with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
     from app.services.report import report
     check("the report gate counts the lead event", report.gate(co, pj["project_id"])["confirmed_events"] == 1)
 
+# S7: invalid case_id is refused before SQL, and open_task works alongside an open db.connect handle
+try:
+    tracking.open_task(["case-1' OR '1'='1"])
+    check("open_task refuses malformed case_id", False)
+except ValueError:
+    check("open_task refuses malformed case_id", True)
+
+from app.services.store import db as _db
+_held = _db.connect(app_case, read_only=True)
+try:
+    _tcon, _ = tracking.open_task([app_case])
+    _tcon.close()
+    check("open_task attaches alongside an open db.connect(read_only=True) handle (same DB_CONFIG)", True)
+finally:
+    _held.close()
+
 shutil.rmtree(scratch, ignore_errors=True)
 print(f"\n{'all passed' if not failures else f'{failures} FAILED'}")
 sys.exit(1 if failures else 0)

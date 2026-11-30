@@ -92,7 +92,8 @@ def require_lifecycle(user: dict | None, action: str, current: dict | None, body
         return
     me = (user or {}).get("email")
     assignee = (current or {}).get("assignee")
-    wanted = (body.get("assignee") or "").strip().lower() or None
+    raw_wanted = body.get("assignee") if isinstance(body, dict) else None
+    wanted = raw_wanted.strip().lower() or None if isinstance(raw_wanted, str) else None
     if action == "assign":
         if wanted == me and assignee in (None, me):
             return
@@ -105,3 +106,5 @@ def require_lifecycle(user: dict | None, action: str, current: dict | None, body
         require(user, CLOSE, company_id)
     elif action == "reopen":
         require(user, REOPEN, company_id)
+    else:
+        raise Forbidden(f"unknown lifecycle action {action!r}")

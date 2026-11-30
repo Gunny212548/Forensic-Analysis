@@ -245,12 +245,19 @@ def put_provenance(case_id: str, request: Request, body: dict = Body(...),
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.PROVENANCE, manifest.get("company_id"))
-    try:
-        return provenance.save(case_id, item, body, request.state.user["email"])
-    except LookupError as exc:
-        raise HTTPException(404, str(exc))
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
+    with storage.PROJECT_LOCK:
+        manifest = storage.load_manifest(case_id)
+        if manifest is None:
+            raise HTTPException(404, "Evidence not found")
+        closed = projects.closed_reason(manifest)
+        if closed:
+            raise HTTPException(409, closed)
+        try:
+            return provenance.save(case_id, item, body, request.state.user["email"])
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
 
 
 @router.post("/{case_id}/reprocess")
@@ -262,22 +269,29 @@ def reprocess(case_id: str, request: Request, body: dict = Body(default={})):
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.REPROCESS, manifest.get("company_id"))
-    # The status check and the queueing under one hold of the case's lock (gotcha #87): two
-    # requests in the thread pool must not both pass the check and both write custody.
-    with storage.case_lock(case_id):
+    # Project lock outer to case lock: prevents reprocessing inside a Closed project and serializes
+    # concurrent requests in the thread pool (gotcha #87).
+    with storage.PROJECT_LOCK, storage.case_lock(case_id):
         manifest = storage.load_manifest(case_id)
+        if manifest is None:
+            raise HTTPException(404, "Evidence not found")
+        closed = projects.closed_reason(manifest)
+        if closed:
+            raise HTTPException(409, closed)
         if manifest.get("status") in ("queued", "processing"):
             raise HTTPException(409, "The evidence is already queued or processing")
         raw = _raw_file(case_id)
         if raw is None:
             raise HTTPException(409, "The preserved original file is missing")
-        reason = str(body.get("reason") or "").strip()[:500] or "analyst request"
-        custody.record(case_id, "reprocess_requested", request.state.user["email"], reason=reason)
-        storage.update_status(case_id, "queued")
+        prev_status = manifest.get("status")
         try:
             jobs.submit(case_id, raw, manifest["file_kind"])
         except jobs.JobActive as exc:
             raise HTTPException(409, str(exc))
+        reason = str(body.get("reason") or "").strip()[:500] or "analyst request"
+        custody.record(case_id, "reprocess_requested", request.state.user["email"], reason=reason)
+        if prev_status != "queued":
+            storage.update_status(case_id, "queued")
     return storage.load_manifest(case_id)
 
 
@@ -510,12 +524,21 @@ def change_lifecycle(case_id: str, request: Request, body: dict = Body(...)):
     finding = next((f for f in finding_queries.collapsed_findings(case_id) if f["key"] == key), None)
     if finding is None:
         raise HTTPException(404, "Finding not found in this evidence")
-    if not lifecycle.tracked(finding):
-        raise HTTPException(400, "This finding is below the workflow threshold (high) and has no lifecycle")
-    action = body.get("action") or ""
-    # Read, check and append under the case's lock: a sync route runs in the thread pool, so two
-    # changes to one finding could otherwise both pass from the same state (gotcha #87).
-    with storage.case_lock(case_id):
+    action = body.get("action")
+    if not isinstance(action, str) or not action.strip():
+        raise HTTPException(400, "action is required")
+    action = action.strip()
+    # Read, check and append under PROJECT_LOCK -> case_lock: a closed project stays frozen,
+    # and two concurrent changes to one finding cannot both pass from the same state (gotcha #87).
+    with storage.PROJECT_LOCK, storage.case_lock(case_id):
+        manifest = storage.load_manifest(case_id)
+        if manifest is None:
+            raise HTTPException(404, "Evidence not found")
+        closed = projects.closed_reason(manifest)
+        if closed:
+            raise HTTPException(409, closed)
+        if not lifecycle.tracked(finding):
+            raise HTTPException(400, "This finding is below the workflow threshold (high) and has no lifecycle")
         current = lifecycle.state(case_id).get(key)
         # Which change this role may make on this finding (an analyst: their own, IAI-14).
         try:
@@ -548,12 +571,20 @@ def record_review(case_id: str, request: Request, body: dict = Body(...)):
     key = body.get("finding_key") or ""  # as sent, never stripped (see the lifecycle route)
     if not isinstance(key, str) or not key.strip():
         raise HTTPException(400, "finding_key is required")
+    action = body.get("action")
+    reason_code = body.get("reason_code") or ""
+    note = body.get("note") or ""
+    if not isinstance(action, str) or not isinstance(reason_code, str) or not isinstance(note, str):
+        raise HTTPException(400, "action, reason_code and note must be text")
     if key not in {f["key"] for f in finding_queries.collapsed_findings(case_id)}:
         raise HTTPException(404, f"No finding '{key}' in this evidence")
 
     # Under the project lock, the one closing takes: a decision cannot slip in between the close's
     # "every suggestion decided" check and the project turning Closed, nor change one after it.
     with storage.PROJECT_LOCK:
+        manifest = storage.load_manifest(case_id)
+        if manifest is None:
+            raise HTTPException(404, "Evidence not found")
         closed = projects.closed_reason(manifest)
         if closed:
             raise HTTPException(409, closed)
@@ -561,10 +592,10 @@ def record_review(case_id: str, request: Request, body: dict = Body(...)):
             entry = review.record_review(
                 case_id,
                 finding_key=key,
-                action=(body.get("action") or "").strip(),
+                action=action.strip(),
                 actor=request.state.user["email"],
-                reason_code=(body.get("reason_code") or "").strip(),
-                note=body.get("note") or "",
+                reason_code=reason_code.strip(),
+                note=note,
                 ai=triage.explanation_of(case_id, key),
             )
         except ValueError as exc:
@@ -586,7 +617,8 @@ def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.REVIEW, manifest.get("company_id"))
-    if (body.get("action") or "").strip() != "accept":
+    raw_action = body.get("action")
+    if not isinstance(raw_action, str) or raw_action.strip() != "accept":
         raise HTTPException(400, "only 'accept' is taken for several suggestions at once")
     keys = body.get("finding_keys")
     if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k.strip() for k in keys):
@@ -601,6 +633,9 @@ def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
                             (f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""))
     ai = triage.explanations_of(case_id, keys)
     with storage.PROJECT_LOCK:
+        manifest = storage.load_manifest(case_id)
+        if manifest is None:
+            raise HTTPException(404, "Evidence not found")
         closed = projects.closed_reason(manifest)
         if closed:
             raise HTTPException(409, closed)
@@ -627,9 +662,12 @@ def record_event_review(case_id: str, request: Request, body: dict = Body(...)):
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.REVIEW, manifest.get("company_id"))
+    raw_action = body.get("action")
+    if not isinstance(raw_action, str):
+        raise HTTPException(400, "action must be text")
     rows = body.get("row_ids")
     if (not isinstance(rows, list) or not 0 < len(rows) <= review.EVENT_ROWS_MAX
-            or not all(isinstance(r, int) and not isinstance(r, bool) for r in rows)):
+            or not all(isinstance(r, int) and not isinstance(r, bool) and 0 <= r < (1 << 63) for r in rows)):
         raise HTTPException(400, f"row_ids must be a list of 1 to {review.EVENT_ROWS_MAX} row ids")
     origin = body.get("origin")
     if origin is not None and (not isinstance(origin, dict) or len(json.dumps(origin)) > 4000):
@@ -646,11 +684,14 @@ def record_event_review(case_id: str, request: Request, body: dict = Body(...)):
     if found != len(rows):
         raise HTTPException(404, "Some of these events are not in this evidence")
     with storage.PROJECT_LOCK:
+        manifest = storage.load_manifest(case_id)
+        if manifest is None:
+            raise HTTPException(404, "Evidence not found")
         closed = projects.closed_reason(manifest)
         if closed:
             raise HTTPException(409, closed)
         try:
-            entry = review.record_events(case_id, rows, (body.get("action") or "").strip(),
+            entry = review.record_events(case_id, rows, raw_action.strip(),
                                          request.state.user["email"], origin)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
