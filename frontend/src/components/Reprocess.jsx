@@ -64,7 +64,7 @@ export default function Reprocess({ caseId, ingest, onReprocessed }) {
 /** The reproducibility record of the last run (app/services/ingest/repro.py). */
 export function Method({ method }) {
   if (!method) {
-    return <div className="muted">No record yet - this case was last processed before records were kept; re-process it to get one.</div>
+    return <div className="muted">No record yet - this evidence was last processed before records were kept; re-process it to get one.</div>
   }
   const short = (h) => (h ? `${h.slice(0, 16)}…` : '-')
   return (

@@ -74,7 +74,7 @@ function JsonNote({ stats, label }) {
           {' '}
           {bad.toLocaleString()} {bad === 1 ? 'entry was' : 'entries were'} not a readable JSON record (
           {at.join(', ')}
-          {bad > at.length ? ', ...' : ''}) - kept in the case as text, where no column-based rule can fire on{' '}
+          {bad > at.length ? ', ...' : ''}) - kept in the evidence as text, where no column-based rule can fire on{' '}
           {bad === 1 ? 'it' : 'them'}.
         </>
       )}
@@ -111,7 +111,7 @@ function WindowsNote({ win, label }) {
         <>
           {' '}
           <strong>{n(bad)} {bad === 1 ? 'record' : 'records'} could not be read</strong> - each damaged part is
-          kept in the case as a text row that says where it is.
+          kept in the evidence as a text row that says where it is.
         </>
       )}
       {chunks > 0 && (
@@ -161,7 +161,7 @@ function CoverageNote({ cov, label }) {
       {cov.not_loaded > 0 && (
         <>
           {' '}
-          <strong>{n(cov.not_loaded)} decoded rows could not be loaded</strong> and are not in the case.
+          <strong>{n(cov.not_loaded)} decoded rows could not be loaded</strong> and are not in the evidence.
         </>
       )}
       {cov.time_unparsed > 0 && <> {n(cov.time_unparsed)} rows have a timestamp that could not be read.</>}

@@ -63,7 +63,7 @@ def delete(company_id: str, actor: str) -> dict:
     manifests = storage.list_manifests(company_id)
     busy = case_delete.busy(manifests)
     if busy:
-        raise Busy("wait until these cases are done: "
+        raise Busy("wait until this evidence is done: "
                    + "; ".join(f"{b['file'] or b['case_id']} ({b['reason']})" for b in busy))
 
     cases = []

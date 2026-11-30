@@ -11,7 +11,7 @@ import ReportSkeleton from '../components/ReportSkeleton.jsx'
  *  (NIST SP 800-53 AC-2(7), AC-6(9)). */
 const ROLE_DOES = {
   admin: 'everything a manager may do, and manages accounts',
-  manager: 'all case work; creates customers and tasks; assigns; the only role that resolves or reopens',
+  manager: 'all evidence work; creates customers and tasks; assigns; the only role that resolves or reopens',
   analyst: 'uploads, reviews, works the findings assigned to them; no new customers, no closing',
 }
 

@@ -87,6 +87,8 @@ was retired (gotcha #51) and are steps of a case now; Settings is the Users page
 (IAI-14). No menu item is a placeholder today.
 
 ## Decisions the user made, which the Figma does not show
+- **On screen a case is "Evidence", a project a "Task"** (the user, 2026-11-30 and 2026-11-23): code, URLs
+  and the API keep case and project. See CLAUDE.md *Product decisions*.
 - **There is no "incident" - the finding is the only unit (2026-10-05).**
   The spec and Figma had incidents as groups of findings; they were merged
   into one concept. The unit is the collapsed finding of gotcha #19

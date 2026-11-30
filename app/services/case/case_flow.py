@@ -197,7 +197,7 @@ def _report(findings: list[dict], unreviewed: list[dict], step: dict, manifest: 
                                           f"{'suggestion' if len(unreviewed) == 1 else 'suggestions'} not decided")
     elif not (manifest or {}).get("project_id"):
         step.update(state=ACTIVE, reason="Gate open - the written report is made per task; "
-                                         "move this case into one to make it")
+                                         "move this evidence into one to make it")
     else:
         # The draft is the project's (docs/specs/forensic_report.md R-D1); imported here, report.py
         # reads this module's STEPS.
@@ -210,7 +210,7 @@ def _report(findings: list[dict], unreviewed: list[dict], step: dict, manifest: 
 
 # The task's six steps (docs/specs/task_flow.md, 2026-11-23): the work happens on the task, a case is
 # only the evidence file - so its first step lists the cases, and the others run over all of them.
-TASK_STEPS = [{**STEPS[0], "id": "cases", "title": "Cases"}] + STEPS[1:]
+TASK_STEPS = [{**STEPS[0], "id": "cases", "title": "Evidence"}] + STEPS[1:]
 TASK_STEP_IDS = [s["id"] for s in TASK_STEPS]
 
 
@@ -231,7 +231,7 @@ def build_task(company_id: str, project_id: str) -> dict:
     ready = [m for m in manifests if m.get("status") == "ready"]
     if ready:
         rows = sum(m.get("total_rows") or 0 for m in ready)
-        steps["timeline"].update(state=DONE, reason=f"{rows:,} events of {_plural(len(ready), 'case')} in time order")
+        steps["timeline"].update(state=DONE, reason=f"{rows:,} events of {_plural(len(ready), 'evidence item')} in time order")
     findings = []
     for m in manifests:
         if case_views.holds_findings(m):
