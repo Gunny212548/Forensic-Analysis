@@ -23,7 +23,8 @@ the same node in every case of one customer (one network).
 from . import case_delete, case_views, overview
 from ..detection import rule_meta
 from ..findings import review
-from ..store import custody, db, hashchain, storage
+from ..store import custody, hashchain, storage
+from . import graph_queries
 from ..detection.severity import level_of
 
 CONFIRMED = (review.ACCEPTED, review.MODIFIED)
@@ -317,7 +318,7 @@ def graph(company_id: str, project_id: str) -> dict:
         keys = decisions[m["case_id"]][0]
         # By id: two cases may carry the same file name (two exports both "log.csv").
         case = {"case_id": m["case_id"], "file": m.get("original_filename")}
-        graph = db.build_graph(m["case_id"], keys=keys, tally_out=True)
+        graph = graph_queries.build_graph(m["case_id"], keys=keys, tally_out=True)
         # A node's facts (IAI-61): the case that says most - one where a feed lists the address,
         # or the node is a target (an account), beats one that does not.
         for node in graph["nodes"]:
@@ -352,7 +353,7 @@ def graph(company_id: str, project_id: str) -> dict:
                 have.update(span)
             if case not in edges[k]["cases"]:
                 edges[k]["cases"].append(case)
-        for role, items in db.risk_scores(m["case_id"], keys=keys).items():
+        for role, items in graph_queries.risk_scores(m["case_id"], keys=keys).items():
             for i in items:
                 r = risk.setdefault(role, {}).setdefault(i["entity"], {
                     "entity": i["entity"], "score": 0, "findings": 0, "max_lvl": 0, "rules": set(), "cases": 0})
@@ -363,9 +364,9 @@ def graph(company_id: str, project_id: str) -> dict:
                 r["cases"] += 1
     kept = sorted(edges.values(), key=lambda e: (-e["lvl"], -e["count"], e["from"], e["to"]))[:GRAPH_EDGES]
     for e in kept:
-        accounts = db.tally_accounts(tallies.get((e["from"], e["to"]), {}))
+        accounts = graph_queries.tally_accounts(tallies.get((e["from"], e["to"]), {}))
         e["accounts"], e["account_count"] = accounts[:10], len(accounts)
-        e["label"] = e.pop("rule_label") + db.accounts_label(accounts)
+        e["label"] = e.pop("rule_label") + graph_queries.accounts_label(accounts)
         if len(e["cases"]) > 1:
             e["label"] = f"{e['label']} - in {len(e['cases'])} cases"
     names: list[str] = []
@@ -373,7 +374,7 @@ def graph(company_id: str, project_id: str) -> dict:
         for n in (e["from"], e["to"]):
             if n not in names:
                 names.append(n)
-    nodes = [{"id": n, "label": n, "type": "ip" if db._IP_LIKE.match(n) else "entity",
+    nodes = [{"id": n, "label": n, "type": "ip" if graph_queries._IP_LIKE.match(n) else "entity",
               **about.get(n, {})} for n in names]
     ranked = {role: sorted(({**r, "rules": sorted(r["rules"])} for r in by.values()),
                            key=lambda r: (-r["score"], r["entity"]))[:8]

@@ -70,7 +70,7 @@
   (`GET .../projects/{pj}/timeline`) - every confirmed group (accepted or modified) of every case,
   in the order its first event happened, each naming its case and file, with the ATT&CK stages
   over all of them and the count of suggestions not decided yet - and **Attack path of the
-  project** (`GET .../projects/{pj}/graph`) - each case's `db.build_graph` joined: the same two
+  project** (`GET .../projects/{pj}/graph`) - each case's `graph_queries.build_graph` joined: the same two
   entities in several cases are one edge listing each case and the union of their rules, a host
   or an account is one node (one customer, one network), the most severe 24 edges kept; the risk
   ranking summed over the cases, as the Overview sums it per customer. Read-only for every role:

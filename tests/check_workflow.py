@@ -541,7 +541,7 @@ def main() -> int:
                   "scoped to one customer, its own tasks")
 
         print("Overview: top affected accounts name their computers and sources")
-        from app.services.store import db as db_mod
+        from app.services.case import event_queries
         tops = c.get("/api/overview").json()["top_entities"]
         accts = [e for e in tops if e["role"] == "accounts"]
         check(all(e["hosts"] == [] and e["sources"] == [] for e in tops if e["role"] != "accounts"),
@@ -551,7 +551,7 @@ def main() -> int:
                   f"an account's {key} come most flagged events first")
             expect = {}
             for cid in (A, F, Z, O):
-                for user, seen in db_mod.account_origins(cid, [e["entity"] for e in accts]).items():
+                for user, seen in event_queries.account_origins(cid, [e["entity"] for e in accts]).items():
                     for v, n in seen[key]:
                         expect.setdefault(user, {}).setdefault(v, 0)
                         expect[user][v] += n

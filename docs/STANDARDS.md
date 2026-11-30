@@ -20,8 +20,8 @@ Status: ✅ implemented · ⚠️ partial · ❌ not yet
 | 7 | Technique classification | MITRE ATT&CK, CISA *Best Practices for MITRE ATT&CK Mapping* | `rules.py`, `rule_meta.py` | ✅ |
 | 8 | Severity | Sigma `level`; escalation by ODNI Cyber Threat Framework stage | `app/services/detection/severity.py` | ✅ |
 | 9 | Confidence | Admiralty Code (NATO 6x6) | `app/services/detection/confidence.py` | ✅ |
-| 10 | Attack graph / chain | ATT&CK tactics, ODNI CTF stages; NIST SP 800-86 §6.4.2 (data validated by interpretation before it is relied on) | `db.build_graph` over the confirmed groups only (`case_views.decided`), empty until every suggestion is decided - the attack timeline likewise | ⚠️ graph exact; stages not labelled on it |
-| 11 | Entity risk ranking | **Internal method** - see below | `db.risk_scores` | ⚠️ documented here |
+| 10 | Attack graph / chain | ATT&CK tactics, ODNI CTF stages; NIST SP 800-86 §6.4.2 (data validated by interpretation before it is relied on) | `graph_queries.build_graph` over the confirmed groups only (`case_views.decided`), empty until every suggestion is decided - the attack timeline likewise | ⚠️ graph exact; stages not labelled on it |
+| 11 | Entity risk ranking | **Internal method** - see below | `graph_queries.risk_scores` | ⚠️ documented here |
 | 12 | VERIS classification (was: AI narrative) | VERIS 1.4 (classification), NIST AI RMF 1.0 (governance) | `app/services/report/veris.py` | ✅ VERIS 4A computed from findings, validated against the VERIS schema, exported per case. The AI narrative it was handed to was retired on 2026-11-23 (gotcha #86); AI RMF alignment below |
 | 13 | Analyst review audit trail | ISO/IEC 27001:2022 A.8.15 (logging) | `app/services/findings/review.py`, `hashchain.py` | ✅ append-only, hash-chained; pre-chain decisions sealed |
 | 14 | Finding lifecycle and MTTC | NIST SP 800-61 Rev. 3 (CSF 2.0: RS.MA-02, RS.AN-03, RS.MI-01, RS.MI-02) | `app/services/findings/lifecycle.py` | ✅ Open / Investigating / Contained / Resolved; workflow admits Sigma high and critical. Off the screens since 2026-10-27 (gotcha #73): the API and the audit log keep it, the pages follow the analyst's decision |
@@ -198,7 +198,7 @@ aligned with, not certified against:
 **What it answers:** which source, destination or account to look at first
 in a case with thousands of findings.
 
-**Method** (`db.risk_scores`): for each entity, for each rule that implicates
+**Method** (`graph_queries.risk_scores`): for each entity, for each rule that implicates
 it, take that rule's level weight `w` (informational 1, low 2, medium 4,
 high 8, critical 16 - each level double the one below) and the number of
 rows `n`; score = `sum over rules of w * (1 + ln n)`. One term per distinct

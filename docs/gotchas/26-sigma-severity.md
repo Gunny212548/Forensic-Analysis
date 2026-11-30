@@ -24,7 +24,7 @@ backed by a published standard:
 
 `findings.lvl` now stores the level's **weight** (1/2/4/8/16, doubling per
 level), not a free number - so `ORDER BY lvl`, the graph and
-`db.risk_scores()` keep working unchanged, and one `high` outweighs a
+`graph_queries.risk_scores()` keep working unchanged, and one `high` outweighs a
 `medium` plus a `low`. Labels always come from `severity.level_of(lvl)`.
 Measured: `risk_scores()` still puts the three beaconing destinations on top
 (gotcha #16).

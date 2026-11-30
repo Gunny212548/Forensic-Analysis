@@ -40,6 +40,7 @@ from app.services.access import auth, authz  # noqa: E402
 from app.services.case import investigation  # noqa: E402
 from app.services.report import report, report_skeleton, report_summary  # noqa: E402
 from app.services.store import db, hashchain, storage  # noqa: E402
+from app.services.findings import finding_queries
 
 failures = 0
 
@@ -242,7 +243,7 @@ print("R-D2: a draft only once every suggestion is decided - the question is not
 r = analyst.post(f"{BASE}/draft")
 check(f"suggestions not decided: refused (409, {r.status_code})",
       r.status_code == 409 and "not decided" in r.json()["detail"])
-keys = [f["key"] for f in db.collapsed_findings(c1)]
+keys = [f["key"] for f in finding_queries.collapsed_findings(c1)]
 for k in keys:
     action = "reject" if k.startswith("R3001") else "accept"
     body = {"finding_key": k, "action": action}

@@ -185,7 +185,7 @@ that fails at run time is listed with its error on the case, the rest go on.
   fails is listed on the case and the rest run; one of ours still fails the case.
 - **The case**: `manifest.sigma` (commit, versions, file hash, ran / not applicable / not readable /
   not convertible, matches, failures) shown as "SigmaHQ rules" on the Ingest step; marks on each event
-  in the events table and timeline (`db._events`, a link to the rule, its author in the tooltip); the
+  in the events table and timeline (`event_queries._events`, a link to the rule, its author in the tooltip); the
   rule card shows a SigmaHQ rule as SigmaHQ wrote it, with its author, link and DRL 1.1 (fetched one
   rule at a time now - the list would be 1,500 rules); `flagged_by_origin` beside `flagged_count`.
 - `tests/check_sigma.py`; `check_parity.py` keeps SigmaHQ's counts in a `sigma` section of each

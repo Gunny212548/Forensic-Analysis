@@ -3,7 +3,8 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Query
 
 from ..services.detection import areas
-from ..services.findings import findings_index, lifecycle
+from ..services.case import findings_index
+from ..services.findings import lifecycle
 from ..services.store import storage
 
 router = APIRouter(prefix="/api/findings", tags=["findings"])

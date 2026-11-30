@@ -14,6 +14,8 @@ from ..services.findings import lifecycle, review
 from ..services.ingest import merge, provenance
 from ..services.report import attack_layer, stix_export, veris
 from ..services.store import custody, db, jobs, storage
+from ..services.findings import finding_queries
+from ..services.case import event_queries
 from ..services.detection import areas, rule_meta
 from ..services.detection.rules import RULE_ID_PATTERN
 
@@ -364,11 +366,11 @@ def get_case_events(
     if only_flagged:
         # `total` is the number of rule-match lines (what is paged through);
         # `flagged_count` stays the number of distinct events flagged.
-        page = db.list_findings(case_id, limit, offset, order="time" if order == "time" else "severity",
+        page = finding_queries.list_findings(case_id, limit, offset, order="time" if order == "time" else "severity",
                                 since=lo, until=hi)
         events, total = page["rows"], page["total"]
     else:
-        events = db.list_raw(case_id, limit, offset, order=order, since=lo, until=hi)
+        events = event_queries.list_raw(case_id, limit, offset, order=order, since=lo, until=hi)
         total = total_rows
     first, last = _cached(case_id, ("ts_range",), lambda: db.ts_range(case_id))
 
@@ -504,7 +506,7 @@ def change_lifecycle(case_id: str, request: Request, body: dict = Body(...)):
     # The key exactly as sent: a user name can end in a space (a Check Point
     # src_user_name did), and a stripped key then matches no finding.
     key = body.get("finding_key") or ""
-    finding = next((f for f in db.collapsed_findings(case_id) if f["key"] == key), None)
+    finding = next((f for f in finding_queries.collapsed_findings(case_id) if f["key"] == key), None)
     if finding is None:
         raise HTTPException(404, "Finding not found in this evidence")
     if not lifecycle.tracked(finding):
@@ -545,7 +547,7 @@ def record_review(case_id: str, request: Request, body: dict = Body(...)):
     key = body.get("finding_key") or ""  # as sent, never stripped (see the lifecycle route)
     if not isinstance(key, str) or not key.strip():
         raise HTTPException(400, "finding_key is required")
-    if key not in {f["key"] for f in db.collapsed_findings(case_id)}:
+    if key not in {f["key"] for f in finding_queries.collapsed_findings(case_id)}:
         raise HTTPException(404, f"No finding '{key}' in this evidence")
 
     # Under the project lock, the one closing takes: a decision cannot slip in between the close's
@@ -591,7 +593,7 @@ def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
     if len(keys) > BATCH_REVIEW_MAX:
         raise HTTPException(400, f"at most {BATCH_REVIEW_MAX} suggestions at once")
     keys = list(dict.fromkeys(keys))  # a key ticked twice is recorded once
-    known = {f["key"] for f in db.collapsed_findings(case_id)}
+    known = {f["key"] for f in finding_queries.collapsed_findings(case_id)}
     missing = [k for k in keys if k not in known]
     if missing:
         raise HTTPException(404, f"No finding '{missing[0]}' in this evidence" +

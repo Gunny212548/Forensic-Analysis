@@ -10,12 +10,15 @@ Building a row means reading the case's DuckDB, so a case's rows are cached
 against a fingerprint of what they come from - the case database, its review
 log (decisions and lifecycle share it), its custody log and the customer's id
 registry.
+
+In case/ since 2026-11-30 (it was findings/findings_index.py): it lists every case's
+suggestions through case_views, a view over cases (docs/specs/store_split.md).
 """
 
 import threading
 
-from . import finding_ids, lifecycle, review
-from ..case import case_views
+from . import case_views
+from ..findings import finding_ids, lifecycle, review
 from ..detection import areas
 from ..store import custody, filestamp, storage
 from ..detection.rules import RULE_LABELS

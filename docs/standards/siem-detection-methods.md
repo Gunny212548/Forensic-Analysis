@@ -185,7 +185,7 @@ Splunk Enterprise Security 7.3, risk-based alerting.
 - The best-practices page warns of duplicate notables without curation; the pages read give no
   cap on one rule's share - the breadth rule's `source_count` is the only guard.
 
-**Here.** `db.risk_scores` ranks with diminishing returns per distinct rule (gotcha #16) and
+**Here.** `graph_queries.risk_scores` ranks with diminishing returns per distinct rule (gotcha #16) and
 ranks only. `severity.PATTERNS` raises a suggestion on two fixed patterns (credential-compromise,
 compromised-host: two or more post-intrusion behaviours). A breadth pattern - an entity reached
 by ≥3 tactics from distinct rule families - is RBA's tactic rule in this system's terms

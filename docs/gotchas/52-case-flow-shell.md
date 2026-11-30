@@ -13,7 +13,7 @@
   optional), `remaining`, `total`, `reason`; `recommended` = the first step not done or
   optional. Computed from manifest, custody, review log, registry and analysis cache only;
   it writes nothing. `GET /api/cases/{id}/flow`.
-- **`GET /api/cases/{id}/graph`** - `db.build_graph` + `db.risk_scores` without the AI, so
+- **`GET /api/cases/{id}/graph`** - `graph_queries.build_graph` + `graph_queries.risk_scores` without the AI, so
   the graph no longer waits for an analysis.
 - **`custody.problem()`** - the Overview's "evidence problem" test, shared with the
   Ingest step.
