@@ -310,6 +310,7 @@ def graph(company_id: str, project_id: str) -> dict:
     edges: dict[tuple, dict] = {}
     tallies: dict[tuple, dict] = {}        # (from, to) -> account -> spelling -> events
     about: dict[str, dict] = {}
+    node_actions: dict[str, dict[str, dict]] = {}  # node_id -> rid -> merged host action
     risk: dict[str, dict] = {}
     cases = _analysed(company_id, project_id)
     decisions = {m["case_id"]: case_views.decided(m["case_id"]) for m in cases}
@@ -317,43 +318,68 @@ def graph(company_id: str, project_id: str) -> dict:
     confirmed = sum(len(keys) for keys, _ in decisions.values())
     if undecided:
         return {"graph": {"nodes": [], "edges": []}, "risk": {}, "undecided": undecided, "confirmed": confirmed}
+    # Cross-case IP <-> host ties (Windows host_addr + firewall-to-sshd port_ties) so firewall
+    # and host logs converge on the same computer node.
+    ties = tracking.task_ties([m["case_id"] for m in cases])
     for m in cases:
         keys = decisions[m["case_id"]][0]
         # By id: two cases may carry the same file name (two exports both "log.csv").
         case = {"case_id": m["case_id"], "file": m.get("original_filename")}
-        graph = graph_queries.build_graph(m["case_id"], keys=keys, tally_out=True,
-                                          events=review.attack_events(m["case_id"]))
+        graph = graph_queries.build_graph(m["case_id"], limit=None, keys=keys, tally_out=True,
+                                          events=review.attack_events(m["case_id"]), extra_hosts=ties)
         # A node's facts (IAI-61): the case that says most - one where a feed lists the address,
         # or the node is a target (an account), beats one that does not.
         for node in graph["nodes"]:
             have = about.get(node["id"])
             if have is None or len(node.get("about") or "") > len(have.get("about") or ""):
                 about[node["id"]] = {k: node.get(k) for k in ("kind", "external", "listed_by", "about")}
+            for act in node.get("actions") or []:
+                bucket = node_actions.setdefault(node["id"], {})
+                refs = [{"case_id": m["case_id"], "key": k} for k in act.get("keys") or []]
+                prev = bucket.get(act["rid"])
+                times = [t for t in (act.get("first"), act.get("last"), (prev or {}).get("first"),
+                                     (prev or {}).get("last")) if t]
+                span = {"first": min(times), "last": max(times)} if times else {}
+                if prev is None:
+                    bucket[act["rid"]] = {
+                        **{k: v for k, v in act.items() if k != "keys"},
+                        "refs": refs, **span,
+                    }
+                else:
+                    prev["count"] += act["count"]
+                    if act["lvl"] > prev["lvl"]:
+                        prev["lvl"], prev["level"] = act["lvl"], act["level"]
+                    prev["mitre"] = list(dict.fromkeys((prev.get("mitre") or []) + (act.get("mitre") or [])))[:4]
+                    prev["refs"] = prev.get("refs", []) + refs
+                    prev.update(span)
         for e in graph["edges"]:
             k = (e["from"], e["to"])
             have = edges.get(k)
             # `keys` are one case's finding groups; the task's edge names each as (case, key) in
             # `refs` - the Explore panel lists them. Its first / last span every case.
-            refs = [{"case_id": m["case_id"], "key": k} for k in e.get("keys") or []]
+            refs = [{"case_id": m["case_id"], "key": fk} for fk in e.get("keys") or []]
             # Each account's spellings over every case, so the same account in two cases is one
             # (2026-11-24: it was the most severe case's accounts alone).
             joined = tallies.setdefault(k, {})
             for acct, spellings in (e.get("account_tally") or {}).items():
                 for name, n in spellings.items():
                     joined.setdefault(acct, {})[name] = joined.get(acct, {}).get(name, 0) + n
-            e = {x: v for x, v in e.items() if x not in ("keys", "account_tally")}
+            e = {x: v for x, v in e.items() if x not in ("keys", "account_tally", "step")}
             times = [t for t in (e.get("first"), e.get("last"), (have or {}).get("first"), (have or {}).get("last")) if t]
             span = {"first": min(times), "last": max(times)} if times else {}
+            merged_mitre = list(dict.fromkeys(((have or {}).get("mitre") or []) + (e.get("mitre") or [])))[:4]
             if have is None or e["lvl"] > have["lvl"]:
                 merged = {**e, "cases": (have or {}).get("cases", []),
                           "count": e["count"] + ((have or {}).get("count") or 0),
                           "rules": sorted(set(e["rules"]) | set((have or {}).get("rules", []))),
+                          "mitre": merged_mitre,
                           "refs": (have or {}).get("refs", []) + refs, **span}
                 edges[k] = merged
             else:
                 have["count"] += e["count"]
                 have["refs"] = have.get("refs", []) + refs
                 have["rules"] = sorted(set(have["rules"]) | set(e["rules"]))
+                have["mitre"] = merged_mitre
                 have.update(span)
             if case not in edges[k]["cases"]:
                 edges[k]["cases"].append(case)
@@ -367,6 +393,10 @@ def graph(company_id: str, project_id: str) -> dict:
                 r["rules"] |= set(i["rules"] or [])
                 r["cases"] += 1
     kept = sorted(edges.values(), key=lambda e: (-e["lvl"], -e["count"], e["from"], e["to"]))[:GRAPH_EDGES]
+    for step_no, e in enumerate(
+        sorted(kept, key=lambda x: (x.get("first") is None, x.get("first") or "", -x["lvl"], x["from"], x["to"])), 1
+    ):
+        e["step"] = step_no
     for e in kept:
         accounts = graph_queries.tally_accounts(tallies.get((e["from"], e["to"]), {}))
         e["accounts"], e["account_count"] = accounts[:10], len(accounts)
@@ -378,9 +408,21 @@ def graph(company_id: str, project_id: str) -> dict:
         for n in (e["from"], e["to"]):
             if n not in names:
                 names.append(n)
-    nodes = [{"id": n, "label": n, "type": "ip" if graph_queries._IP_LIKE.match(n) else "entity",
-              **about.get(n, {})} for n in names]
-    ranked = {role: sorted(({**r, "rules": sorted(r["rules"])} for r in by.values()),
+    for host in sorted(node_actions):
+        if host not in names:
+            names.append(host)
+    nodes = []
+    for n in names:
+        node = {"id": n, "label": n, "type": "ip" if graph_queries._IP_LIKE.match(n) else "entity",
+                **about.get(n, {})}
+        if node_actions.get(n):
+            node["actions"] = sorted(
+                node_actions[n].values(),
+                key=lambda a: (-a["lvl"], a.get("first") is None, a.get("first") or "", a["rid"]),
+            )
+        nodes.append(node)
+    ranked = {role: sorted(({**r, "rules": sorted(r["rules"]), "max_level": graph_queries.level_of(r["max_lvl"])}
+                            for r in by.values()),
                            key=lambda r: (-r["score"], r["entity"]))[:8]
               for role, by in risk.items()}
     return {"graph": {"nodes": nodes, "edges": kept}, "risk": ranked, "undecided": 0, "confirmed": confirmed}

@@ -34,9 +34,9 @@ const COL_GAP = 340 // between layers
 const ROW_GAP = 120 // between nodes in a layer
 const CARD_W = 220 // .agx-node's width
 const HANDLE_Y = 28 // a card's handles, from its top (half a card without a callout)
-const ROLE_EN = { source: 'Source', pivot: 'Pivot', sink: 'Sink' }
+const ROLE_EN = { source: 'Source', pivot: 'Pivot', sink: 'Sink', host: 'Host' }
 // Colours are tokens (styles.css), so both themes hold; the SVG uses the same ones.
-const ROLE_COLOR = { source: 'var(--danger)', pivot: 'var(--warn)', sink: 'var(--info)' }
+const ROLE_COLOR = { source: 'var(--danger)', pivot: 'var(--warn)', sink: 'var(--info)', host: 'var(--warn)' }
 const LEVEL_COLOR = { critical: 'var(--danger)', high: 'var(--warn)', medium: 'var(--info)', low: 'var(--muted)' }
 const IP = /^\d{1,3}(\.\d{1,3}){3}$/
 const kindOf = (id, f) => (ICONS[f.kind] ? f.kind : IP.test(id) ? 'address' : 'host')
@@ -211,6 +211,7 @@ const edgeTypes = { routed: RoutedEdge }
 function NodeCard({ data }) {
   const { id, fact, kind, role, dim, focus } = data
   const c = callout(fact)
+  const actions = fact.actions || []
   return (
     <div className={`agx-node agx-${role}${dim ? ' is-dim' : ''}${focus ? ' is-focus' : ''}`}>
       <Handle type="target" position={Position.Left} className="agx-handle" isConnectable={false} />
@@ -222,12 +223,17 @@ function NodeCard({ data }) {
           {id}
         </div>
         <div className="agx-sub">
-          {kind} · {ROLE_EN[role].toLowerCase()}
+          {kind} · {(ROLE_EN[role] || 'Host').toLowerCase()}
         </div>
         {c && (
           <span className={`agx-callout ${c.cls}`} title={c.title}>
             {c.text}
           </span>
+        )}
+        {actions.length > 0 && (
+          <div className="agx-host-actions">
+            {actions.length} host action{actions.length === 1 ? '' : 's'}
+          </div>
         )}
       </div>
       <Handle type="source" position={Position.Right} className="agx-handle" isConnectable={false} />
@@ -441,7 +447,7 @@ function SidePanel({ sel, graph, loadEdge, findings, onSelect, onClose }) {
       <aside className="agx-panel is-wide" aria-label="Edge">
         <header className="agx-panel-head">
           <div className="agx-panel-titles">
-            <div className="agx-panel-title">Edge</div>
+            <div className="agx-panel-title">{e.step ? `Step #${e.step} · Edge` : 'Edge'}</div>
           </div>
           <button type="button" className="agx-close" aria-label="Close" onClick={onClose}>
             ×
@@ -466,10 +472,17 @@ function SidePanel({ sel, graph, loadEdge, findings, onSelect, onClose }) {
   const { id } = sel
   const fact = graph.facts[id] || {}
   const kind = kindOf(id, fact)
-  const role = graph.role.get(id)
+  const role = graph.role.get(id) || 'host'
   const c = callout(fact)
+  const actions = fact.actions || []
   const outgoing = graph.edges.map((e, index) => ({ e, index })).filter(({ e }) => e.from === id)
   const incoming = graph.edges.map((e, index) => ({ e, index })).filter(({ e }) => e.to === id)
+  const inAccts = new Set(incoming.flatMap(({ e }) => (e.accounts || []).map((a) => a.toLowerCase())))
+  const freshOutbound =
+    inAccts.size > 0
+      ? [...new Set(outgoing.flatMap(({ e }) => e.accounts || []))].filter((a) => !inAccts.has(a.toLowerCase()))
+      : []
+  const byKey = findings?.byKey
   const list = (title, rows, other) =>
     rows.length > 0 && (
       <section className="agx-section">
@@ -479,6 +492,7 @@ function SidePanel({ sel, graph, loadEdge, findings, onSelect, onClose }) {
         {rows.map(({ e, index }) => (
           <button key={index} type="button" className="agx-edge-row" onClick={() => onSelect({ type: 'edge', index })}>
             <span className="agx-edge-row-head">
+              {e.step && <span className="agx-mono muted">#{e.step}</span>}
               <LevelTag level={levelOf(e)} />
               <span className="agx-mono agx-ellipsis">{e[other]}</span>
             </span>
@@ -502,7 +516,7 @@ function SidePanel({ sel, graph, loadEdge, findings, onSelect, onClose }) {
         <div className="agx-panel-titles">
           <div className="agx-panel-title agx-mono">{id}</div>
           <div className="muted">
-            {kind} · {ROLE_EN[role].toLowerCase()}
+            {kind} · {(ROLE_EN[role] || 'Host').toLowerCase()}
           </div>
         </div>
         <button type="button" className="agx-close" aria-label="Close" onClick={onClose}>
@@ -517,6 +531,56 @@ function SidePanel({ sel, graph, loadEdge, findings, onSelect, onClose }) {
             <span className="muted">{c.title}</span>
           </div>
         )}
+        {freshOutbound.length > 0 && (
+          <div className="agx-pivot-acct">
+            New account outbound: <span className="agx-mono">{freshOutbound.join(', ')}</span>
+          </div>
+        )}
+        {actions.length > 0 && (
+          <section className="agx-section">
+            <div className="agx-h">Actions on this host ({actions.length})</div>
+            {actions.map((a) => {
+              const refs = a.refs || (a.keys || []).map((key) => ({ key }))
+              return (
+                <div key={a.rid} className="agx-finding">
+                  <div className="agx-edge-row-head">
+                    <LevelTag level={a.level || 'medium'} />
+                    <span className="agx-count">×{fmtNum(a.count)}</span>
+                  </div>
+                  <div className="agx-finding-rule">
+                    <RuleName rid={a.rid} max={60} />
+                  </div>
+                  {a.first && (
+                    <div className="agx-step-when">
+                      <When first={a.first} last={a.last} />
+                    </div>
+                  )}
+                  {!!a.mitre?.length && (
+                    <div className="agx-row agx-tags">
+                      <MitreTags list={a.mitre} />
+                    </div>
+                  )}
+                  {refs.length > 0 && (
+                    <div className="agx-row agx-tags">
+                      {refs.map((r) => {
+                        const f = byKey?.get(`${r.case_id || ''}|${r.key}`) || r
+                        return f.case_id ? (
+                          <a
+                            key={`${f.case_id}|${f.key}`}
+                            className="agx-mono"
+                            href={`#/finding/${f.case_id}/${encodeURIComponent(f.key)}`}
+                          >
+                            {f.fd || 'Open finding'}
+                          </a>
+                        ) : null
+                      })}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </section>
+        )}
         {list('Outgoing', outgoing, 'to')}
         {list('Incoming', incoming, 'from')}
       </div>
@@ -528,10 +592,19 @@ function Explore({ graph, loadEdge, loadFindings }) {
   const [nodes, setNodes, onNodesChange] = useNodesState([])
   const [hover, setHover] = useState(null)
   const [sel, setSel] = useState(null)
-  // The case's findings, fetched the first time an edge is opened: each edge names the finding
-  // groups behind it (`keys`), and the panel shows their FD id, decision and the AI's account.
+  // Reconcile selection when the graph updates so a removed node/edge never breaks SidePanel.
+  useEffect(() => {
+    setSel((prev) => {
+      if (!prev) return null
+      if (prev.type === 'node') return graph.role.has(prev.id) ? prev : null
+      if (prev.type === 'edge') return graph.edges[prev.index] ? prev : null
+      return null
+    })
+  }, [graph])
+  // The case's findings, fetched the first time an edge or host-action node is opened.
   const [findings, setFindings] = useState(null)
-  const wantFindings = !!loadFindings && sel?.type === 'edge'
+  const wantFindings =
+    !!loadFindings && (sel?.type === 'edge' || (sel?.type === 'node' && !!(graph.facts[sel.id]?.actions?.length)))
   useEffect(() => {
     if (!wantFindings || findings) return
     let alive = true
@@ -591,12 +664,15 @@ function Explore({ graph, loadEdge, loadFindings }) {
         const color = LEVEL_COLOR[level]
         const on = sel?.type === 'edge' && sel.index === i
         const dim = near && !(near.has(e.from) && near.has(e.to) && (e.from === focusId || e.to === focusId))
+        const stepTag = e.step ? `#${e.step}` : ''
+        const tech = e.mitre?.[0] || ''
+        const edgeLabel = [stepTag, tech].filter(Boolean).join(' · ') || undefined
         return {
           id: `e${i}`,
           source: e.from,
           target: e.to,
           type: 'routed',
-          label: e.mitre?.[0] || undefined,
+          label: edgeLabel,
           className: `agx-edge${dim ? ' is-dim' : ''}`,
           labelStyle: { fill: color, fontFamily: 'var(--mono)', fontSize: 11, fontWeight: 600 },
           labelBgStyle: { fill: 'var(--panel)' },
@@ -692,12 +768,23 @@ export default function AttackGraphExplore({ graph, loadEdge = null, loadFinding
       outs.add(e.from)
       ins.add(e.to)
     }
-    const role = new Map(ids.map((n) => [n, !ins.has(n) ? 'source' : !outs.has(n) ? 'sink' : 'pivot']))
+    for (const node of (graph && graph.nodes) || []) {
+      if (node.actions?.length && !seen.has(node.id)) {
+        seen.add(node.id)
+        ids.push(node.id)
+      }
+    }
+    const role = new Map(
+      ids.map((n) => [
+        n,
+        !ins.has(n) && !outs.has(n) ? 'host' : !ins.has(n) ? 'source' : !outs.has(n) ? 'sink' : 'pivot',
+      ]),
+    )
     const facts = Object.fromEntries(((graph && graph.nodes) || []).map((n) => [n.id, n]))
     return { ids, edges, role, facts }
   }, [graph])
 
-  if (!prepared.edges.length) return null
+  if (!prepared.ids.length) return null
   return (
     <div className="agx-wrap">
       <ReactFlowProvider>
