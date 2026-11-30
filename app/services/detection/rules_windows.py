@@ -50,10 +50,9 @@ opened (5140) in WIN-LAT-2's session, and a file written there (5145) then run
 window); System 7045 (no Microsoft page found - not typed).
 """
 
-import math
-
-from . import lines
+from . import lines, rules_auth
 from .rules import IPV4_RE, NON_PUBLIC_IPV4_RE
+from .rules_auth import _params
 from .severity import WEIGHT
 
 PRODUCT = "windows"
@@ -66,8 +65,6 @@ KERBEROS_FAILED = ("0x18", "0x6")             # 4771
 TGT_UNKNOWN_USER = "0x6"
 SUCCESS_LOGON_TYPES = ("2", "3", "7", "10", "11")
 LOOPBACK = ("", "-", "127.0.0.1", "::1")
-MIN_FAILURES = 2   # B1: one failed sign-in is an event, not guessing (D14)
-MIN_SOURCES = 2    # B3: "from one or more remote IPs" - several, so at least two
 
 _ATTEMPTS = f"""
 CREATE OR REPLACE TEMP TABLE win_attempts AS
@@ -117,307 +114,28 @@ SELECT attempt_id, min(ts) AS ts, any_value(account) AS account, any_value(outco
 FROM member GROUP BY attempt_id
 """
 
-_ATTEMPT_ROWS = """
-CREATE OR REPLACE TEMP TABLE win_attempt_rows AS
-SELECT attempt_id, unnest(rows) AS row_id FROM win_attempts
-"""
+# The sign-in rules (B1-B5, WIN-AUTH-1) are the shared ones (rules_auth.py, D19) on Windows' attempts.
+_SIGN_IN = rules_auth.build(PRODUCT, "WIN", "win", _ATTEMPTS)
+_attempts = _SIGN_IN["ATTEMPTS"]
 
-
-def _attempts(con) -> None:
-    con.execute(_ATTEMPTS)
-    con.execute(_ATTEMPT_ROWS)
-
-
-def _params(rec: dict, unit: str) -> dict:
-    if rec["method"] == "no-line":
-        note = f"no line: {rec['members']} legitimate {unit}, minimum {rec['minimum']:g}"
-    else:
-        note = f"line above {rec['above']:g} and at least {rec['minimum']:g}, from {rec['members']} legitimate {unit}"
-    return {"above": rec["above"], "minimum": rec["minimum"], "note": note}
-
-
-# B1's legitimate members: each sign-in episode that ended in a success - the
-# failures of that account from that source in the hour before the success and
-# after its previous one (Q66). Only episodes with a failure in them: an episode
-# of none says nothing about how often people mistype.
-_EPISODES = """
-WITH s AS (
-  SELECT account, source, ts,
-         lag(ts) OVER (PARTITION BY account, source ORDER BY ts) AS prev
-  FROM win_attempts WHERE outcome = 'success'
-)
-SELECT count(*) AS v
-FROM s JOIN win_attempts f
-  ON f.outcome = 'fail' AND f.account = s.account AND f.source = s.source
- AND f.ts < s.ts AND f.ts >= s.ts - INTERVAL 1 HOUR AND (s.prev IS NULL OR f.ts > s.prev)
-GROUP BY s.account, s.source, s.ts
-"""
-
-# B3's legitimate members: accounts (not computers), over the failures that were
-# followed by a success of the same account from the same source within the hour
-# - the owner's own mistypes; v = the most distinct such sources in any hour.
-_OWNER_FAILURES = """
-WITH f AS (
-  SELECT f.* FROM win_attempts f
-  WHERE f.outcome = 'fail' AND NOT f.account LIKE '%$'
-    AND EXISTS (SELECT 1 FROM win_attempts s
-                WHERE s.outcome = 'success' AND s.account = f.account AND s.source = f.source
-                  AND s.ts > f.ts AND s.ts <= f.ts + INTERVAL 1 HOUR)
-),
-w AS (
-  SELECT account, (SELECT count(DISTINCT g.source) FROM f g
-                   WHERE g.account = f.account AND g.ts BETWEEN f.ts AND f.ts + INTERVAL 1 HOUR) AS n
-  FROM f
-)
-SELECT max(n) AS v FROM w GROUP BY account
-"""
-
-
-def prepare_brute_1(con):
-    _attempts(con)
-    rec = lines.evidence_line(con, _EPISODES, MIN_FAILURES,
-                              "sign-in episodes (account, source) that ended in a success; value = "
-                              "failed attempts in the hour before the success")
-    return _params(rec, "episodes"), rec
-
-
-def prepare_brute_2(con):
-    _attempts(con)
-    # TRW over accounts (Jung et al. 2004 §4, adapted from hosts to accounts -
-    # per_product_rules.md B2): each source's first attempt at each account it
-    # tries is a success or a failure.
-    con.execute("""
-        CREATE OR REPLACE TEMP TABLE trw_win_accounts_walk AS
-        WITH tried AS (
-          SELECT source AS srcip, account, ts, attempt_id, outcome = 'fail' AS failed,
-                 row_number() OVER (PARTITION BY source, account ORDER BY ts, attempt_id) AS k
-          FROM win_attempts)
-        SELECT srcip, account AS dstip, ts, failed,
-               row_number() OVER (PARTITION BY srcip ORDER BY ts, attempt_id) AS n
-        FROM tried WHERE k = 1""")
-    rec = lines.decide(con, "trw_win_accounts")
-    rec["population"] = "sign-in sources; target = each account a source tries (TRW on accounts)"
-    return {}, rec
-
-
-def prepare_brute_3(con):
-    _attempts(con)
-    rec = lines.evidence_line(con, _OWNER_FAILURES, MIN_SOURCES,
-                              "accounts (computer accounts left out) whose failures were followed by a "
-                              "success from the same source within the hour; value = most distinct "
-                              "such sources in any hour")
-    return _params(rec, "accounts"), rec
-
-
-B5_DELTA = 1   # the shift to detect: one more failure per 100 attempts (Q88; the paper's 10 never sees W3)
-
-
-def prepare_brute_4(con):
-    """B5 low-and-slow (W-D5, Q88): Javed & Paxson's site analyzer over the case's attempts.
-    Writes TEMP TABLE win_b5_epochs (epoch, first_event, last_event, start_ts, end_ts) - the
-    coordinated attack epochs - and win_b5_attempts (attempt_id, event_no)."""
-    _attempts(con)
-    n, delta = lines.CUSUM_N, B5_DELTA
-    # The paper runs on data "filtered to remove high-rate brute-forcers that can be detected
-    # pointwise" (§3.1, Fig. 5, footnote 3): the attempts WIN-BRUTE-1..3 flagged are left out.
-    att = con.execute("""
-        SELECT attempt_id, ts, source, outcome = 'fail' FROM win_attempts a
-        WHERE NOT EXISTS (SELECT 1 FROM findings f JOIN win_attempt_rows r ON r.row_id = f.row_id
-                          WHERE r.attempt_id = a.attempt_id
-                            AND f.rid IN ('WIN-BRUTE-1', 'WIN-BRUTE-2', 'WIN-BRUTE-3'))
-        ORDER BY ts, attempt_id""").fetchall()
-    # §5's cleaning: sources that never succeed, and sources failing >= 95% of >= 20 attempts.
-    per = {}
-    for _, _, src, failed in att:
-        f, t = per.get(src, (0, 0))
-        per[src] = (f + failed, t + 1)
-    dropped = {s for s, (f, t) in per.items() if f == t or (t >= 20 and f / t >= 0.95)}
-    # ... and automations (§5): a source's attempts in a 3-day window, when there are >= 50 and
-    # their clock is not a person's - a job with a stale password is a misconfigured automation.
-    t0 = att[0][1] if att else None
-    windows = {}
-    for a in att:
-        windows.setdefault((a[2], (a[1] - t0).days // lines.AUTOMATION_WINDOW_DAYS), []).append(a[1])
-    machine = {k for k, ts in windows.items() if len(ts) >= lines.AUTOMATION_MIN and lines.automated(ts)}
-    clean = [a[3] for a in att if a[2] not in dropped
-             and (a[2], (a[1] - t0).days // lines.AUTOMATION_WINDOW_DAYS) not in machine]
-    ys_clean = [sum(clean[i:i + n]) for i in range(0, len(clean) - n + 1, n)]
-    events = len(att) // n
-    rec = {"method": "cusum", "source": lines.CUSUM_SOURCE, "attempts": len(att), "events": events,
-           "normal_events": len(ys_clean), "sources_left_out_of_normal": len(dropped),
-           "automation_windows_left_out_of_normal": len(machine),
-           "parameters": {"n": n, "delta": delta, "in_control_arl_target": lines.CUSUM_ARL}}
-    con.execute("CREATE OR REPLACE TEMP TABLE win_b5_epochs (epoch INT, first_event INT, last_event INT, "
-                "start_ts TIMESTAMP, end_ts TIMESTAMP)")
-    con.execute("CREATE OR REPLACE TEMP TABLE win_b5_attempts AS "
-                "SELECT unnest($1::BIGINT[]) AS attempt_id, unnest($2::INT[]) AS event_no",
-                [[a[0] for a in att[:events * n]], [i // n for i in range(events * n)]])
-    if len(ys_clean) < lines.MIN_LEGIT:
-        rec.update(note=f"{len(ys_clean)} events of {n} ordinary attempts - under {lines.MIN_LEGIT}, "
-                        "the normal failure rate cannot be modelled; not run", epochs=0)
-        return {"note": rec["note"]}, rec
-    fit = lines.beta_binomial(ys_clean, n)
-    mu = fit["mean"]
-    m = lines.CUSUM_SCALE
-    c = max(1, round(m * (mu + delta / 2)))   # m (mu + k), k = delta / 2 to the nearest 1/m (§4.1)
-    h, arl_in = lines.cusum_h(fit["pmf"], c, m)
-    arl_out = lines.cusum_arl(fit["pmf"], c - m * delta, h, m)
-    back = 0 if math.isinf(arl_out) else max(0, round(arl_out) - 1)
-    ys = [sum(a[3] for a in att[i * n:(i + 1) * n]) for i in range(events)]
-    _, runs = lines.cusum_run(ys, mu, c, h, m)
-    epochs = []
-    for first, last in runs:
-        first = max(0, first - back)
-        if epochs and first <= epochs[-1][1] + 1:
-            epochs[-1] = (epochs[-1][0], last)
-        else:
-            epochs.append((first, last))
-    # §4.1's singleton filter: still alarming without the source of most failures in the epoch?
-    kept = []
-    for first, last in epochs:
-        fails = {}
-        for a in att[first * n:(last + 1) * n]:
-            if a[3]:
-                fails[a[2]] = fails.get(a[2], 0) + 1
-        top = max(fails, key=fails.get)
-        ys_minus = [sum(a[3] and a[2] != top for a in att[i * n:(i + 1) * n]) for i in range(events)]
-        flags, _ = lines.cusum_run(ys_minus, mu, c, h, m)
-        if any(flags[first:last + 1]):
-            kept.append((first, last))
-    if kept:
-        con.execute("INSERT INTO win_b5_epochs SELECT unnest($1::INT[]), unnest($2::INT[]), unnest($3::INT[]), "
-                    "unnest($4::TIMESTAMP[]), unnest($5::TIMESTAMP[])",
-                    [list(range(1, len(kept) + 1)), [f for f, _ in kept], [l for _, l in kept],
-                     [att[f * n][1] for f, _ in kept], [att[(l + 1) * n - 1][1] for _, l in kept]])
-    note = (f"CUSUM over failures per {n} attempts: normal mean {mu:.2f} from {len(ys_clean)} events "
-            f"({fit['fit']}), k = {c / m - mu:.2f}, H = {h / m:g} (in-control ARL {arl_in:.0f} events)")
-    rec.update(fit=fit["fit"], mean=round(mu, 4), var=round(fit["var"], 4), rho=round(fit["rho"], 4),
-               k=round(c / m - mu, 4), H=h / m, in_control_arl=None if math.isinf(arl_in) else round(arl_in, 1),
-               out_of_control_arl=None if math.isinf(arl_out) else round(arl_out, 2),
-               epochs=len(kept), singleton_epochs=len(epochs) - len(kept), note=note)
-    return {"note": note}, rec
-
-
-RULES: list[tuple[str, str]] = [
-    # B1 password guessing: one account, one source, failures within an hour
-    # (T1110.001, DET0551 AN1521-AN1523; Microsoft 4771 / 4776: many 0x18 /
-    # 0xC000006A "in a short window" may indicate brute force).
-    ("WIN-BRUTE-1", """
-        INSERT INTO findings
-        SELECT r.row_id, 'WIN-BRUTE-1', NULL,
-               'Password guessing against ' || g.account || ' from ' || g.source_kind || ' ' || g.source ||
-               ' (' || g.n || ' failed sign-ins within an hour; ' || $note || ')',
-               ['T1110.001'], g.source, g.account
-        FROM (
-          WITH f AS (SELECT * FROM win_attempts WHERE outcome = 'fail'),
-          w AS (SELECT attempt_id, account, source, ts,
-                       count(*) OVER (PARTITION BY account, source ORDER BY ts
-                           RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS n
-                FROM f),
-          hit AS (SELECT * FROM w WHERE n > $above AND n >= $minimum)
-          SELECT f.attempt_id, f.account, f.source, any_value(f.source_kind) AS source_kind, max(h.n) AS n
-          FROM f JOIN hit h ON h.account = f.account AND h.source = f.source
-                           AND f.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
-          GROUP BY f.attempt_id, f.account, f.source) g
-        JOIN win_attempt_rows r USING (attempt_id)
-    """),
-    # B2 password spraying: one source failing across many accounts - TRW over
-    # accounts decides it (T1110.003, DET0487 AN1336 / AN1339).
-    ("WIN-BRUTE-2", """
-        INSERT INTO findings
-        SELECT r.row_id, 'WIN-BRUTE-2', NULL,
-               'Password spray from ' || a.source_kind || ' ' || a.source || ': TRW decided sprayer after ' ||
-               t.n_decided || ' new accounts from ' || strftime(t.episode_start, '%Y-%m-%d %H:%M') ||
-               ' (' || t.hosts || ' accounts tried in the evidence)',
-               ['T1110.003'], a.source, ''
-        FROM win_attempts a
-        JOIN trw_win_accounts t ON t.srcip = a.source AND t.decision = 'scanner'
-        JOIN win_attempt_rows r USING (attempt_id)
-        WHERE a.outcome = 'fail' AND a.ts >= t.episode_start
-    """),
-    # B3 one account failing from several sources within an hour - guessing
-    # spread over many addresses (T1110.001, AN1521 "from one or more remote
-    # IPs"). Computer accounts ("...$") left out: a machine signs in from its
-    # own addresses.
-    ("WIN-BRUTE-3", """
-        INSERT INTO findings
-        SELECT r.row_id, 'WIN-BRUTE-3', NULL,
-               'Distributed guessing against ' || g.account || ' from ' || g.n ||
-               ' sources within an hour (' || $note || ')',
-               ['T1110.001'], '', g.account
-        FROM (
-          WITH f AS (SELECT * FROM win_attempts WHERE outcome = 'fail' AND NOT account LIKE '%$'),
-          w AS (SELECT f.attempt_id, f.account, f.ts,
-                       (SELECT count(DISTINCT g.source) FROM f g
-                        WHERE g.account = f.account AND g.ts BETWEEN f.ts AND f.ts + INTERVAL 1 HOUR) AS n
-                FROM f),
-          hit AS (SELECT * FROM w WHERE n > $above AND n >= $minimum)
-          SELECT f.attempt_id, f.account, max(h.n) AS n
-          FROM f JOIN hit h ON h.account = f.account AND f.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
-          GROUP BY f.attempt_id, f.account) g
-        JOIN win_attempt_rows r USING (attempt_id)
-    """),
-    # B5 low-and-slow guessing (T1110.001; Javed & Paxson §4.1-4.2): the failed attempts of a
-    # coordinated epoch whose (source, account) never signs in in the evidence, nor the source
-    # as an account one letter away (a forgotten user name, §4.2). The paper finds the
-    # "coordination glue" by hand: the analyst decides who took part.
-    ("WIN-BRUTE-4", """
-        INSERT INTO findings
-        WITH ok AS (SELECT DISTINCT source, account FROM win_attempts WHERE outcome = 'success'),
-        p AS (SELECT a.attempt_id, a.account, a.source, a.source_kind, e.epoch, e.start_ts, e.end_ts
-              FROM win_attempts a JOIN win_b5_attempts b USING (attempt_id)
-              JOIN win_b5_epochs e ON b.event_no BETWEEN e.first_event AND e.last_event
-              WHERE a.outcome = 'fail'
-                AND NOT EXISTS (SELECT 1 FROM ok WHERE ok.source = a.source
-                                AND (ok.account = a.account OR levenshtein(ok.account, a.account) = 1))),
-        s AS (SELECT epoch, count(*) AS n, count(DISTINCT source) AS sources, count(DISTINCT account) AS accounts
-              FROM p GROUP BY epoch)
-        SELECT r.row_id, 'WIN-BRUTE-4', NULL,
-               'Low-and-slow guessing: failed sign-in for ' || p.account || ' from ' || p.source_kind || ' ' ||
-               p.source || ' during a site-wide rise in failures ' || strftime(p.start_ts, '%Y-%m-%d %H:%M') ||
-               ' - ' || strftime(p.end_ts, '%Y-%m-%d %H:%M') || ' (' || s.n || ' such failures from ' ||
-               s.sources || ' sources against ' || s.accounts || ' accounts; this pair never signed in; ' ||
-               $note || ')',
-               ['T1110.001'], '', p.account
-        FROM p JOIN s USING (epoch) JOIN win_attempt_rows r USING (attempt_id)
-    """),
-    # B4 failures, then a success: an account signed in from a source the rules
-    # above flagged - for that account (guessing), or for any account the
-    # sprayer tried (T1110 DET0463 AN1275 / AN1276, AN1522, AN1524). A pair that
-    # signed in before the failures began is said to be likely the owner
-    # (Javed & Paxson §4.2) - flagged all the same, the analyst decides.
-    ("WIN-AUTH-1", """
-        INSERT INTO findings
-        SELECT r.row_id, 'WIN-AUTH-1', NULL,
-               'Signed in as ' || s.account || ' from ' || s.source || ' after ' || p.rids ||
-               ' flagged failures from that source' ||
-               CASE WHEN EXISTS (SELECT 1 FROM win_attempts o
-                                 WHERE o.outcome = 'success' AND o.account = s.account
-                                   AND o.source = s.source AND o.ts < p.first_flag)
-                    THEN ' - this account had signed in from this source before the failures began '
-                         || '(likely the owner)'
-                    ELSE '' END,
-               ['T1078'], s.source, s.account
-        FROM win_attempts s
-        JOIN (SELECT a.source, a.account, min(a.ts) AS first_flag,
-                     string_agg(DISTINCT f.rid, ', ' ORDER BY f.rid) AS rids,
-                     bool_or(f.rid = 'WIN-BRUTE-2') AS spray
-              FROM findings f
-              JOIN win_attempt_rows ar ON ar.row_id = f.row_id
-              JOIN win_attempts a ON a.attempt_id = ar.attempt_id
-              WHERE f.rid IN ('WIN-BRUTE-1', 'WIN-BRUTE-2', 'WIN-BRUTE-3')
-              GROUP BY a.source, a.account) p
-          ON p.source = s.source
-         -- A sprayer's own computer account signs in from its address all day (W-D10, Q98):
-         -- the spray branch leaves out computer accounts ("...$", Microsoft 4769).
-         AND (p.account = s.account OR (p.spray AND coalesce(s.account, '') NOT LIKE '%$'))
-        JOIN win_attempt_rows r ON r.attempt_id = s.attempt_id
-        WHERE s.outcome = 'success' AND s.ts > p.first_flag
-        QUALIFY row_number() OVER (PARTITION BY r.row_id ORDER BY p.first_flag) = 1
-    """),
-]
+RULES: list[tuple[str, str]] = list(_SIGN_IN["RULES"])
 
 HOST = "upper(split_part(w.computer, '.', 1))"
+
+# P7 (Hopper, Ho et al. 2021 §6.1: a path is suspicious where the actor uses credentials that are not
+# their own). Measured as a filter - leave out a source the account signs in from on two days or more -
+# it hid the blind quarter's K10 (pass-the-hash as administrator from APP01, which K8 / K9 had used a
+# week before: two days) along with the Mekong rollouts (47 days) and PDQ (3): no line between 2 and
+# 3 is the evidence's. So it is a fact on the finding, for the analyst (W-D19): on how many days of the
+# evidence the account signed in from that source, any logon type. Reads win_logons.
+_PAIR_DAYS = """pdays AS (SELECT source, account, count(DISTINCT CAST(ts AS DATE)) AS days FROM win_logons
+                  WHERE source IS NOT NULL GROUP BY ALL)"""
+
+
+def _habit(src, acc):
+    return (f"coalesce('; ' || {acc} || ' signed in from ' || {src} || ' on ' || (SELECT pdays.days FROM pdays "
+            f"WHERE pdays.source = {src} AND pdays.account = {acc} AND pdays.days >= 2) || "
+            f"' days of the evidence', '')")
 SECURITY = "Microsoft-Windows-Security-Auditing"
 SYSMON = "Microsoft-Windows-Sysmon"
 STRONG_TICKETS = ("0x11", "0x12")   # 4769: "monitor for a Ticket Encryption Type other than 0x11 and 0x12"
@@ -558,7 +276,8 @@ RULES += [
     # access", AN1185's allowlists, read off the evidence (W-D16, Q120).
     ("WIN-LAT-2", f"""
         INSERT INTO findings
-        WITH a0 AS (SELECT a.*, l.account, l.source FROM win_session_acts a
+        WITH {_PAIR_DAYS},
+        a0 AS (SELECT a.*, l.account, l.source FROM win_session_acts a
                     JOIN win_logons l ON l.row_id = a.logon_row
                     WHERE a.event_id IN (4697, 4698) AND l.ltype = '3'),
         pd AS (SELECT source, account, what, count(DISTINCT CAST(ts AS DATE)) AS days FROM a0 GROUP BY ALL),
@@ -576,7 +295,7 @@ RULES += [
                coalesce(', opened ' || (SELECT string_agg(DISTINCT sh.share, ', ') FROM sh
                                         WHERE sh.logon_row = a.logon_row AND sh.ts <= a.ts), '') ||
                ', then ' || CASE a.event_id WHEN 4697 THEN 'service' ELSE 'scheduled task' END || ' "' ||
-               a.what || '" created in that session',
+               a.what || '" created in that session' || {_habit("a.source", "a.account")},
                ['T1021.002'] || CASE WHEN a.event_id = 4697 THEN ['T1569.002'] ELSE []::VARCHAR[] END,
                coalesce(a.source, ''), a.account
         FROM a JOIN r ON r.act = a.row_id
@@ -589,7 +308,8 @@ RULES += [
     # file) written on one day of the evidence, as WIN-LAT-2 (W-D16, Q120).
     ("WIN-LAT-4", f"""
         INSERT INTO findings
-        WITH wr AS (
+        WITH {_PAIR_DAYS},
+        wr AS (
           SELECT e.row_id, e.ts, {HOST} AS host, {_account("w.data['SubjectUserName']")} AS account,
                  {_addr("w.data['IpAddress']")} AS source, trim(w.data['ShareName']) AS share,
                  lower(replace(replace(trim(w.data['ShareLocalPath']), '\\??\\', '') || '\\' ||
@@ -622,7 +342,8 @@ RULES += [
         SELECT r.row_id, 'WIN-LAT-4', NULL,
                p.path || ' written to ' || p.share || ' on ' || p.host || ' as ' || p.account || ' from ' ||
                coalesce(p.source, '?') || ', then run there as ' ||
-               CASE p.event_id WHEN 4697 THEN 'service "' || p.what || '"' ELSE 'process ' || p.what END,
+               CASE p.event_id WHEN 4697 THEN 'service "' || p.what || '"' ELSE 'process ' || p.what END ||
+               {_habit("p.source", "p.account")},
                ['T1021.002'] || CASE WHEN p.event_id = 4697 THEN ['T1569.002'] ELSE []::VARCHAR[] END,
                coalesce(p.source, ''), p.account
         FROM pairs p JOIN r ON r.wrow = p.wrow AND r.rrow = p.rrow
@@ -931,18 +652,49 @@ RULES += [
                ['T1685'], o.host, ''
         FROM off o JOIN facts f USING (row_id)
     """),
+    # P2 indicator removal after setup (T1070 DET0184 AN0520: "deleting or modifying logs ... that
+    # follow suspicious process activity or elevated access escalation"; mutable "within X mins
+    # after persistence/setup activities" - no X given). Linked by the session, not a clock (W-D2):
+    # a 1102 "The audit log was cleared" names its SubjectLogonId, as do a 4697 service installed,
+    # a 4698 scheduled task created and a 4720 user account created (Microsoft's templates). The
+    # same session on the same host set something up, then cleared the log. A lone 1102 is
+    # SigmaHQ's ("Security Eventlog Cleared", W-D1); 104 (another log cleared) names no session.
+    # SYSTEM's and the other shared sessions are left out - every service runs in them.
+    ("WIN-HOST-4", f"""
+        INSERT INTO findings
+        WITH ev AS (
+          SELECT e.row_id, e.ts, {HOST} AS host, w.event_id, lower(trim(w.data['SubjectLogonId'])) AS lid,
+                 {_account("w.data['SubjectUserName']")} AS account,
+                 coalesce(w.data['ServiceName'], w.data['TaskName'], w.data['TargetUserName']) AS what
+          FROM product_events e JOIN win_events w USING (row_id)
+          WHERE e.ts IS NOT NULL AND ((w.event_id = 1102 AND w.channel = 'Security')
+                OR (w.provider = '{SECURITY}' AND w.event_id IN (4697, 4698, 4720)))),
+        s AS (SELECT * FROM ev WHERE lid IS NOT NULL AND lid NOT IN {SYSTEM_SESSIONS}),
+        pairs AS (SELECT c.row_id AS crow, p.row_id AS prow, c.host, c.account, p.event_id AS setup, p.what
+                  FROM s c JOIN s p ON c.event_id = 1102 AND p.event_id IN (4697, 4698, 4720)
+                                   AND p.host = c.host AND p.lid = c.lid AND p.ts <= c.ts),
+        r AS (SELECT crow AS row_id, crow FROM pairs UNION SELECT prow, crow FROM pairs)
+        SELECT r.row_id, 'WIN-HOST-4', NULL,
+               'Security log cleared on ' || any_value(p.host) || ' by ' || coalesce(any_value(p.account), '?') ||
+               ', the session that first ' ||
+               string_agg(DISTINCT CASE p.setup WHEN 4697 THEN 'installed service ' WHEN 4698 THEN 'created task '
+                                                ELSE 'created account ' END || coalesce(p.what, '?'), ', ') ||
+               ' (one logon session)',
+               ['T1070.001'], '', coalesce(any_value(p.account), '')
+        FROM r JOIN pairs p ON p.crow = r.crow
+        GROUP BY r.row_id
+    """),
 ]
 
 # The rules that name their finding's entity - what each decided on (docs/specs/finding_entities.md
 # E-D1): a source, an account, or both; WIN-MAL-1 / WIN-INTEL-1 are one process on one host and
 # keep the row's own. Defender's rules name the host it ran on (and the detection's account).
-ENTITY = ("WIN-BRUTE-1", "WIN-BRUTE-2", "WIN-BRUTE-3", "WIN-BRUTE-4", "WIN-AUTH-1", "WIN-LAT-1",
+ENTITY = ("WIN-BRUTE-1", "WIN-BRUTE-2", "WIN-BRUTE-3", "WIN-BRUTE-4", "WIN-AUTH-1", "WIN-LAT-1", "WIN-HOST-4",
           "WIN-LAT-2", "WIN-LAT-3", "WIN-LAT-4", "WIN-HOST-1", "WIN-HOST-2", "WIN-INTEL-2",
           "WIN-MAL-2", "WIN-HOST-3")
 # WIN-AUTH-1 reads the attempts the BRUTE rules' preparation built, and their findings.
 # WIN-LAT-2 / -3 read the sessions WIN-LAT-1's preparation built; WIN-BRUTE-4 its own epochs.
-PREPARE = {"WIN-BRUTE-1": prepare_brute_1, "WIN-BRUTE-2": prepare_brute_2,
-           "WIN-BRUTE-3": prepare_brute_3, "WIN-BRUTE-4": prepare_brute_4, "WIN-LAT-1": prepare_sessions,
+PREPARE = {**_SIGN_IN["PREPARE"], "WIN-LAT-1": prepare_sessions,
            "WIN-HOST-1": prepare_host_1, "WIN-MAL-1": prepare_mal_1}
 LEVEL = {"WIN-BRUTE-1": "medium", "WIN-BRUTE-2": "medium", "WIN-BRUTE-3": "medium", "WIN-BRUTE-4": "medium",
          "WIN-AUTH-1": "high", "WIN-LAT-1": "medium", "WIN-LAT-2": "medium", "WIN-LAT-3": "high",
@@ -950,7 +702,7 @@ LEVEL = {"WIN-BRUTE-1": "medium", "WIN-BRUTE-2": "medium", "WIN-BRUTE-3": "mediu
          "WIN-HOST-1": "high", "WIN-HOST-2": "high", "WIN-MAL-1": "high", "WIN-INTEL-1": "high",
          "WIN-INTEL-2": "medium",
          # Story 5f: high; a finding the event itself lowers writes medium (rules.apply_rules).
-         "WIN-MAL-2": "high", "WIN-HOST-3": "high"}
+         "WIN-MAL-2": "high", "WIN-HOST-3": "high", "WIN-HOST-4": "high"}
 LABELS = {"WIN-BRUTE-1": "password guessing", "WIN-BRUTE-2": "password spray",
           "WIN-BRUTE-3": "distributed guessing", "WIN-BRUTE-4": "low-and-slow guessing",
           "WIN-AUTH-1": "login after failures",
@@ -958,7 +710,8 @@ LABELS = {"WIN-BRUTE-1": "password guessing", "WIN-BRUTE-2": "password spray",
           "WIN-LAT-3": "NTLM without Kerberos", "WIN-LAT-4": "file copied to admin share, then run",
           "WIN-HOST-1": "Kerberoasting", "WIN-HOST-2": "LSASS dump",
           "WIN-MAL-1": "beaconing", "WIN-INTEL-1": "known-bad destination", "WIN-INTEL-2": "known-bad sign-in source",
-          "WIN-MAL-2": "Defender detection", "WIN-HOST-3": "Defender turned off"}
+          "WIN-MAL-2": "Defender detection", "WIN-HOST-3": "Defender turned off",
+          "WIN-HOST-4": "log cleared after setup"}
 # The sign-in and beaconing rules count in their generic twins' family (R2), the feed matches in R3's;
 # a host behaviour has none to share, nor has Defender's verdict - its own evidence (AV).
 FAMILY = {r: ("AV" if r == "WIN-MAL-2" else

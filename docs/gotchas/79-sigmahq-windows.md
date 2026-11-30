@@ -33,3 +33,11 @@ not rebuilt after this change has no bundle and SigmaHQ reports "not run". Fetch
 in BuildKit failed mid-transfer after 9 minutes - the archive is fetched with `ADD --checksum`. The rule
 card fetches one rule at a time: the rule list grew by 1,492. Parity keeps SigmaHQ's counts in a
 `sigma` section of each entry; `flagged` there is ours (`flagged_by_origin`).
+
+**A suggesting rule with no event of its logsource is not run (2026-11-27).** `rules.apply_rules` ran all
+1,492 high / critical rules on every Windows case, each one statement and two counts of `findings`: 9.1 of a
+7-row .evtx's 9.7 s. `rules_sigma.applies` (through `rules.RULE_APPLIES`) asks the same question
+`sigma.apply_marks` asks for a mark - an event of the rule's `where`, or a 4688 it reads - and skips the
+rest: 1.2 s, the 282 EVTX-ATTACK-SAMPLES files identical to the baseline (24 min 43 s for the folder on the
+dev container, one job at a time), `check_windows_rules` 142 -> 84 s. A rule whose `where` fails to run is
+run anyway, so its failure is still listed (S-D9).

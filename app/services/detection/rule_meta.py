@@ -738,6 +738,83 @@ RULE_META["CP-MAL-2"] = {
     },
 }
 
+# D1 data transfer (P6, Q70; rules_firewall.py): per firewall product.
+for _prefix, _name, _sources in (("PAN", "Palo Alto", PALOALTO_SOURCES), ("CP", "Check Point", CHECKPOINT_SOURCES)):
+    RULE_META[f"{_prefix}-DATA-1"] = {
+        "id": {"PAN": "4bee9d1d-f221-4247-b9c8-f05a26513d17", "CP": "ad8a9b70-5dbe-4004-b9e0-9042e25c50b2"}[_prefix],
+        "title": f"{_name}: data sent to a rare destination",
+        "status": "experimental",
+        "techniques": ["T1041"],
+        "category": "firewall", "log_sources": _sources,
+        "falsepositives": ["A backup or sync to a service few hosts use (a new vendor, a personal cloud account the "
+                           "policy allows)", "A software update mirror reached by one server"],
+        "ads": {
+            "goal": "Detect an internal host sending an uncommon volume to a destination few internal hosts reach "
+                    "(behaviour D1; T1041 DET0348 AN0988, T1048 DET0131 AN0367).",
+            "strategy": "Bytes sent per (internal source, public destination) within any hour (a sliding window). "
+                        "The line is twice the 99th percentile of the most any pair to a destination more than 2% "
+                        "of the internal hosts reach sent in an hour (D16; Q70's legitimate members); flagged when a "
+                        "pair to a destination no more than 2% of them reach (RITA's rare prevalence, Q70) passes it "
+                        "and 1 MB (AN0988's example).",
+            "technical_context": "Needs source, destination, bytes sent and time. One row per connection "
+                                 "(rules.PRODUCT_CONNECTIONS); Check Point's bytes are on its update logs.",
+            "blind_spots": "Exfiltration to a service many hosts use (T1567 to OneDrive / Google Drive) - by design "
+                           "the popular destinations are the line; a transfer slower than the line per hour.",
+            "validation": "Lotus Check Point quarter (tests/gen_checkpoint_quarter.py): the I2 exfiltration to MEGA "
+                          "(4,989 MB in an hour, one host) flagged, none of the 14 large uploads to common services "
+                          "(57-66 hosts) - R3001 flagged all 15. tests/check_firewall_rules.py.",
+            "response": "Medium: read what else the source did; the destination's own name is no proof either way.",
+        },
+    }
+
+# FortiGate (rules_fortigate.py, story 7; gotcha #90): the shared firewall rules on FortiGate
+# traffic-log rows counted one row per session - FortiOS repeats a long session in statistics logs
+# (message 20). Measured on a customer's FortiGate-200F traffic log (480,298 rows, 2026-03-02
+# 23:13 - 03-03 01:12).
+FORTIGATE_SOURCES = ["fortigate-traffic"]
+_FORTIGATE_SESSIONS = (" FortiGate: one row per session (rules_fortigate.CONNECTIONS) - the end log, or the "
+                       "last statistics log (message 20) of a session the evidence cuts off; a destination "
+                       "service is `dstport`; `deny` is a refusal, `ip-conn` / `dns` neither (FortiOS 7.2.4 "
+                       "Log Reference, messages 13-16).")
+_FORTIGATE = {
+    "SCAN-2": "639294d1-acb1-4ee3-8f43-3843b5c43dc2",
+    "SCAN-1": "3b12a5eb-e804-4c78-b54d-5a5b5c54d5f2",
+    "SCAN-3": "719cb0a6-2d93-43a3-a734-ca0e30ca32b7",
+    "MAL-1": "62c1eecc-4f8d-4b55-a924-a38cec4283ae",
+    "INTEL-1": "cc07a078-7f52-4944-bbe1-0866e68721b5",
+    "INTEL-2": "9a10cb6d-a287-4a12-9554-d83ea11d9dd2",
+    "INTEL-3": "129c9d7e-9bd3-48a5-9e93-d16a993aed89",
+    "DATA-1": "9459b532-6917-431e-b454-9866988246c9",
+}
+# What the customer's file gave each rule (gotcha #90); synthetic cases in tests/check_firewall_rules.py.
+FORTIGATE_VALIDATION: dict[str, str] = {
+    "SCAN-2": "Customer file: TRW decided 460 scanners, 60 benign, 4,251 pending; benign first contacts "
+              "succeeded 98.75%. All 460 external, refused at the customer's 15 public addresses (median 11 "
+              "each; ports 22, 8080, 3389, 6379 the most tried) - the internet's background scanning; 18 of "
+              "them later had an allowed session to a host they had probed. The generic R2002 (10 refused "
+              "ports over the whole file) had 93 sources. Second file (09:18-10:22, 1,000,173 rows): 286 scanners.",
+    "SCAN-1": "Customer file: line above 6 ports (2 x the 99th percentile of 6,363 benign pairs), 58 "
+              "pairs; the generic R2002 / R2003 had 93 / 47 sources. Second file: 75 sources (102 before Q139 left "
+              "out 30 internal clients refused at public hosts on 443 / 80 / AnyDesk / TeamViewer ports).",
+    "SCAN-3": "Customer file: line 0 (the 6,363 benign pairs' 99th percentile), minimum 2 refused ports in "
+              "the hour before: 11 pairs; the generic R2004 (allowed despite 20 blocks over the file) had 173. "
+              "Second file: 7 (R2004 153); no internal -> public pair since Q139.",
+    "MAL-1": "Customer file: 177 (source, destination) pairs over the sessions; the generic R2007 over the "
+             "rows had 243 - 66 more, from long sessions' statistics logs about every 135 s. Second file "
+             "(working hours): 52 against R2007's 432. A destination more than half the internal hosts reach is "
+             "left out (Q142) - none on either file.",
+}
+for _suffix, _uuid in _FORTIGATE.items():
+    _pan = RULE_META[f"PAN-{_suffix}"]
+    RULE_META[f"FGT-{_suffix}"] = {
+        **_pan, "id": _uuid, "title": _pan["title"].replace("Palo Alto", "FortiGate"),
+        "status": "experimental",
+        "log_sources": FORTIGATE_SOURCES,
+        "ads": {**_pan["ads"],
+                "validation": FORTIGATE_VALIDATION.get(_suffix, "Synthetic: tests/check_firewall_rules.py."),
+                "technical_context": _pan["ads"]["technical_context"] + _FORTIGATE_SESSIONS},
+    }
+
 # Windows (docs/specs/windows_rules.md, story 5a): sign-ins from the Security log, one attempt however
 # many events record it (rules_windows.py).
 WINDOWS_SOURCES = ["windows-event-xml", "windows-evtx", "windows-splunk-text", "windows-winlogbeat-json",
@@ -874,6 +951,80 @@ RULE_META.update({
         },
     },
 })
+
+RULE_META["WIN-HOST-4"] = {
+    "id": "3fb9a1bf-de47-467e-be0b-ca3d117fad1d",
+    "title": "Windows: Security log cleared by the session that set something up",
+    "status": "experimental",
+    "techniques": ["T1070.001"],
+    "category": None, "log_sources": WINDOWS_SOURCES,
+    "falsepositives": ["An administrator who installs a service, then clears the log in the same session (a "
+                       "build or imaging script)"],
+    "ads": {
+        "goal": "Detect indicator removal after setup: the session that installed a service, created a task or an "
+                "account then cleared the Security log (T1070 DET0184 AN0520).",
+        "strategy": "A 1102 (The audit log was cleared) and an earlier 4697 / 4698 / 4720 on the same host with the "
+                    "same SubjectLogonId - one logon session, no window (W-D2; AN0520's TimeWindow has no value). "
+                    "SYSTEM's and the other shared sessions left out. A lone 1102 is SigmaHQ's rule (W-D1).",
+        "technical_context": "Needs the Security log's 1102 and 4697 / 4698 / 4720 with their SubjectLogonId "
+                             "(Microsoft's event templates, app/data/windows). 104 (another log cleared) names no session.",
+        "blind_spots": "A clear from another session (a second logon of the same account); a log cleared by "
+                       "wevtutil under SYSTEM; persistence set by registry or WMI (no Security event).",
+        "validation": "Synthetic: tests/check_windows_host4.py (one session set up, then cleared; five look-alikes not).",
+        "response": "High: the session's other actions are the evidence left - read them on the timeline.",
+    },
+}
+
+# OpenSSH sign-ins (rules_linux.py, rules_esxi.py; D19): the Windows sign-in rules' method on sshd's
+# attempts (rules_auth.sshd_attempts). Measured 2026-11-27 on tests/gen_usecase.py's nightfall-auth.log
+# and the real ESXi auth.log (776 lines).
+_SSHD_ATTEMPT = ("Attempts from sshd's own messages (OpenSSH auth.c / auth-pam.c, decode._SSHD_PATTERNS): "
+                 "\"Failed password\" / \"error: PAM: Authentication failure\" a failure, \"Accepted\" a success; "
+                 "\"Invalid user X\" joins the first \"Failed password for invalid user X\" of the same sshd process "
+                 "within 60 s (one attempt, two lines), else is a failure of its own; rsyslog's \"message repeated N "
+                 "times\" is N attempts; pam_unix's report of the same check is not an attempt (gotcha #57).")
+_SSHD_VALIDATION = {
+    "BRUTE-1": "nightfall-auth.log: root guessed 8 times in 30 s - 8 rows, as R2000. Real ESXi auth.log: line "
+               "above 6 failures an hour (21 episodes that ended in a success); two internal sources at 12 and 10 "
+               "failures within the hour on 2025-12-28 flagged (26 rows). R2000 had also flagged 3 failures two "
+               "years apart (2014-2016) and 3 spread over a day - not guessing (D15).",
+    "BRUTE-2": "nightfall-auth.log: 10.20.30.40 tried root and three unknown names - TRW decided a sprayer, its "
+               "11 failures (R2009 had 11 rows in 4 suggestions, one per account). Real ESXi auth.log: none.",
+    "BRUTE-3": "Real ESXi auth.log: root failing from both internal sources within one hour (24 rows); no line "
+               "(1 legitimate account), the 2-source minimum decides.",
+    "BRUTE-4": "Too few attempts in either file to model the normal failure rate (under 20 events of 100).",
+    "AUTH-1": "nightfall-auth.log: the root login after the guessing (1, as R2008). Real ESXi auth.log: 15 "
+              "successes after the flagged failures (R2008: 24).",
+}
+_ENTRA_ATTEMPT = ("One row per attempt (rules_auth.row_attempts; Microsoft: the MFA events of one sign-in appear as "
+                  "one line item). A failure only with a credential-check error code - 50126, 50034, 50053, 50056, "
+                  "50064 (AADSTS error codes); 50057 (disabled), 53003 (Conditional Access) and the interrupts "
+                  "(50140, 50074, 50072) are not attempts. Accounts lower-cased.")
+_ENTRA_VALIDATION = {k: "Measured on the customer's Entra export (KM23) and Splunk's Azure Monitor captures - see "
+                        "docs/specs/per_product_rules.md story 6." for k in ("BRUTE-1", "BRUTE-2", "BRUTE-3",
+                                                                               "BRUTE-4", "AUTH-1")}
+for _prefix, _name, _sources, _uuids in (
+        ("LNX", "Linux", ["openssh-sshd", "linux-pam"],
+         ("88761906-c928-41eb-b03f-645de827a5ba", "1b598f09-d2ee-4d85-a2ef-ad9c3a956cb7",
+          "c08b6eca-9d9d-4336-97ca-b15392681122", "10a6cb7c-8c67-41b7-b9ed-5157c7646ccc",
+          "ab547085-bbe2-4fb9-b3ad-d4386e55e35e")),
+        ("ENT", "Microsoft Entra ID", ["entra-signin", "entra-signin-azure-monitor"],
+         ("7909a258-4c36-431d-8a8f-38be2f2fed6a", "fbb21dc2-f52c-43a5-88bf-fc90a502f3c4",
+          "4fdb84a9-3074-46d8-9c4d-b88a45e65ae8", "8c2ac2d0-857c-4092-9fe1-e4fbbec1139f",
+          "df387d8d-aad0-4c1b-b714-82a75f9f5b71")),
+        ("ESX", "VMware ESXi", ["vmware-esxi", "vmware-esxi-observed"],
+         ("36186f22-fa48-4fb5-9e70-6efa098f0fa7", "f98a76f9-aa09-4cba-8c83-66dd904911fd",
+          "da115efb-5196-4ab3-9042-25bcef18ef43", "50e0d0f6-346f-4f4b-b810-80d9da0fcfe5",
+          "4659ff3e-6df0-46e1-a654-99ad44a6915a"))):
+    for _suffix, _uuid in zip(("BRUTE-1", "BRUTE-2", "BRUTE-3", "BRUTE-4", "AUTH-1"), _uuids):
+        _win = RULE_META[f"WIN-{_suffix}"]
+        RULE_META[f"{_prefix}-{_suffix}"] = {
+            **_win, "id": _uuid, "title": _win["title"].replace("Windows", _name),
+            "status": "experimental", "log_sources": _sources,
+            "ads": {**_win["ads"],
+                    "technical_context": _ENTRA_ATTEMPT if _prefix == "ENT" else _SSHD_ATTEMPT,
+                    "validation": (_ENTRA_VALIDATION if _prefix == "ENT" else _SSHD_VALIDATION)[_suffix]},
+        }
 
 # Story 5b: sequences on one host, joined by the logon session (TargetLogonId -> SubjectLogonId /
 # Sysmon LogonId) or the Sysmon process GUID - no window, no number (W-D2).
