@@ -212,6 +212,7 @@ function NodeCard({ data }) {
   const { id, fact, kind, role, dim, focus } = data
   const c = callout(fact)
   const actions = fact.actions || []
+  const gaps = fact.evidence_gaps || []
   return (
     <div className={`agx-node agx-${role}${dim ? ' is-dim' : ''}${focus ? ' is-focus' : ''}`}>
       <Handle type="target" position={Position.Left} className="agx-handle" isConnectable={false} />
@@ -233,6 +234,11 @@ function NodeCard({ data }) {
         {actions.length > 0 && (
           <div className="agx-host-actions">
             {actions.length} host action{actions.length === 1 ? '' : 's'}
+          </div>
+        )}
+        {gaps.length > 0 && (
+          <div className="agx-gap-pill" title={gaps.map((g) => g.reason).join(' · ')}>
+            Evidence gap
           </div>
         )}
       </div>
@@ -536,6 +542,16 @@ function SidePanel({ sel, graph, loadEdge, findings, onSelect, onClose }) {
             New account outbound: <span className="agx-mono">{freshOutbound.join(', ')}</span>
           </div>
         )}
+        {fact.evidence_gaps?.length > 0 && (
+          <section className="agx-section">
+            <div className="agx-h">Evidence gaps ({fact.evidence_gaps.length})</div>
+            {fact.evidence_gaps.map((g, i) => (
+              <div key={`${g.kind}-${i}`} className="agx-gap-note">
+                {g.reason}
+              </div>
+            ))}
+          </section>
+        )}
         {actions.length > 0 && (
           <section className="agx-section">
             <div className="agx-h">Actions on this host ({actions.length})</div>
@@ -738,6 +754,12 @@ function Explore({ graph, loadEdge, loadFindings }) {
                 </span>
               ))}
             </div>
+            {graph.gaps?.length > 0 && (
+              <div className="agx-legend-row agx-gap-banner"
+                   title={graph.gaps.map((g) => g.reason).join('\n')}>
+                Evidence gaps on {new Set(graph.gaps.map((g) => g.node)).size} internal node(s) (click node for details)
+              </div>
+            )}
           </div>
         </Panel>
       </ReactFlow>
@@ -781,7 +803,7 @@ export default function AttackGraphExplore({ graph, loadEdge = null, loadFinding
       ]),
     )
     const facts = Object.fromEntries(((graph && graph.nodes) || []).map((n) => [n.id, n]))
-    return { ids, edges, role, facts }
+    return { ids, edges, role, facts, gaps: (graph && graph.gaps) || [] }
   }, [graph])
 
   if (!prepared.ids.length) return null

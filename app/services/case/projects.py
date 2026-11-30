@@ -318,9 +318,9 @@ def graph(company_id: str, project_id: str) -> dict:
     confirmed = sum(len(keys) for keys, _ in decisions.values())
     if undecided:
         return {"graph": {"nodes": [], "edges": []}, "risk": {}, "undecided": undecided, "confirmed": confirmed}
-    # Cross-case IP <-> host ties (Windows host_addr + firewall-to-sshd port_ties) so firewall
-    # and host logs converge on the same computer node.
-    ties = tracking.task_ties([m["case_id"] for m in cases])
+    # Cross-case IP <-> host ties + per-host log coverage in one attached DuckDB pass so
+    # firewall and host logs converge on the same node and missing host logs are flagged as gaps.
+    ties, host_cov = tracking.task_graph_context([m["case_id"] for m in cases])
     for m in cases:
         keys = decisions[m["case_id"]][0]
         # By id: two cases may carry the same file name (two exports both "log.csv").
@@ -411,7 +411,9 @@ def graph(company_id: str, project_id: str) -> dict:
     for host in sorted(node_actions):
         if host not in names:
             names.append(host)
+    from datetime import date as _date
     nodes = []
+    all_gaps: list[dict] = []
     for n in names:
         node = {"id": n, "label": n, "type": "ip" if graph_queries._IP_LIKE.match(n) else "entity",
                 **about.get(n, {})}
@@ -420,9 +422,50 @@ def graph(company_id: str, project_id: str) -> dict:
                 node_actions[n].values(),
                 key=lambda a: (-a["lvl"], a.get("first") is None, a.get("first") or "", a["rid"]),
             )
+        # Evidence gap awareness (NIST SP 800-92 §2.3): distinguish "no host log collected" or
+        # "log gap during attack window" from "nothing happened on this internal computer".
+        if not node.get("external") and node.get("kind") != "account":
+            short = n.split(".", 1)[0].lower()
+            cov = host_cov.get(short)
+            node_gaps: list[dict] = []
+            if cov is None:
+                node_gaps.append({
+                    "kind": "no_host_log",
+                    "reason": f"No host log uploaded for {n} in this task - activity on this computer cannot be seen",
+                })
+            else:
+                touching = [e for e in kept if e["from"] == n or e["to"] == n]
+                edge_times = [t[:19] for e in touching for t in (e.get("first"), e.get("last")) if t]
+                if edge_times and cov.get("first") and min(edge_times) < cov["first"][:19]:
+                    node_gaps.append({
+                        "kind": "coverage_starts_late",
+                        "reason": f"Host log for {n} starts at {cov['first'][:16]}, after activity at {min(edge_times)[:16]}",
+                    })
+                if edge_times and cov.get("last") and max(edge_times) > cov["last"][:19]:
+                    node_gaps.append({
+                        "kind": "coverage_ends_early",
+                        "reason": f"Host log for {n} ends at {cov['last'][:16]}, before activity at {max(edge_times)[:16]}",
+                    })
+                if edge_times and cov.get("days"):
+                    d0, d1 = _date.fromisoformat(min(edge_times)[:10]), _date.fromisoformat(max(edge_times)[:10])
+                    if d1 > d0:
+                        present = set(cov["days"])
+                        missing = [_date.fromordinal(o).isoformat()
+                                   for o in range(d0.toordinal(), d1.toordinal() + 1)
+                                   if _date.fromordinal(o).isoformat() not in present]
+                        if missing:
+                            span = missing[0] if len(missing) == 1 else f"{missing[0]}..{missing[-1]}"
+                            node_gaps.append({
+                                "kind": "missing_days",
+                                "reason": f"Host log for {n} has {len(missing)} silent day(s) during the attack window ({span})",
+                            })
+            if node_gaps:
+                node["evidence_gaps"] = node_gaps
+                all_gaps.extend({"node": n, **g} for g in node_gaps)
         nodes.append(node)
     ranked = {role: sorted(({**r, "rules": sorted(r["rules"]), "max_level": graph_queries.level_of(r["max_lvl"])}
                             for r in by.values()),
                            key=lambda r: (-r["score"], r["entity"]))[:8]
               for role, by in risk.items()}
-    return {"graph": {"nodes": nodes, "edges": kept}, "risk": ranked, "undecided": 0, "confirmed": confirmed}
+    return {"graph": {"nodes": nodes, "edges": kept, "gaps": all_gaps}, "risk": ranked,
+            "undecided": 0, "confirmed": confirmed}

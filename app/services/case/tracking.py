@@ -151,24 +151,51 @@ def _ties(con, win: bool) -> None:
     """)
 
 
-def task_ties(case_ids: list[str]) -> dict[str, str]:
-    """Cross-case {addr: host} map for a task's attack graph (Windows host_addr + firewall-to-sshd
-    port_ties). Uses the Windows hostname spelling when a Windows case names that host so nodes
-    from firewall and Windows files merge cleanly."""
+def task_graph_context(case_ids: list[str]) -> tuple[dict[str, str], dict[str, dict]]:
+    """One attached DuckDB pass returning:
+    - ties: cross-case {addr: host} map (Windows host_addr + firewall-to-sshd port_ties)
+    - host_cov: {short_host_lower: {host, first, last, days, rows}} for non-firewall hosts
+      that actually have their own logs uploaded in this task (for Attack Path evidence gaps)."""
     if not case_ids:
-        return {}
+        return {}, {}
     try:
         con, _ = open_task(case_ids)
     except LookupError:
-        return {}
+        return {}, {}
     try:
         preferred = {short: full for short, full in con.execute(
             "SELECT lower(split_part(host, '.', 1)), min(host) FROM host_addr GROUP BY 1"
         ).fetchall()}
-        return {addr: preferred.get(short, short)
+        ties = {addr: preferred.get(short, short)
                 for addr, short in con.execute("SELECT addr, host FROM ties").fetchall()}
+        host_cov: dict[str, dict] = {}
+        rows = con.execute(f"""
+            SELECT {_HOST} AS short_host, min(r.hostname) AS host, min(r.ts), max(r.ts),
+                   list(DISTINCT CAST(r.ts AS DATE)) FILTER (WHERE r.ts IS NOT NULL), count(*)
+            FROM raw_events r
+            WHERE r.hostname IS NOT NULL AND (r.product IS NULL OR r.product NOT IN {FIREWALLS})
+            GROUP BY 1
+        """).fetchall()
+        for short, host, first, last, days, cnt in rows:
+            if not short:
+                continue
+            host_cov[short] = {
+                "host": preferred.get(short, host),
+                "first": _fmt_ts(first) or None,
+                "last": _fmt_ts(last) or None,
+                "days": sorted(d.isoformat() for d in (days or []) if d is not None),
+                "rows": int(cnt or 0),
+            }
+        return ties, host_cov
     finally:
         con.close()
+
+
+def task_ties(case_ids: list[str]) -> dict[str, str]:
+    """Cross-case {addr: host} map for a task's attack graph (Windows host_addr + firewall-to-sshd
+    port_ties). Uses the Windows hostname spelling when a Windows case names that host so nodes
+    from firewall and Windows files merge cleanly."""
+    return task_graph_context(case_ids)[0]
 
 
 def _events(con) -> None:
