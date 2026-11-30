@@ -55,3 +55,12 @@ compromised host attacking onward, so it could not be calibrated.
 **A re-process is required after any change here** - manifests carry the
 summary, and an old DuckDB still holds 0-15 numbers that `level_of()` will
 mis-read.
+
+**attack-breadth (2026-11-27, P8).** A third pattern, high: a source or an account (the finding's
+entity, `db.entity_sql`) reached by three or more ATT&CK tactics (`rule_meta.finding_tactics` - a SigmaHQ
+rule's own tags) from four or more rules within 7 days - Splunk ES 7.3's "ATT&CK Tactic Threshold Exceeded
+for Object Over Previous 7 days", its numbers unchanged (measured at 3/3 and 4/4 too; 3/4 kept as written).
+Refused rows neither count nor rise. One windowed `count(DISTINCT) OVER (RANGE ... 7 DAY FOLLOWING)` and an
+ASOF join, <= 0.1 s. Every row it raised is an attack's: Mekong W3 / W4 / W7 / W8 / W9, the blind quarter
+K1-K7 / K11 / K12 / K15, bruteforce-pivot C2-C4; nothing on the Lotus firewall quarter (no firewall entity
+reaches three tactics). Parity does not see it (levels are not in the baseline); `tests/check_breadth.py`.

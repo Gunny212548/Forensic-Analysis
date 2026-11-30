@@ -43,20 +43,23 @@ TRW_SOURCE = "Jung, Paxson, Berger & Balakrishnan 2004, §4 (TRW)"
 LINE_SOURCE = "Javed & Paxson 2013, §3.1 (legitimate members' tail)"
 
 
-def trw(con, product: str, deny_verdicts: str, non_public_re: str) -> dict:
+def trw(con, product: str, deny_verdicts: str, non_public_re: str, rows: str | None = None) -> dict:
     """Decide every source of `product`'s rows with TRW into TEMP TABLE
     trw_<product> (srcip, decision, hosts, n_decided, episode_start).
-    Idempotent per run.
+    Idempotent per run. `rows` names the relation holding the product's
+    connections (the firewall rules pass `product_events`, one row per session
+    - rules.PRODUCT_CONNECTIONS); by default its rows of raw_events.
     Returns the summary the case shows, with the success ratio measured on
     the sources decided benign beside the paper's 0.8 (Q68)."""
     table = f"trw_{product}"
+    rows = rows or f"(SELECT * FROM raw_events WHERE product = '{product}')"
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE {table}_walk AS
         WITH tried AS (
           SELECT srcip, dstip, ts, row_id, verdict IN {deny_verdicts} AS failed,
                  row_number() OVER (PARTITION BY srcip, dstip ORDER BY ts, row_id) AS k
-          FROM raw_events
-          WHERE product = '{product}' AND srcip IS NOT NULL AND dstip IS NOT NULL
+          FROM {rows}
+          WHERE srcip IS NOT NULL AND dstip IS NOT NULL
             AND ts IS NOT NULL AND (verdict = 'allow' OR verdict IN {deny_verdicts})
             -- The paper tests accesses to the site's own addresses. An internal
             -- host going out to the internet is not scanning the site: a user
