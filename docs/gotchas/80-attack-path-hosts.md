@@ -6,7 +6,7 @@
 RDP to FS01 and PsExec to SQL01 from it): the graph showed `198.51.100.66 -> adm.hd <- 10.20.0.40`
 and a lone `10.20.0.40 -> 10.20.0.30`. The pivot was there, but nobody could read it as one.
 
-Why: `db.build_graph` took an edge's target as `coalesce(dstip, username)`. A Windows logon has no
+Why: `graph_queries.build_graph` took an edge's target as `coalesce(dstip, username)`. A Windows logon has no
 destination address - the target is the Computer that logged the event (`raw_events.hostname`) - so
 every logon pointed at the account. And a host appears twice, as its name where it was reached and
 as its address where it acts.
@@ -18,7 +18,7 @@ Now:
    a row with neither address nor computer - an Entra sign-in - still points at the account. The
    account is counted once whether Sysmon wrote `DOMAIN\user`, a 4769 `user@REALM` or the Security
    log the bare name.
-2. **An address is drawn as its host** (`db._host_addresses`) when the case's Windows events tie it to
+2. **An address is drawn as its host** (`graph_queries._host_addresses`) when the case's Windows events tie it to
    one computer, and no other: the computer's own Sysmon 3 (SourceIp when `Initiated` is true,
    DestinationIp when not), or the computer's own account `NAME$` signing in (4624) or getting a TGT
    (4768 status 0x0) from it - Windows computers do so every day from boot - when a computer of that

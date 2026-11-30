@@ -9,7 +9,7 @@ principle was there, it just was not applied to these two.
 
 Cost, measured: on `src10-8-3-215.csv` the pair flagged all 25,579 rows -
 including 18,972 `allow` rows of an ordinary workstation - which handed
-`db.risk_scores()` two `lvl 7` terms with `n=25,579` and pushed that source
+`graph_queries.risk_scores()` two `lvl 7` terms with `n=25,579` and pushed that source
 above real findings, while `db._confidence()` read the two rule families as
 independent evidence and returned `high` for both false positives.
 

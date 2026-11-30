@@ -31,8 +31,8 @@ the look and the attack graph's rules; read `CLAUDE.md` *UI rules* too.
 `components/AttackGraph.jsx` draws a **static SVG**, no library: columns by role (sources,
 pivots, sinks), edge labels anchored just past the *source* node (many sources converge on
 one target, so midpoints pile up - don't move them back), labels from `RULE_LABELS`, a node
-says only what the evidence does (`db.node_facts`, gotcha #80). The graph arrives complete
-from `db.build_graph()` (SQL, gotcha #10) and is empty until every suggestion is decided; the
+says only what the evidence does (`graph_queries.node_facts`, gotcha #80). The graph arrives complete
+from `graph_queries.build_graph()` (SQL, gotcha #10) and is empty until every suggestion is decided; the
 client renders, it never infers, filters or invents nodes. The case page shows it only as the
 interactive **Explore** view (`AttackGraphExplore.jsx`, `@xyflow/react`) - the same data, never
 exported; the SVG stays the report's picture (`frontend-ui` skill, *The Explore view*).

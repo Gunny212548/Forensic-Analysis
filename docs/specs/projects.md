@@ -16,7 +16,7 @@ the cases of a project (P4).
   if every source is in it. The project page `#/customers/<co>/projects/<pj>` lists its cases.
 - Not there: a status, a dashboard of its own, a filter on Findings, renaming, moving a case,
   deleting a project, and any analysis wider than one case - Attack events, Attack timeline,
-  Attack path and the graph are all per case (case_flow.py, `db.build_graph`).
+  Attack path and the graph are all per case (case_flow.py, `graph_queries.build_graph`).
 
 ## The idea
 
@@ -69,7 +69,7 @@ investigation, read-only, built from those decisions:
 - **Attack timeline of the project**: every confirmed group (accepted or modified) of every case,
   in the order its first event happened, each naming its case and source file; the ATT&CK
   tactic chevrons over all of them - the case page's Attack timeline, project-wide.
-- **Attack path / graph of the project**: the per-case graphs (`db.build_graph`) joined - a host
+- **Attack path / graph of the project**: the per-case graphs (`graph_queries.build_graph`) joined - a host
   or an account is the **same node in every case of one customer** (one network), so an attacker
   who appears in the firewall export and in the Windows logs is one node with both cases' edges;
   each edge names its case. Edges of suggestions not decided are drawn as they are on the case

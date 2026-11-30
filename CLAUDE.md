@@ -101,9 +101,10 @@ app/              FastAPI app - main.py (session middleware, static mount), conf
                        rules_fortigate rules_windows rules_auth rules_linux rules_esxi
                        rules_entra rules_sigma sigma rule_meta lines areas severity
                        intel profiles confidence
-  services/findings/   review lifecycle finding_ids findings_index related
+  services/findings/   review lifecycle finding_ids finding_queries related
   services/case/       case_flow case_views task_views overview projects investigation
-                       case_delete customer_delete window
+                       case_delete customer_delete window event_queries graph_queries
+                       findings_index
   services/ai/         llm llm_settings triage
   services/report/     report report_skeleton report_summary report_th stix_export
                        attack_layer veris
@@ -129,13 +130,19 @@ docs/             gotchas/NN-*.md (one per gotcha), adr/, standards/ (SOURCES.md
 Not in git, on this PC only: `.env`, `static/`, `logtest/` (the Lotus Freight Check Point
 quarter, `tests/gen_checkpoint_quarter.py logtest` rebuilds it byte for byte), the FR and
 backlog PDFs in `docs/requirements/`, `.archify/`. Test corpora live outside the repo: `D:/forensic system/Logtest`,
-`D:/logtest`, `D:/mockup-logs`. **Paths are not moved to tidy up** beyond the one move the user
-asked for on 2026-11-04. `app/services/*.py` went into the eight category folders above. `specs/`,
+`D:/logtest`, `D:/mockup-logs`. **Paths are not moved to tidy up** beyond the two moves the user
+asked for. On 2026-11-30 (`docs/specs/store_split.md`, ADR-007) `store/db.py` kept only opening a case
+and its schema: its event reads went to `case/event_queries.py`, the attack graph and risk to
+`case/graph_queries.py`, the suggestions to `findings/finding_queries.py`, and
+`findings/findings_index.py` became `case/findings_index.py` - a commit or measurement before that
+date saying `db.build_graph`, `db.list_raw`, `db.collapsed_findings` means the same function there.
+The first, on 2026-11-04: `app/services/*.py` went into the eight category folders above. `specs/`,
 `figma-export/` and the PDFs went from the root into `docs/`. Every path in the docs, specs,
 skills, agents, tests and code comments was rewritten with it. Commit
 messages before that date still say `app/services/<module>.py` and `specs/...`. Each module kept its
-name, so find it in the table above. Read `specs/...` as `docs/specs/...`. A gotcha that names a bare module (`decode.py`, `db.build_graph()`) means the
-same module. A new service module goes in the folder of its category. A module in one folder imports
+name, so find it in the table above. Read `specs/...` as `docs/specs/...`. A gotcha that names a bare module (`decode.py`, `graph_queries.build_graph()`) means the
+same module. **`store/` is the bottom layer**: it opens a case and states its schema; a query that
+reads a case for a screen or a decision goes in `case/` or `findings/`, never in `db.py`. A new service module goes in the folder of its category. A module in one folder imports
 a module in another with `from ..store import db`, and one in its own folder with `from . import x`.
 Code outside `services/` imports `from app.services.store import db`, never
 `from app.services import db`, because `app/services` holds only the folders.
@@ -352,7 +359,7 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #29 Every rule carries Sigma + ADS metadata; status is earned (no rule is `stable`); `tests/check_rule_meta.py`.
 - #35 Intel feeds may be STIX 2.1 bundles; only pure IP-equality indicators are taken.
 - #57 Behaviour profiles (`profiles.py`): per-source and per-account facts in SQL at ingest, ranked against the same evidence (none under 20), windows `[t, t+W]` for 1/10/60 min, n/a not 0; never a finding. ESXi logs one failed PAM attempt twice (pam_unix + sshd): only the sshd line is auth_failed (fixed, R2000 35->32 on auth.log).
-- #56 A rule only answers "known attack pattern?" (layer B); event type is layer A, context facts layer C (`db.list_raw`). R1000-R1004 / R2001 / R3000 / R3006 left the rule set (metadata `deprecated`); R2008 login-after-brute-force, R2009 measured spray; R2005 renamed (branch `rules-layers`). Parity needs the intel feeds or R3003-R3006 read 0.
+- #56 A rule only answers "known attack pattern?" (layer B); event type is layer A, context facts layer C (`event_queries.list_raw`). R1000-R1004 / R2001 / R3000 / R3006 left the rule set (metadata `deprecated`); R2008 login-after-brute-force, R2009 measured spray; R2005 renamed (branch `rules-layers`). Parity needs the intel feeds or R3003-R3006 read 0.
 
 **Findings, review and workflow** (`review.py`, `lifecycle.py`, `confidence.py`, `finding_ids.py`, `related.py`)
 - #19 Review state lives outside the case DuckDB, append-only, keyed by the collapsed finding `rid|srcip|username`.
@@ -390,8 +397,8 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #71 Every suggestion is reviewed by the AI itself, no cap (the user's requirement): the case is ready after the rules and the review runs on in the background (`triage.enqueue`, one worker, resumed at start-up), every rule first, a failed batch retried then sent one by one, what is left listed with "Review again" (`POST /ai-review`); batch size measured (`TRIAGE_BATCH`).
 - #64 The AI reviews every suggestion while the case is processed (`triage.py`; since #71 after it is ready): facts computed in SQL (a destination's popularity among internal hosts, the rule's documented false positives), a schema, an address check; advice under each suggestion, kept on the review line; the Upload page counts the suggestions reviewed; `TRIAGE_ENABLED=0` in every rule check and in dev.
 - #5 Groq's output-token limits and the measured sweeps (events 15, max_tokens 950); schema key order is the priority list. Groq only - not the local model. The narrative's (retired, #86).
-- #10 The attack graph is SQL (`db.build_graph()`), not AI - don't hand it back to the model. Since 2026-10-28 it, its risk ranking and the attack timeline (case and project) take only the confirmed groups (`keys=`, `case_views.decided`) and stay empty until every suggestion is decided - MCP's `get_attack_graph` / `get_risk_ranking` too (`case_views.attack_path`); keys go in as one JSON string (a bound list cost 0.43 s a query).
-- #80 An edge goes to the computer that logged the event (`coalesce(dstip, hostname, username)`), the account on the edge (`accounts`); an address is drawn as its host when that host's Sysmon 3 or its `NAME$` sign-in / TGT ties it to one computer only (`db._host_addresses`); a loopback source stays an address.
+- #10 The attack graph is SQL (`graph_queries.build_graph()`), not AI - don't hand it back to the model. Since 2026-10-28 it, its risk ranking and the attack timeline (case and project) take only the confirmed groups (`keys=`, `case_views.decided`) and stay empty until every suggestion is decided - MCP's `get_attack_graph` / `get_risk_ranking` too (`case_views.attack_path`); keys go in as one JSON string (a bound list cost 0.43 s a query).
+- #80 An edge goes to the computer that logged the event (`coalesce(dstip, hostname, username)`), the account on the edge (`accounts`); an address is drawn as its host when that host's Sysmon 3 or its `NAME$` sign-in / TGT ties it to one computer only (`graph_queries._host_addresses`); a loopback source stays an address.
 - #13 Every wrong narrative was missing input, never reasoning: compute the discriminating fact in SQL and hand it over; prompt hardening was measured to do nothing.
 - #36 VERIS 1.4 classification is computed (the export); it was handed to the retired narrative (#86).
 - #37 The narrative was decoded inside a per-case JSON schema and grounding-checked (retired, #86); every query feeding a prompt needs a total `ORDER BY` tiebreak; citations `F<n>` - the report summary checks its own the same way (#83).

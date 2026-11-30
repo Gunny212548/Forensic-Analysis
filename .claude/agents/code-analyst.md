@@ -53,8 +53,8 @@ tests/check_*.py         one check per layer (validate-changes skill)
   that SQL affects no real CSV data at all.** Whenever you map a decode
   change, list both sites or your report is incomplete.
 - **Detection logic is SQL, not Python.** Rules are `INSERT INTO findings
-  SELECT ... FROM raw_events`. So is the attack graph (`db.build_graph()`),
-  the risk ranking (`db.risk_scores()`) and the source profiles. If you are
+  SELECT ... FROM raw_events`. So is the attack graph (`graph_queries.build_graph()`),
+  the risk ranking (`graph_queries.risk_scores()`) and the source profiles. If you are
   looking for "the code that decides X", grep the SQL strings, not for
   control flow.
 - **Run read-only queries to check your reading against reality** rather than

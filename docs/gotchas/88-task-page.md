@@ -23,9 +23,9 @@ page, and a case is only an evidence file.
   logged on the host and on the DC, so the same account is on one edge in two cases, spelled
   `CORP\adm.hd` in one and `adm.hd@corp.local` in the other. The edge panel summed each case's count
   (two cases with 1 and 2 accounts, one shared: 3, not 2) and `projects.graph` kept the most severe
-  case's accounts alone. Now `db.edge_events(with_accounts=True)` and `build_graph(tally_out=True)`
-  hand out the accounts themselves, keyed by `db.account_key`, and the task joins them; the label is
-  rebuilt from the joined set (`db.accounts_label`). Within one case the panel now counts as the
+  case's accounts alone. Now `graph_queries.edge_events(with_accounts=True)` and `build_graph(tally_out=True)`
+  hand out the accounts themselves, keyed by `graph_queries.account_key`, and the task joins them; the label is
+  rebuilt from the joined set (`graph_queries.accounts_label`). Within one case the panel now counts as the
   graph does too: spellings are one account, and the edge's own target is not one of them.
 - `GET /cases/{id}/flow`, `/graph` and `/graph/edge` stay for MCP and the checks; the UI no longer calls them.
 
@@ -36,8 +36,8 @@ page, and a case is only an evidence file.
   scroll target. Decisions still go to the case (`POST /cases/{id}/review`), and a bulk accept is one
   `/review/batch` per case - the review log stays per case (#19, #31).
 - **The task timeline pages by sort keys, not rows.** `task_views.events` takes `(ts, row_id[, rid])` of
-  each case's first `offset + limit` rows (`db.time_keys`), merges them, and only then reads the page's
-  rows (`db.events_by_id` / `db.finding_lines`). Reading full rows for every case to offset 60,000 would
+  each case's first `offset + limit` rows (`finding_queries.time_keys`), merges them, and only then reads the page's
+  rows (`event_queries.events_by_id` / `finding_queries.finding_lines`). Reading full rows for every case to offset 60,000 would
   compute the layer C facts of 60,000 rows per page. Ties: the older upload, then the row.
 - **A task edge names its finding groups as `refs: [{case_id, key}]`** (`projects.graph`), not `keys`:
   the Explore panel matches them against `GET .../projects/{pj}/findings`.

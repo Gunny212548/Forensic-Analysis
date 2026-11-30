@@ -1,7 +1,7 @@
 # Gotcha #16
 
 **16. Risk ranking needs diminishing returns, or it just ranks by volume.**
-`db.risk_scores()` accumulates finding severity per entity (source,
+`graph_queries.risk_scores()` accumulates finding severity per entity (source,
 destination, account) the way modern SIEM risk-based alerting does, because
 "which rule fired" does not answer "where do I look first" in a case with
 25,579 findings. A flat `sum(lvl)` ranked a scanned host with three noisy

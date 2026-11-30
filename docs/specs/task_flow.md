@@ -37,7 +37,7 @@ The question, Open / Closed, rename, close / reopen and delete stay in the task'
 1. **Cases** - the task page's current case list (`CasesPanel`); a row opens the evidence panel (the
    Ingest step's components: `Mapping`, `Evidence`, `Period`, `Reprocess`, `DeleteCase`, the exports).
 2. **Timeline** - new `GET /api/companies/{co}/projects/{pj}/events?order=time&since=&until=&limit=&offset=`:
-   each case's DuckDB is read with the same window and order (`db.list_raw` / `list_findings`, one
+   each case's DuckDB is read with the same window and order (`event_queries.list_raw` / `list_findings`, one
    connection at a time) and the pages merged by time in Python, every row naming its case and file.
    Paging deep by offset reads `offset + limit` rows from every case, so the screen pages by **time
    window** (the existing since / until) and keeps offsets small. Times are GMT+7 everywhere (#21).
@@ -88,7 +88,7 @@ merged, deployed on 8091 and pushed (2026-11-30). Design and traps: gotcha #88.
 
 Done:
 - Backend: `app/services/case/task_views.py` (findings, events, edge_story), `case_flow.build_task`,
-  `db.time_keys` / `db.finding_lines`, `projects.graph` edges carry `refs`; routes
+  `finding_queries.time_keys` / `finding_queries.finding_lines`, `projects.graph` edges carry `refs`; routes
   `GET .../projects/{pj}/flow | findings | events | graph/edge` in `routers/companies.py`.
   `tests/check_projects.py` has 12 new checks - PROJECTS OK.
 - Frontend: `pages/TaskPage.jsx`, `components/EvidencePanel.jsx`; `ReviewPanel` / `EventsTable` /
@@ -114,7 +114,7 @@ Next:
    the attention links** (every Overview link to a case now goes straight to its task, `caseLinker`).
    And **an edge's accounts joined over its cases** (the user: "แก้เลย"): the panel summed each
    case's count and the edge kept the most severe case's accounts alone; now one account however
-   many cases saw it or however it is spelled (`db.account_key`). All three on this branch, not
+   many cases saw it or however it is spelled (`graph_queries.account_key`). All three on this branch, not
    committed; checks ingest / projects / workflow / case_flow pass on the host (windows_rules' 3
    SigmaHQ-4688 FAILs are the host's - no `/opt/sigma` - and fail the same on the code before).
 5. Then Manage LLM (`docs/specs/manage_llm.md`).

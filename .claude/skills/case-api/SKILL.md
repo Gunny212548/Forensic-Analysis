@@ -135,7 +135,7 @@ GET  /api/cases/{id}/attack-layer            ATT&CK Navigator layer (format 4.5)
                                              download; 409 unless ready
 GET  /api/rules[/{rid}]                      rule metadata: Sigma fields + ADS
                                              documentation (rule_meta.py)
-GET  /api/cases/{id}/graph                   the Attack path step: db.build_graph +
+GET  /api/cases/{id}/graph                   the Attack path step: graph_queries.build_graph +
                                              risk_scores of the confirmed groups;
                                              empty, with `undecided`, until every
                                              suggestion is decided (gotcha #10);
@@ -145,7 +145,7 @@ GET  /api/cases/{id}/graph                   the Attack path step: db.build_grap
 GET  /api/cases/{id}/graph/edge?src=&dst=    what happened on one edge (the Explore
                                              panel): `summary` by kind of event in the
                                              order each first happened, `total` distinct
-                                             events (db.edge_events) - no event list (the
+                                             events (graph_queries.edge_events) - no event list (the
                                              user, 2026-11-23); confirmed groups only,
                                              `undecided` as /graph
                                              (/analyze and /analysis - the narrative -

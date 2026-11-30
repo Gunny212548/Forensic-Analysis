@@ -1,7 +1,7 @@
 # Gotcha #10
 
 **10. The attack graph is SQL, not AI — don't hand it back to the model.**
-`db.build_graph()` derives it from `findings` joined to `raw_events`:
+`graph_queries.build_graph()` derives it from `findings` joined to `raw_events`:
 `srcip → coalesce(dstip, username)`, grouped per pair, rules merged into one
 edge, MITRE IDs unioned, sorted by severity then volume. The graph is not
 interpretation — every field an edge needs is already in the findings table,
@@ -26,6 +26,6 @@ the risk ranking beside it (case, project and the narrative's) take `keys=` - th
 groups accepted or modified (`case_views.decided`) - and `/graph` returns nothing, with
 `undecided`, while a suggestion is not decided. Before, the Attack path step drew every
 suggestion, rejected ones included. The keys go in as one JSON string into a temp table
-(`db._kept_sql`): binding the Python list cost 0.43 s a query on a 24,791-finding case with
+(`graph_queries._kept_sql`): binding the Python list cost 0.43 s a query on a 24,791-finding case with
 526 keys (DuckDB 1.5.6), the JSON 0.01 s. The Overview's Top affected and the MCP tools still
 rank every finding.
