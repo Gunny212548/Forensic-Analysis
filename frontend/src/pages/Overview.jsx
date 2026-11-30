@@ -178,7 +178,7 @@ function CustomerDashboard({ companyId }) {
   const todo = [
     { n: t.critical_undecided, label: 'critical findings not decided',
       href: `#/findings/severity=critical&decision=Unreviewed${scope}` },
-    { n: t.failed_cases, label: 'cases failed', href: data.failed_case ? caseHref(data.failed_case) : '#/tasks' },
+    { n: t.failed_cases, label: 'evidence failed', href: data.failed_case ? caseHref(data.failed_case) : '#/tasks' },
     { n: data.attention.length, label: 'evidence problems',
       href: data.attention.length ? caseHref(data.attention[0].case_id) : '#/tasks' },
   ].filter((x) => x.n > 0)
@@ -245,7 +245,7 @@ function CustomerDashboard({ companyId }) {
                   title="Investigations of this customer not closed yet" />
         <StatTile icon="shield-alert" tone={t.unreviewed ? SEV_TONE[highest] || 'muted' : 'ok'}
                   value={fmtNum(t.unreviewed)} label="To review"
-                  title="Suggestions the analyst has not decided yet, in every case" />
+                  title="Suggestions the analyst has not decided yet, in all the evidence" />
         <StatTile icon="findings" tone={t.confirmed ? 'danger' : 'muted'} value={fmtNum(t.confirmed)}
                   label="Confirmed attack events"
                   title="Suggestions the analyst accepted (or accepted with a change) as part of an attack" />
@@ -509,7 +509,7 @@ function ByProject({ companyId, rows, unfiled, areas }) {
           <table className="ui-rows">
             <thead>
               <tr><th>#</th><th>Task</th><th>Status</th><th>Not decided</th><th>Highest not decided</th>
-                <th>Cases</th><th>Evidence</th></tr>
+                <th>Evidence</th><th>Log sources</th></tr>
             </thead>
             <tbody>
               {rows.map((p, i) => {
@@ -522,7 +522,7 @@ function ByProject({ companyId, rows, unfiled, areas }) {
                         <a className="table-link" href={`#/tasks/${companyId}/${p.project_id}`}>{p.name}</a>
                       </div>
                       <div className="ui-sub">
-                        {parts.length ? parts.join(' · ') : p.cases ? 'Nothing suggested' : 'No case uploaded'}
+                        {parts.length ? parts.join(' · ') : p.cases ? 'Nothing suggested' : 'No evidence uploaded'}
                       </div>
                     </td>
                     <td>
@@ -622,7 +622,7 @@ function Coverage({ rows, attention, caseHref }) {
                     )}
                   </td>
                   {r.product === null ? (
-                    <td colSpan={5} className="muted">{r.cases ? 'Nothing read yet' : 'No case uploaded'}</td>
+                    <td colSpan={5} className="muted">{r.cases ? 'Nothing read yet' : 'No evidence uploaded'}</td>
                   ) : (
                     <>
                       <td>{r.product_name}</td>
@@ -665,7 +665,7 @@ function Tactics({ tactics }) {
   const reached = tactics.filter((t) => t.suggestions).length
   return (
     <Section icon="lateral-movement" tone={reached ? 'danger' : 'muted'} title="ATT&CK tactics reached"
-             sub="Suggestions per tactic, every case in scope - one suggestion can reach more than one">
+             sub="Suggestions per tactic, all evidence in scope - one suggestion can reach more than one">
       <div className="ov-tactics" role="list">
         {tactics.map((t) => (
           <div key={t.id} role="listitem" className={`ov-tactic${t.suggestions ? ' ov-tactic-on' : ''}`}
@@ -863,7 +863,7 @@ function TopAffected({ entities }) {
                 </>
               )}
             </div>
-            <span className="muted">{e.cases} {e.cases === 1 ? 'case' : 'cases'}</span>
+            <span className="muted">{e.cases} {e.cases === 1 ? 'evidence item' : 'evidence items'}</span>
           </div>
         ))}
       </div>
@@ -951,7 +951,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
             {/* No mean time to contain since 2026-10-27: nothing on screen contains a
                 finding any more (the Respond step went, gotcha #54). A case is open while a
                 suggestion in it is not decided. */}
-            <TotalRow label="Open cases" title="cases with a suggestion not decided yet">{fmtNum(t.open_cases)}</TotalRow>
+            <TotalRow label="Evidence to review" title="evidence items with a suggestion not decided yet">{fmtNum(t.open_cases)}</TotalRow>
             <TotalRow label="Files processed">{fmtNum(t.ready)} / {fmtNum(t.cases)}</TotalRow>
           </BigTotal>
         }
@@ -970,7 +970,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
           <section aria-label="Detection areas">
             <div className="area-title">
               <h2 className="section-h">Detection areas</h2>
-              <span className="muted">every suggestion, as each case counts it · trend of suggestions first seen per day of event time</span>
+              <span className="muted">every suggestion, as each evidence item counts it · trend of suggestions first seen per day of event time</span>
             </div>
             <div className="ui-area-grid">
               {data.areas.map((a) => (
@@ -984,7 +984,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
           <div className="ov-row">
             <div className="panel ov-panel">
               <h2>Severity breakdown</h2>
-              <div className="ui-section-sub">{fmtNum(sevAll)} findings by Sigma level, every case in scope</div>
+              <div className="ui-section-sub">{fmtNum(sevAll)} findings by Sigma level, all evidence in scope</div>
               <SeverityBreakdown counts={sevTotals} total={sevAll} />
             </div>
             <TopAffected entities={data.top_entities} />

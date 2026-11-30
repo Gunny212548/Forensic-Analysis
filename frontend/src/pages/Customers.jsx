@@ -53,7 +53,7 @@ export default function Customers() {
           <h1>Customers</h1>
           <div className="subtitle">
             <span className="live-dot" /> {data.accounts} customer {data.accounts === 1 ? 'account' : 'accounts'},
-            case load per account
+            evidence per account
           </div>
         </div>
         <div className="actions">
@@ -63,18 +63,18 @@ export default function Customers() {
         </div>
       </div>
 
-      <div className="ui-stat-grid" aria-label="Case load">
+      <div className="ui-stat-grid" aria-label="Evidence load">
         <StatTile icon="customers" tone="info" value={fmtNum(data.accounts)} label="Customers" />
-        <StatTile icon="cases" tone="muted" value={fmtNum(data.total_cases)} label="Cases" />
-        <StatTile icon="findings" tone={open ? 'danger' : 'ok'} value={fmtNum(open)} label="Open cases" />
-        <StatTile icon="check" tone="ok" value={fmtNum(decided)} label="Decided cases" />
+        <StatTile icon="cases" tone="muted" value={fmtNum(data.total_cases)} label="Evidence" />
+        <StatTile icon="findings" tone={open ? 'danger' : 'ok'} value={fmtNum(open)} label="Evidence to review" />
+        <StatTile icon="check" tone="ok" value={fmtNum(decided)} label="Evidence decided" />
       </div>
 
       <div className="panel">
         <h2>
           Customers{' '}
           <span className="muted mono cust-count">
-            {data.accounts} accounts, {data.total_cases} cases total
+            {data.accounts} accounts, {data.total_cases} evidence items total
           </span>
         </h2>
         <div className="table-scroll">
@@ -82,7 +82,7 @@ export default function Customers() {
             <thead>
               <tr>
                 <th>Customer</th>
-                <th>Open cases</th>
+                <th>Evidence to review</th>
                 <th>Decided</th>
                 <th>Highest open severity</th>
                 <th>Last activity</th>
@@ -127,7 +127,7 @@ export default function Customers() {
                           no store of its own to delete. */}
                       {c.company_id && (
                         <button type="button" className="secondary danger-outline" disabled={!can('customer:delete')}
-                                title={why('customer:delete') || `Delete ${c.name} and every case it holds`}
+                                title={why('customer:delete') || `Delete ${c.name} and all its evidence`}
                                 aria-expanded={deleting === c.company_id}
                                 onClick={() => setDeleting(deleting === c.company_id ? null : c.company_id)}>
                           Delete
@@ -145,10 +145,10 @@ export default function Customers() {
           </table>
         </div>
         <div className="field-hint cust-note">
-          A case is Open while any suggestion in it is not decided yet, and Decided once the analyst has
+          Evidence is to review while any suggestion in it is not decided yet, and decided once the analyst has
           decided every one. Only a task is Closed - on its own page, when the investigation ends.
           Highest open severity is the worst suggestion
-          not decided. Cases still processing or failed count only towards the total. Last activity is the latest upload or review decision.
+          not decided. Evidence still processing or failed counts only towards the total. Last activity is the latest upload or review decision.
         </div>
       </div>
     </section>

@@ -426,6 +426,12 @@ one; update that table whenever a step changes.
   customer and the task from the first file; "+ Add evidence" on a task's page adds more. The Upload page is
   gone (`#/upload` -> `#/tasks/new`). URLs, API fields and code still say project. A customer is added only in
   that panel; every new case is in a project (gotcha #75).
+- **A case is called "Evidence" on screen** (the user, 2026-11-30, after looking at how the work runs):
+  one uploaded file is one *evidence item*, as SP 800-86 / ACPO and `case_flow_design.md` D6 say, and in
+  forensic practice "case" means the whole investigation - which is the Task here. The task's first step,
+  the Dashboard / Customers / Tasks counts ("Evidence to review", "Evidence decided"; the figures
+  unchanged), the evidence panel and the API's error texts say evidence; the Dashboard's old Evidence
+  column is "Log sources". URLs, API fields, `case_id`, `services/case/` and the code still say case.
 - Uploads up to 10 GB measured after decompression, `.gz` / `.zip` (a zip is one case);
   the resumable upload (IAI-24) is not built.
 - **The analyst decides; the system and the AI only suggest** (gotchas #72, #73). The status

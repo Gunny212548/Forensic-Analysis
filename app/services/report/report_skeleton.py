@@ -48,7 +48,7 @@ TAGS: dict[str, str] = {
     "period_from": "the first event of all evidence",
     "period_to": "the last event of all evidence",
     "evidence_count": "evidence files",
-    "case_count": "cases (uploads) in the project",
+    "case_count": "evidence items (uploads) in the task",
     "evidence": "rows: e.name, e.product, e.first, e.last, e.silent_days, e.size, e.sha256, "
                 "e.sha256_short, e.read_as, e.rows_read, e.rows_not_read, e.verified, e.received, e.received_by",
     "standards": "rows: s.name, s.used_for",
