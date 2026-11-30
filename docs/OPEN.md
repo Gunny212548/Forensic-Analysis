@@ -32,17 +32,15 @@ spec it belongs to.
 
 ## Known defects, not fixed
 
-- From the UX walk of 2026-11-04 (round 2), not re-checked since the task page (gotcha #88)
-  replaced the case and Upload pages:
-  - "Modified" asks for nothing.
-  - A decided card moves down the list.
-  - A reject reason's code shows raw.
-  - There is no reason that means "authorized / benign".
-  - An analyst sees a Settings page that only says "needs Admin", and cannot change their own
-    password.
-  - The Findings page has duplicate filters (tiles and selects).
-  - A narrow screen cuts "Settings" off the top menu.
-  - The Dashboard took minutes on a 5,611-case store and blocked other requests.
+- **The Dashboard's cold build** (gotcha #94): after a restart or a deploy every case is cold.
+  That is about 0.3 s per evidence item (43-65 s for 200; about 30 min for 5,611), and the
+  Tasks list is cold too (29 s for 200). The upload cascade was fixed on 2026-11-30.
+  - Options: warm the caches in a thread at start-up, keep each case's facts on disk, or compute
+    `collapsed_findings` once per case and reuse one connection.
+  - The user decides, because it is memory and CPU on this PC.
+- **A narrow screen**: the sidebar is a fixed 232 px, so a phone-width page has little room
+  left. The old "top menu cuts Settings" is gone with the sidebar. Not urgent, since this is a
+  desktop tool.
 
 ## Ideas, not designed
 

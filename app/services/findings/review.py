@@ -36,7 +36,11 @@ ACTIONS = {
 }
 
 # FR-4.6: a rejection must carry a structured reason, not free text alone.
+# The first is the common case: the activity happened as detected and was authorised or
+# harmless - a benign true positive (docs/STANDARDS.md step 14; the UX walk of 2026-11-04
+# found no reason that said so, 2026-11-30).
 REASON_CODES = {
+    "benign_true_positive": "Authorised or harmless (benign true positive)",
     "insufficient_evidence": "Insufficient evidence",
     "misinterpretation": "Misinterpretation",
     "better_technique": "A better-matching technique exists",

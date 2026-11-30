@@ -14,6 +14,11 @@ The routers are `app/routers/*.py`; the session middleware is in `app/main.py`. 
 **A new route is a plain `def` unless it awaits something** (gotcha #87): an `async def` that does DuckDB or file work holds the event loop and every other request. In a `def` route, a read-check-write needs the lock that guards that state (`storage.CREATE_LOCK`, `storage.case_lock`, `PROJECT_LOCK`) - the thread pool runs routes side by side.
 
 ```
+POST /api/auth/password                      the account's own password: {current, new}; a
+                                             wrong current one is 403 and counts against the
+                                             sign-in throttle (429); this session re-issued,
+                                             others end; `password_changed` in both logs;
+                                             in SELF_API (2026-11-30). /me says has_password
 POST /api/auth/login | logout, GET /me        session cookie (see *Login* below);
 GET  /api/auth/google/start | callback       Sign in with Google (gotcha #82), open
                                              without a session, answer with redirects;

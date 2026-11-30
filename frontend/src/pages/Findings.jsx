@@ -170,9 +170,11 @@ export default function Findings({ param }) {
               ))}
             </select>
           )}
-          <select value={decision} onChange={pick(setDecision)} aria-label="Decision">
+          {/* Severity and "Not decided" are the tiles above (the user, 2026-11-30: no filter twice);
+              this list holds only the decisions no tile offers. */}
+          <select value={decision === 'Unreviewed' ? '' : decision} onChange={pick(setDecision)} aria-label="Decision">
             <option value="">Any decision</option>
-            {DECISIONS.map(([d, label]) => (
+            {DECISIONS.filter(([d]) => d !== 'Unreviewed').map(([d, label]) => (
               <option value={d} key={d}>
                 {label}
               </option>
@@ -183,14 +185,6 @@ export default function Findings({ param }) {
             {(data.areas || []).map((a) => (
               <option value={a.id} key={a.id}>
                 {a.name}
-              </option>
-            ))}
-          </select>
-          <select value={severity} onChange={pick(setSeverity)} aria-label="Severity">
-            <option value="">Any severity</option>
-            {SEVERITIES.map((s) => (
-              <option value={s} key={s}>
-                {LEVEL_EN[s]}
               </option>
             ))}
           </select>

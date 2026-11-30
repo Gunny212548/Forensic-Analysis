@@ -55,6 +55,20 @@ export async function logout() {
   await fetch('/api/auth/logout', { method: 'POST' })
 }
 
+/** The signed-in account changes its own password; returns the account (the session is
+ *  re-issued, other sessions end). Not through jsonOrThrow: a 403 is a wrong current
+ *  password, not a lost session. */
+export async function changePassword(current, next) {
+  const resp = await fetch('/api/auth/password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ current, new: next }),
+  })
+  const body = await resp.json().catch(() => null)
+  if (!resp.ok) throw new Error((body && body.detail) || 'Could not change the password')
+  return body
+}
+
 /** Everything the Overview page shows, aggregated server-side over all cases
  *  (app/services/case/overview.py). */
 /** All customers, or one customer's store when `companyId` is given - and one

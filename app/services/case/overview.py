@@ -69,12 +69,13 @@ def bucket(sev: dict | None) -> str | None:
 
 def _case_facts(case_id: str) -> dict:
     """Techniques, review backlog and top entities for one ready case."""
-    # The id registry is in the stamp: "findings created per day" reads it, and
-    # it changes when ids are first handed out to a case that predates them.
-    company_id = storage.case_company(case_id)
+    # This case's own id entries are in the stamp: "findings created per day" reads them,
+    # and they change when ids are first handed out to a case that predates them. Not the
+    # customer's whole registry file: every upload of the customer appends to it, and that
+    # made every case of the customer cold again (one upload, 51 cases: 16.7 s; 2026-11-30).
+    reg = finding_ids.created(case_id)
     stamp = filestamp.of(db.db_path(case_id), review.review_path(case_id),
-                         custody.custody_path(case_id),
-                         *([finding_ids.registry_path(company_id)] if company_id else []))
+                         custody.custody_path(case_id)) + (finding_ids.stamp(case_id),)
     with _lock:
         hit = _cache.get(case_id)
         if hit and hit[0] == stamp:
@@ -179,8 +180,7 @@ def _case_facts(case_id: str) -> dict:
     review_issue = None if rv.get("intact", True) else f"decision history: {rv.get('problem')}"
 
     # When each workflow finding was created (registry) and mean time to contain:
-    # created -> Contained, true positives only (lifecycle.summary).
-    reg = finding_ids.created(case_id)
+    # created -> Contained, true positives only (lifecycle.summary). `reg` is read above, for the stamp.
     created = []
     summ_in = []
     for f in collapsed:

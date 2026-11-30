@@ -452,6 +452,7 @@
   .sidebar-user-name { font-weight: 600; font-size: 12.5px; overflow-wrap: anywhere; }
   .sidebar-user-role { color: var(--muted); font-size: 11px; text-transform: capitalize; margin-top: 1px; }
   .sidebar-user .link-button { margin-top: 6px; }
+  .sidebar-user .sidebar-password { display: block; }
   .link-button {
     all: unset; cursor: pointer; font-size: 11px; color: var(--muted);
   }
@@ -1364,3 +1365,7 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
 .llm-sheet input.mono { font-family: var(--mono); font-size: 12.5px; }
 .llm-sheet .up-body > .status-line, .llm-sheet .up-body > .llm-remote { margin-top: 12px; }
 .llm-page .ov-table td { vertical-align: top; }
+
+/* Change password (pages/Password.jsx, 2026-11-30). */
+.pw-form { display: grid; gap: 8px; max-width: 360px; }
+.pw-form label { font-size: 12px; color: var(--muted); margin-top: 4px; }
