@@ -96,7 +96,7 @@ app.include_router(llm_router.router)
 PUBLIC_API = {"/api/health", "/api/auth/login", "/api/auth/config",
               "/api/auth/google/start", "/api/auth/google/callback"}
 # What a signed-in account may call whatever its role: who it is, and signing out.
-SELF_API = {"/api/auth/me", "/api/auth/logout"}
+SELF_API = {"/api/auth/me", "/api/auth/logout", "/api/auth/password"}
 
 
 @app.middleware("http")

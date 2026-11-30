@@ -22,7 +22,7 @@ from pathlib import Path
 from ... import config
 from . import lifecycle
 from . import finding_queries
-from ..store import custody, hashchain, storage
+from ..store import custody, filestamp, hashchain, storage
 
 _lock = threading.Lock()
 
@@ -38,25 +38,48 @@ def registry_path(company_id: str) -> Path:
     return storage.customer_dir(company_id) / "findings" / "ids.jsonl"
 
 
-def lookup(case_id: str) -> dict[str, str]:
-    """{finding_key: id} for the case; reads only, assigns nothing."""
+# The registry's "assigned" lines, by case, parsed once per change of the file: the Dashboard
+# asks it for every case, and reading the whole customer registry per case was O(cases x lines).
+_index: dict[str, tuple[tuple, dict[str, list[dict]]]] = {}
+_index_lock = threading.Lock()
+
+
+def _assigned(case_id: str) -> list[dict]:
+    """The registry's `assigned` entries of one case, oldest first."""
     company_id = storage.case_company(case_id)
     if not company_id:
-        return {}
+        return []
     path = registry_path(company_id)
-    return {e["finding_key"]: e["fd"] for e in hashchain.entries(path)
-            if e.get("case_id") == case_id and e.get("action") == "assigned"}
+    stamp = filestamp.of(path)
+    with _index_lock:
+        hit = _index.get(company_id)
+    if not hit or hit[0] != stamp:
+        by_case: dict[str, list[dict]] = {}
+        for e in hashchain.entries(path):
+            if e.get("action") == "assigned":
+                by_case.setdefault(e.get("case_id"), []).append(e)
+        hit = (stamp, by_case)
+        with _index_lock:
+            _index[company_id] = hit
+    return hit[1].get(case_id, [])
+
+
+def stamp(case_id: str) -> tuple:
+    """A fingerprint of this case's ids for a cache: changes only when the case's own ids
+    do. The customer's registry file grows with every upload of the customer, so stamping a
+    per-case cache on the file made every case of the customer cold again (2026-11-30)."""
+    return tuple((e.get("finding_key"), e.get("fd"), e.get("ts")) for e in _assigned(case_id))
+
+
+def lookup(case_id: str) -> dict[str, str]:
+    """{finding_key: id} for the case; reads only, assigns nothing."""
+    return {e["finding_key"]: e["fd"] for e in _assigned(case_id)}
 
 
 def created(case_id: str) -> dict[str, str]:
     """{finding_key: when the finding was given its id (UTC ISO)} - the moment it
     entered the workflow, as recorded in the hash-chained registry."""
-    company_id = storage.case_company(case_id)
-    if not company_id:
-        return {}
-    path = registry_path(company_id)
-    return {e["finding_key"]: e["ts"] for e in hashchain.entries(path)
-            if e.get("case_id") == case_id and e.get("action") == "assigned" and e.get("ts")}
+    return {e["finding_key"]: e["ts"] for e in _assigned(case_id) if e.get("ts")}
 
 
 def ensure(case_id: str, manifest: dict | None = None, findings: list[dict] | None = None) -> dict[str, str]:

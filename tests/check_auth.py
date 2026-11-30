@@ -179,6 +179,36 @@ def main() -> int:
         log.write_text("\n".join(raw) + "\n", encoding="utf-8")
         check(not hashchain.verify(log)["intact"], "an edited line is detected")
 
+        print("an account changes its own password (2026-11-30)")
+        auth.throttle.reset()
+        check(login(c, BOB, PW_B).status_code == 200, "Bob signs in")
+        other = TestClient(app)
+        check(login(other, BOB, PW_B).status_code == 200, "and in a second browser")
+        check(c.get("/api/auth/me").json().get("has_password") is True, "/me says he has a password to change")
+        pw = lambda cur, new: c.post("/api/auth/password", json={"current": cur, "new": new})
+        check(pw("not-his-password", "bob-a-new-password").status_code == 403, "a wrong current password -> 403")
+        check(pw(PW_B, "short").status_code == 400, "a new password under 10 characters -> 400")
+        r = pw(PW_B, "bob-a-new-password")
+        check(r.status_code == 200 and r.json().get("email") == BOB, f"the right one -> 200 ({r.status_code})")
+        check(c.get("/api/auth/me").status_code == 200, "this session stays signed in (its cookie re-issued)")
+        check(other.get("/api/auth/me").status_code == 401, "the other session is signed out")
+        check(login(other, BOB, PW_B).status_code == 401 and login(other, BOB, "bob-a-new-password").status_code == 200,
+              "the old password no longer signs in, the new one does")
+        acc = hashchain.entries(auth.accounts_audit_path())
+        check(any(e.get("event") == "password_changed" and e.get("account") == BOB and e.get("actor") == BOB
+                  for e in acc), "the change is in the hash-chained account log, by the account itself")
+        check("bob-a-new-password" not in auth.accounts_audit_path().read_text(encoding="utf-8"),
+              "no password in the account log")
+        auth.throttle.reset()
+        for _ in range(5):
+            pw("still-not-his", "bob-another-password-1")
+        check(pw("bob-a-new-password", "bob-another-password-1").status_code == 429,
+              "wrong current passwords count against the sign-in throttle - no way around it")
+        auth.throttle.reset()
+        c.post("/api/auth/logout")
+        check(c.post("/api/auth/password", json={"current": "x", "new": "y" * 12}).status_code == 401,
+              "signed out: 401")
+
     print(f"\n{'FAILED: ' + str(len(FAILED)) if FAILED else 'all checks passed'}")
     return 1 if FAILED else 0
 
