@@ -1,8 +1,8 @@
 # Gotcha #48
 
 **48. Work is queued, durable and bounded, and a manifest is written atomically
-(2026-10-19; `docs/adr/ADR-001`, `ADR-002`, branch `arch/atomic-manifest`, pushed,
-not merged to main).** Found by reading the code, then reproduced:
+(2026-10-19; `docs/adr/ADR-001`, `ADR-002`, branch `arch/atomic-manifest`; merged
+into main since).** Found by reading the code, then reproduced:
 - Uploads ran their pipeline in unbounded `BackgroundTasks` threads, and a restart left
   a case `processing` forever (nothing recovered it; only the analysis job had a stale
   rule). `storage.update_case` was load-modify-save with no lock and one shared

@@ -9,8 +9,8 @@ log file (syslog/auth.log style text, CSV firewall exports, JSON), the app's
 own decoder + rule engine extracts structured fields and flags
 security-relevant events with MITRE ATT&CK technique IDs. The attack timeline
 and graph are then built in SQL from the findings the analyst confirmed, once every
-suggestion is decided (gotcha #10). An LLM (a local Ollama model since
-2026-10-12; Groq before) explains every suggestion and drafts the report's Thai
+suggestion is decided (gotcha #10). An LLM (the profile made active on the LLM page - on the
+cloud since 2026-11-27, none on this PC, gotcha #93; a local Ollama 2026-10-12..11-27) explains every suggestion and drafts the report's Thai
 summary; it never decides. The case narrative it used to write was retired on
 2026-11-23 (gotcha #86).
 
@@ -27,8 +27,8 @@ events -> Attack timeline -> Attack path / graph -> Report**; the Respond step
 product has its own rules over six areas, every rule names its behaviour and the document
 saying why it is a finding, and its line comes from the case's own evidence (legitimate
 members only) or TRW - no number set on one customer applied to another. Palo Alto, Check
-Point and FortiGate (counted per session, gotcha #90) have theirs, Windows its sign-in, lateral-movement, host, beaconing and feed rules (gotchas
-#65-#70, #77, #78, `docs/specs/windows_rules.md` stories 5a-5g) and Microsoft Defender's own verdicts (gotcha #76,
+Point and FortiGate (counted per session, gotcha #90; data transfer to a rare destination, #92) have theirs, Windows its sign-in, lateral-movement, host, beaconing and feed rules (gotchas
+#65-#70, #77, #78, `docs/specs/windows_rules.md` stories 5a-5h), Linux / ESXi sshd and Entra ID their sign-in rules (one template on attempts, gotcha #91) and Microsoft Defender's own verdicts (gotcha #76,
 `docs/specs/windows_defender_rules.md` story 5f - a product's verdict is an in-house rule, any other single
 event is SigmaHQ's). **SigmaHQ's Windows rules run beside ours since 2026-10-29** (story 6,
 `docs/specs/sigma_windows.md`, gotcha #79): a pinned commit converted at image build, high / critical as
@@ -45,7 +45,7 @@ Formats exercised against real data so far: VMware ESXi `auth.log`,
 Palo Alto CSV exports, Check Point SmartLog CSV exports, Check Point Log Exporter
 records in a ManageEngine EventLog Analyzer export (gotcha #59), Windows Security and
 Sysmon event XML, .evtx, Splunk WinEventLog text and Winlogbeat / NXLog JSON (lab captures, gotcha #60), Entra ID sign-in
-CSV exports and their Azure Monitor JSON export (gotcha #39). Every file is
+CSV exports and their Azure Monitor JSON export (gotcha #39), FortiGate traffic logs (a customer's FortiGate-200F, gotcha #90). Every file is
 identified before it is read (gotcha #53, IAI-92, merged): a documented
 format is read through its profile, anything else is kept as evidence and not
 analysed - **nothing is guessed** (gotcha #7 shows what guessing columns cost).
@@ -57,6 +57,35 @@ That hit a hard limit: Wazuh has no decoder for arbitrary CSV exports, and
 even for formats it does support, real-world testing found it silently
 *missed* genuine attack events this project's own rule engine caught.
 
+
+## Working with the user
+
+The user's standing ways of working. They were kept in Claude Code's per-project memory until
+2026-11-30, when that memory was retired: the user keeps no Claude Code memory and uses llm-wiki
+instead. **What is open is `docs/OPEN.md`.**
+
+- **Reply in Thai** in chat, even to a message in English. Code, identifiers, comments and UI text
+  stay English.
+- **Every story goes requirement -> design -> branch -> test -> review -> deploy -> close.** The user
+  approves the design before code. Pushing to GitHub and moving Jira to Done happen only on the
+  user's word. Say which step you are on. Load the fullstack-dev-skills skills that match the code
+  a task touches, and say which ones.
+- **UX: the version with the least state.** No remembered choice, no automatic switching or
+  navigation. Describe it in a few lines or a small mockup and get a yes before coding. When a UX
+  phrase is vague, ask an open question instead of guessing ("Customer Profile" was guessed wrong
+  twice). The rejected designs are listed in gotcha #50.
+- **One product at a time**: finish and measure one before the next opens.
+- **A blind test stays blind.** While a rule is written or tuned, never open a blind set's generator
+  or answer key. Score the finished rule set once and report the score as it is.
+  `D:/logtest/blind-windows` is spent (gotcha #70).
+- **The working tree is shared** with other Claude sessions, which switch its branch. Run
+  `git branch --show-current` and `git status` right before each commit, merge or deploy.
+- **Line endings differ per file** (CRLF: this file, `config.py`, `cases.py`, `styles.css`; LF:
+  `main.py`, `api.js`, `App.jsx`). Text-mode rewrites and `sed -i` flip them, in either direction,
+  and heredocs lose backslashes. Use Edit, or a script written to a file that does binary I/O.
+  Check `git diff --stat` for whole-file diffs.
+- **Confidential**: the user's report template (gotcha #83) and customer files are never copied
+  into the repo or a prompt beyond what the feature sends.
 
 ## Where things live
 
@@ -119,7 +148,7 @@ rules stay in this file; the measurements, tables and how-tos are in the skills:
 | `frontend-ui` | any change under `frontend/` - the Overview's levels, look, tokens, attack graph |
 | `add-detection-rule` | writing or changing a rule (product, generic or a SigmaHQ pin) |
 | `validate-changes` | running tests, saying nothing regressed, updating the baseline, quoting a corpus figure |
-| `local-llm` | the Ollama model, its settings, cost on this PC, the benchmark |
+| `local-llm` | an Ollama profile's settings, the local model's history and benchmark |
 | `sentry-ir-console` | a Jira story, the Figma, a product decision's detail |
 
 **Subagents** (`.claude/agents/`, only when the user asks for one): code-analyst
@@ -353,7 +382,8 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #58 Ingest: question on the project (hash-chained log; off the screens since 2026-11-24, gotcha #88), provenance / declared time off the screen since 2026-10-27 (the user: too much, then not needed; `PUT /provenance` still takes them), a declared zone / clock offset applied only on re-process (`POST /reprocess`), a method record on every `processed` line, duplicates named within a customer.
 
 **AI** (`triage.py`, `llm.py`, `report_summary.py`, `veris.py`)
-- #89 The AI's model is a profile on the LLM page, like ARTEX's (admin; docs/specs/manage_llm.md): cards, one active, health from the last test / call, a side-sheet editor; a format - Ollama (native `/api/chat`), OpenAI Chat Completions or Anthropic (Messages API, the schema as a forced tool) - its base URL automatic (blank = the format's own, a pasted `/v1` or endpoint path trimmed, 2026-11-26), one model for both uses; profiles + keys in `AUTH_DIR/llm/`, a key never returned nor logged; activating one off this PC needs a confirmation (409 without); every call asks `llm_settings.active()`; no profile active = `.env`.
+- #89 The AI's model is a profile on the LLM page, like ARTEX's (admin; docs/specs/manage_llm.md): cards, one active, health from the last test / call, a side-sheet editor; a format - Ollama (native `/api/chat`), OpenAI Chat Completions or Anthropic (Messages API, the schema as a forced tool) - its base URL automatic (blank = the format's own, a pasted `/v1` or endpoint path trimmed, 2026-11-26), one model for both uses; profiles + keys in `AUTH_DIR/llm/`, a key never returned nor logged; activating one off this PC needs a confirmation (409 without); every call asks `llm_settings.active()`; no profile active = the AI off (#93).
+- #93 No AI on this PC (the user, 2026-11-27; M-D9 / M-D10): `active()` is a profile or None - none is `ai_review` `off` with the reason, Review again 409, the report without its summary; `.env` names no model (`LLM_PROVIDER` / `OLLAMA_MODEL` / `GROQ_*` not read); "Use .env" is Turn the AI off (`POST /api/llm/off`); an Ollama profile needs its URL; every profile is off this PC, so customer data leaves it whenever the AI runs.
 - #86 The case narrative (`/analyze`, `analysis.py`, `grounding.py`, MCP `get_analysis`, `bench_llm.py`) was retired on 2026-11-23: no screen showed it, it read rejected suggestions and went stale silently; the report summary replaces it. #5, #13, #36 and #37 below are its history - #13's lesson (hand the model the fact) still holds for triage.
 - #72 The AI explains and never decides (the user, 2026-10-27): no accept / reject / "likely attack" - what happened, why it fired, facts for an attack and for an ordinary cause, what is not shown, check next (Heuer ACH); log values quoted; the review line keeps only model + time; old advice replaced by Review again; one schema per suggestion (a batch-wide enum let 13 of 113 name another rule's false positive), the attack side `minItems: 1` (optional, 16 of 94 attacks came back empty); ~14 s a suggestion.
 - #71 Every suggestion is reviewed by the AI itself, no cap (the user's requirement): the case is ready after the rules and the review runs on in the background (`triage.enqueue`, one worker, resumed at start-up), every rule first, a failed batch retried then sent one by one, what is left listed with "Review again" (`POST /ai-review`); batch size measured (`TRIAGE_BATCH`).
@@ -405,20 +435,21 @@ one; update that table whenever a step changes.
 
 ## Environment / secrets
 
-**Ollama must be running on the host** (`ollama serve`, or the Ollama app) for the AI review of
-suggestions (gotcha #64) and the report summary; without it a case is still processed, with the
-reason recorded. On 2026-10-22 it was not running, and when started from a Claude Code shell it
-was later stopped for low memory - qwen3.5:9b, the 8091 container and the dev container together
-are a lot for this PC; stop the dev container when not in use. `TRIAGE_ENABLED=0` turns the AI
-review off (every rule check sets it; the dev container has it off unless `DEV_TRIAGE_ENABLED=1`).
+**No AI runs on this PC since 2026-11-27** (the user; gotcha #93). The AI review of suggestions
+(gotcha #64) and the report summary use the profile made active on the **LLM page** (Manage > LLM,
+admin, gotcha #89) - a cloud endpoint, or an Ollama on another server, changed without a restart. No
+profile active is the AI off: a case is still processed, with the reason recorded, and Review again
+sends it once one is. Making a profile active asks before customer log lines leave this PC (M-D3).
+qwen3.5:9b, the 8091 container and the dev container together were too much for this PC's memory -
+stop the dev container when not in use. `TRIAGE_ENABLED=0` turns the AI review off (every rule
+check sets it; the dev container has it off unless `DEV_TRIAGE_ENABLED=1`).
 
-**What the model costs on this PC, the benchmark of the local models, why qwen3.5:9b and
-the settings in force are in the `local-llm` skill.**
+**The local model's history - its cost on this PC, the benchmark, why qwen3.5:9b, the thinking flag -
+is in the `local-llm` skill; it still applies to an Ollama profile.**
 
-The model can be changed on the **LLM page** (Manage > LLM, profiles) without a restart (gotcha #89);
-`.env` is the default while no profile is active. `.env` (gitignored) holds `LLM_PROVIDER`, `OLLAMA_MODEL`, and for the Groq
-path `GROQ_API_KEY`, `GROQ_MODEL` (`qwen/qwen3.8-27b`) and `MAX_COMPLETION_TOKENS` (950,
-gotcha #5). Copy `.env.example` to start. `docker compose` auto-loads it for
+`.env` (gitignored) names no model: it holds only the limits a profile does not set itself
+(`OLLAMA_MAX_COMPLETION_TOKENS`, `OLLAMA_NUM_CTX`, `OLLAMA_TIMEOUT`, `MAX_COMPLETION_TOKENS` 950 for a
+hosted Chat Completions endpoint, gotcha #5) and the login settings. Copy `.env.example` to start. `docker compose` auto-loads it for
 `${VAR}` substitution in `docker-compose.yml`.
 
 ## Common commands

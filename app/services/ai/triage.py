@@ -38,7 +38,7 @@ import threading
 from datetime import datetime, timezone
 
 from ... import config
-from . import llm
+from . import llm, llm_settings
 from ..detection import rule_meta
 from ..store import db, storage
 from ..detection.rules import NON_PUBLIC_IPV4_RE, RULE_LABELS
@@ -492,10 +492,15 @@ def enqueue(case_id: str, again: bool = False) -> None:
     if not config.TRIAGE_ENABLED:
         _set(case_id, status="off", reason="AI review is switched off (TRIAGE_ENABLED)")
         return
+    if llm_settings.active() is None:
+        # No model is used unless an admin chose one (M-D9): the case is ready without advice and
+        # says why; Review again sends it once a profile is active.
+        _set(case_id, status="off", reason=llm_settings.OFF_REASON, model=None)
+        return
     run = datetime.now(timezone.utc).isoformat()
     if not again:
         path(case_id).unlink(missing_ok=True)
-    _set(case_id, status="queued", run=run, model=llm.model(), error=None)
+    _set(case_id, status="queued", run=run, model=llm.model(), error=None, reason=None)
     _queue.put((case_id, run))
     with _guard:
         if _worker is None or not _worker.is_alive():

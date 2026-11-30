@@ -7,11 +7,16 @@ description: The local Ollama model behind the AI review of suggestions and the 
 
 Moved out of `CLAUDE.md` on 2026-11-04, word for word; `CLAUDE.md` keeps the one-line rules and the gotcha index. **Before changing code a gotcha names, read `docs/gotchas/NN-*.md`.** If this file and the code disagree, the code is the fact - fix this file (doc-keeper).
 
-**Which model is used is the active profile on the LLM page since 2026-11-24** (gotcha #89,
-`llm_settings.active()`); the `OLLAMA_*` settings below are `.env`'s default. A profile may set its
+**No AI runs on this PC since 2026-11-27** (the user; gotcha #93, M-D9 / M-D10): the model is the
+profile made active on the LLM page (gotcha #89, `llm_settings.active()`), and none active is the AI
+off. `LLM_PROVIDER`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL` and `GROQ_*` are no longer read; an Ollama
+profile types its server's URL. What follows about the host's Ollama, qwen3.5:9b and `.env` choosing a
+model is the history of 2026-10-12..11-27 - the measurements describe that model, and the thinking
+flag, the native `/api/chat` and the budgets still apply to any Ollama profile. The `OLLAMA_*` limits
+below are what a profile uses when it sets none. A profile may set its
 own context window, answer budget and thinking switch; temperature and seed apply to every Ollama.
 
-Ollama must be running on the host (`ollama serve`); `TRIAGE_ENABLED=0` turns the AI review off - see *Environment* in `CLAUDE.md`.
+Until 2026-11-27 Ollama had to be running on the host (`ollama serve`); `TRIAGE_ENABLED=0` turns the AI review off - see *Environment* in `CLAUDE.md`.
 
 **What the model costs on this PC (measured 2026-10-26, gotcha #71).** RTX 5050 Laptop, 8 GB VRAM:
 qwen3.5:9b loads 30 of 33 layers on the GPU (4.4 GB, KV 512 MB for one 16,384-token slot,
