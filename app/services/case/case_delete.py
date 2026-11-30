@@ -45,7 +45,7 @@ def busy(manifests: list[dict]) -> list[dict]:
     for m in manifests:
         if m.get("status") in BUSY:
             out.append({"case_id": m["case_id"], "file": m.get("original_filename"),
-                        "reason": f"the case is {m.get('status')}"})
+                        "reason": f"the evidence is {m.get('status')}"})
     return out
 
 
@@ -57,7 +57,7 @@ def delete(case_id: str, actor: str) -> dict:
     if manifest is None or company_id is None:
         raise LookupError(case_id)
     if manifest.get("status") in BUSY:
-        raise Busy(f"the case is {manifest.get('status')} - wait until it is done")
+        raise Busy(f"the evidence is {manifest.get('status')} - wait until it is done")
 
     total_rows, flagged = db.counts(case_id)
     fd_ids = sorted(finding_ids.lookup(case_id).values())

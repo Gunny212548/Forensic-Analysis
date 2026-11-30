@@ -9,6 +9,10 @@ Moved out of `CLAUDE.md` on 2026-11-04, word for word; `CLAUDE.md` keeps the one
 
 ## Overview (the dashboard)
 
+**Words on screen (2026-11-30): a case is "Evidence" (one uploaded file = one evidence item), a project a
+"Task"** - never "case" in text an analyst reads; code, URLs and props keep case / project. The
+Dashboard's table column that shows log source and period is "Log sources".
+
 **On screen it is "Dashboard" since 2026-11-24** (the user: "Overview ในความหมายของผมคือ Dashboard") - the
 menu item and the page title. Code, `#/dashboard`, `/api/overview` and these docs keep "Overview".
 Since the same day it is a dashboard with charts at both levels (gotcha #50's last entry): four

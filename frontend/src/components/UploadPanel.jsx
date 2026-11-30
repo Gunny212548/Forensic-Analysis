@@ -16,7 +16,7 @@ export const SUPPORTED_FORMATS = [
   { group: 'Linux / ESXi', items: ['OpenSSH sshd', 'Linux-PAM', 'VMware ESXi auth.log'] },
   { group: 'Microsoft cloud', items: ['Entra ID sign-in CSV / JSON', 'Exchange Online message trace CSV'] },
   // FR-2.3: any of the above, compressed. A multi-file .zip becomes one case.
-  { group: 'Compressed', items: ['.gz', '.zip (every file in it -> one case)'] },
+  { group: 'Compressed', items: ['.gz', '.zip (every file in it -> one evidence item)'] },
 ]
 
 let nextId = 1
@@ -204,7 +204,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
               onDrop={(e) => { e.preventDefault(); setDragging(false); if (!busy) addFiles(e.dataTransfer.files) }}
             >
               <div className="drop-title">Drag and drop log files here</div>
-              <div className="drop-sub">or <button type="button" className="link-btn" disabled={busy}>browse</button> - each file is one case</div>
+              <div className="drop-sub">or <button type="button" className="link-btn" disabled={busy}>browse</button> - each file is one evidence item</div>
               <div className="drop-hint">max {limits ? fmtBytes(limits.max_bytes) : '10 GB'} per file, uncompressed</div>
               <input type="file" multiple ref={fileRef} onChange={(e) => addFiles(e.target.files)} />
             </div>

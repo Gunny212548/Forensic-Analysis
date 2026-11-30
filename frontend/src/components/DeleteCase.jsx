@@ -36,14 +36,14 @@ export default function DeleteCase({ manifest, onDeleted }) {
     return (
       <button className="secondary danger-outline" disabled={!allowed} title={why('case:delete')}
               onClick={() => setOpen(true)}>
-        Delete case
+        Delete evidence
       </button>
     )
   }
   return (
     <div className="delete-case">
       <div>
-        Deletes this case for good: the evidence file, its events and findings, the AI's review of them, the
+        Deletes this evidence for good: the file, its events and findings, the AI's review of them, the
         review log and the chain of custody. Who deleted it and when is recorded for the customer.
       </div>
       <label>

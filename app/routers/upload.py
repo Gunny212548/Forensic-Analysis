@@ -83,7 +83,7 @@ def upload_log(
     # Asked before anything is created: a new customer must not be left behind by
     # an upload refused for want of a project.
     if not (project_id or project_name.strip()):
-        raise HTTPException(400, "A task is required - every case belongs to one investigation (task) of its customer")
+        raise HTTPException(400, "A task is required - every evidence item belongs to one investigation (task) of its customer")
 
     # FR-2.1: every case belongs to exactly one customer, so an upload without
     # one is refused here and not only greyed out in the UI - the API is also
@@ -101,7 +101,7 @@ def upload_log(
                 _authorize(user, authz.CUSTOMERS)  # a new customer is a manager's (IAI-14)
                 company = storage.create_company(company_name.strip())
     else:
-        raise HTTPException(400, "A customer is required - every case belongs to exactly one customer")
+        raise HTTPException(400, "A customer is required - every evidence item belongs to exactly one customer")
 
     # Every new case is in a project - one investigation of the customer
     # (docs/specs/projects.md P1) - refused here as the customer is, because scripts

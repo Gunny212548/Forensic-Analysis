@@ -46,7 +46,7 @@ def list_cases(company_id: str | None = None):
 def get_case(case_id: str):
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     return manifest
 
 
@@ -66,7 +66,7 @@ def list_profiles(
 ):
     """Source addresses or accounts highest on one profile fact."""
     if storage.load_manifest(case_id) is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     if kind not in _PROFILE_KINDS:
         raise HTTPException(404, f"No {kind} profiles - kinds are {sorted(_PROFILE_KINDS)}")
     _, many, ranked = _PROFILE_KINDS[kind]
@@ -84,7 +84,7 @@ def get_profile(case_id: str, kind: str, value: str):
     """One source address's or account's behaviour profile - layer C facts,
     not a verdict."""
     if storage.load_manifest(case_id) is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     if kind not in _PROFILE_KINDS:
         raise HTTPException(404, f"No {kind} profiles - kinds are {sorted(_PROFILE_KINDS)}")
     try:
@@ -92,7 +92,7 @@ def get_profile(case_id: str, kind: str, value: str):
     except LookupError as exc:
         raise HTTPException(409, str(exc))
     if found is None:
-        raise HTTPException(404, f"No events for {kind} {value} in this case")
+        raise HTTPException(404, f"No events for {kind} {value} in this evidence")
     return found
 
 
@@ -108,12 +108,12 @@ def get_attack_layer(case_id: str):
     served as a download (services/report/attack_layer.py)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     # A failed case may still hold findings from an earlier run - including
     # one refused because its evidence changed (custody.py). Exporting those
     # would hand on findings the tool itself no longer stands behind.
     if manifest.get("status") != "ready":
-        raise HTTPException(409, f"Case is {manifest.get('status')}, not ready - nothing to export")
+        raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
     return JSONResponse(
         attack_layer.build(case_id, manifest),
         headers={"Content-Disposition": f'attachment; filename="{case_id}-attack-layer.json"'},
@@ -126,9 +126,9 @@ def get_stix(case_id: str):
     (services/report/stix_export.py). Ready cases only, as the layer export."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     if manifest.get("status") != "ready":
-        raise HTTPException(409, f"Case is {manifest.get('status')}, not ready - nothing to export")
+        raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
     bundle = stix_export.build(case_id, manifest, case_views.findings_view(case_id, manifest),
                                case_views.created_at(case_id, manifest))
     return JSONResponse(
@@ -143,9 +143,9 @@ def get_veris(case_id: str):
     download. 409 unless the case is ready and has high/critical findings."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     if manifest.get("status") != "ready":
-        raise HTTPException(409, f"Case is {manifest.get('status')}, not ready - nothing to export")
+        raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
     record = veris.build(case_id, manifest, case_views.findings_view(case_id, manifest))
     if record is None:
         raise HTTPException(409, "No high or critical finding - there is no incident to classify")
@@ -159,7 +159,7 @@ def get_custody(case_id: str):
     own hash chain checked on every read (custody.py)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     return case_views.custody_view(case_id, manifest)
 
 
@@ -169,7 +169,7 @@ async def verify_evidence(case_id: str, request: Request):
     check - who asked, when, and whether it matched - in the custody log."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.VERIFY, manifest.get("company_id"))
     raw = _raw_file(case_id)
     if raw is None:
@@ -195,14 +195,14 @@ async def delete_case(case_id: str, request: Request):
     is recorded, hash-chained, in the customer's deleted/log.jsonl."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.DELETE_CASE, manifest.get("company_id"))
     try:
         record = await asyncio.to_thread(case_delete.delete, case_id, request.state.user["email"])
     except case_delete.Busy as exc:
         raise HTTPException(409, str(exc))
     except LookupError:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     return {"deleted": case_id, "record": record}
 
 
@@ -213,7 +213,7 @@ def get_ingest(case_id: str):
     run applied, a duplicate upload, and the reproducibility record."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     return case_views.ingest_view(case_id, manifest)
 
 
@@ -224,7 +224,7 @@ def put_question(case_id: str, request: Request, body: dict = Body(...)):
     change; each change is a hash-chained line."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.QUESTION, manifest.get("company_id"))
     try:
         return investigation.save(case_id, body, request.state.user["email"])
@@ -240,7 +240,7 @@ def put_provenance(case_id: str, request: Request, body: dict = Body(...),
     which the response says is needed - nothing re-processes on its own."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.PROVENANCE, manifest.get("company_id"))
     try:
         return provenance.save(case_id, item, body, request.state.user["email"])
@@ -257,14 +257,14 @@ def reprocess(case_id: str, request: Request, body: dict = Body(default={})):
     case DuckDB (gotcha #19)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.REPROCESS, manifest.get("company_id"))
     # The status check and the queueing under one hold of the case's lock (gotcha #87): two
     # requests in the thread pool must not both pass the check and both write custody.
     with storage.case_lock(case_id):
         manifest = storage.load_manifest(case_id)
         if manifest.get("status") in ("queued", "processing"):
-            raise HTTPException(409, "The case is already queued or processing")
+            raise HTTPException(409, "The evidence is already queued or processing")
         raw = _raw_file(case_id)
         if raw is None:
             raise HTTPException(409, "The preserved original file is missing")
@@ -284,10 +284,10 @@ def ai_review_again(case_id: str, request: Request):
     the model again (docs/specs/ai_review_coverage.md C-D4, Q103). Nothing else is re-sent."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.REPROCESS, manifest.get("company_id"))
     if manifest.get("status") != "ready":
-        raise HTTPException(409, "The case is not ready")
+        raise HTTPException(409, "The evidence is not processed yet")
     if (manifest.get("ai_review") or {}).get("status") in ("queued", "running"):
         raise HTTPException(409, "The AI review is already queued or running")
     if not config.TRIAGE_ENABLED:
@@ -350,7 +350,7 @@ def get_case_events(
 ):
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     try:
         lo, hi = window.window(since, until)
     except ValueError as exc:
@@ -400,16 +400,16 @@ async def get_finding_events(
     only - `total` is how many there are, `rows` is the page asked for."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     # A case refused for integrity still lists its findings, so their events
     # must open too - that is how an analyst checks them against the evidence.
     if manifest.get("status") != "ready" and not case_views.integrity_refused(manifest):
-        raise HTTPException(409, f"Case is not ready yet (status: {manifest.get('status')})")
+        raise HTTPException(409, f"The evidence is not processed yet (status: {manifest.get('status')})")
     if not re.match(rf"^{RULE_ID_PATTERN}\|", key) or key.count("|") != 2:
         raise HTTPException(400, "key must be a finding key: rid|srcip|username")
     res = await asyncio.to_thread(case_views.finding_sources, case_id, manifest, key, limit, offset)
     if not res["total"]:
-        raise HTTPException(404, "No events for this finding in this case")
+        raise HTTPException(404, "No events for this finding in this evidence")
     return res
 
 
@@ -419,7 +419,7 @@ def get_case_findings(case_id: str):
     a computed confidence and its current review status."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
 
     findings = case_views.findings_view(case_id, manifest)
     counts = review.summary(case_id, [f["key"] for f in findings])
@@ -458,7 +458,7 @@ def get_case_flow(case_id: str):
     it in its threadpool rather than on the event loop."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     return case_flow.build(case_id, manifest)
 
 
@@ -469,9 +469,9 @@ def get_case_graph(case_id: str):
     `undecided`, while a suggestion is not decided (case_views.attack_path)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     if not case_views.holds_findings(manifest):
-        raise HTTPException(409, f"Case is not ready yet (status: {manifest.get('status')})")
+        raise HTTPException(409, f"The evidence is not processed yet (status: {manifest.get('status')})")
     return case_views.attack_path(case_id)
 
 
@@ -486,9 +486,9 @@ async def get_case_graph_edge(
     with `undecided`, until every suggestion is decided."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     if not case_views.holds_findings(manifest):
-        raise HTTPException(409, f"Case is not ready yet (status: {manifest.get('status')})")
+        raise HTTPException(409, f"The evidence is not processed yet (status: {manifest.get('status')})")
     return await asyncio.to_thread(case_views.edge_story, case_id, src, dst)
 
 
@@ -499,14 +499,14 @@ def change_lifecycle(case_id: str, request: Request, body: dict = Body(...)):
     only by the UI."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.LIFECYCLE, manifest.get("company_id"))
     # The key exactly as sent: a user name can end in a space (a Check Point
     # src_user_name did), and a stripped key then matches no finding.
     key = body.get("finding_key") or ""
     finding = next((f for f in db.collapsed_findings(case_id) if f["key"] == key), None)
     if finding is None:
-        raise HTTPException(404, "Finding not found in this case")
+        raise HTTPException(404, "Finding not found in this evidence")
     if not lifecycle.tracked(finding):
         raise HTTPException(400, "This finding is below the workflow threshold (high) and has no lifecycle")
     action = body.get("action") or ""
@@ -539,14 +539,14 @@ def record_review(case_id: str, request: Request, body: dict = Body(...)):
     log whose author the client picks is not an audit log (FR-7.6)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.REVIEW, manifest.get("company_id"))
 
     key = body.get("finding_key") or ""  # as sent, never stripped (see the lifecycle route)
     if not isinstance(key, str) or not key.strip():
         raise HTTPException(400, "finding_key is required")
     if key not in {f["key"] for f in db.collapsed_findings(case_id)}:
-        raise HTTPException(404, f"No finding '{key}' in this case")
+        raise HTTPException(404, f"No finding '{key}' in this evidence")
 
     # Under the project lock, the one closing takes: a decision cannot slip in between the close's
     # "every suggestion decided" check and the project turning Closed, nor change one after it.
@@ -581,7 +581,7 @@ def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
     with the signed-in actor, exactly as one at a time would write it."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.REVIEW, manifest.get("company_id"))
     if (body.get("action") or "").strip() != "accept":
         raise HTTPException(400, "only 'accept' is taken for several suggestions at once")
@@ -594,7 +594,7 @@ def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
     known = {f["key"] for f in db.collapsed_findings(case_id)}
     missing = [k for k in keys if k not in known]
     if missing:
-        raise HTTPException(404, f"No finding '{missing[0]}' in this case" +
+        raise HTTPException(404, f"No finding '{missing[0]}' in this evidence" +
                             (f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""))
     ai = triage.explanations_of(case_id, keys)
     with storage.PROJECT_LOCK:
@@ -618,5 +618,5 @@ def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
 def get_review_log(case_id: str):
     """The full decision history for this case, oldest first (audit trail)."""
     if storage.load_manifest(case_id) is None:
-        raise HTTPException(404, "Case not found")
+        raise HTTPException(404, "Evidence not found")
     return {"case_id": case_id, "entries": review.log(case_id), "chain": review.verify(case_id)}

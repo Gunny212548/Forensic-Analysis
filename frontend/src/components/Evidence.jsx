@@ -11,7 +11,7 @@ import { useAccess } from '../permissions.js'
 const ACTION_EN = {
   acquired: 'Acquired (uploaded)',
   acquired_retroactively: 'Digest recorded retroactively',
-  derived: 'Derived by merging other cases',
+  derived: 'Derived by merging other evidence items',
   used_in_merge: 'Used as a source in a merge',
   verified: 'Integrity verified',
   unverified: 'Checked - no acquisition digest to compare',
@@ -29,7 +29,7 @@ function detail(e) {
       .filter(Boolean)
       .join(' · ')
   }
-  if (e.action === 'derived') return `${(e.sources || []).length} source cases, ${fmtBytes(e.bytes)}`
+  if (e.action === 'derived') return `${(e.sources || []).length} source evidence items, ${fmtBytes(e.bytes)}`
   if (e.action === 'used_in_merge') return `merged into ${e.merged_into}`
   if (e.action === 'integrity_failed') return `expected ${e.expected}`
   if (e.action === 'relocated') return `${e.from} → ${e.to}, digest unchanged`
@@ -130,7 +130,7 @@ export default function Evidence({ caseId }) {
       {error && <Empty>{error}</Empty>}
       {failed && (
         <div className="map-note map-warn">
-          An integrity check on this case has failed. Findings computed after that point must not be relied on.
+          An integrity check on this evidence has failed. Findings computed after that point must not be relied on.
         </div>
       )}
 
