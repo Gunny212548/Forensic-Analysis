@@ -289,6 +289,7 @@ def build(product: str, prefix: str, t: str, attempts_sql: str) -> dict:
                                AND f.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
               GROUP BY f.attempt_id, f.account, f.source) g
             JOIN {AR} r USING (attempt_id)
+            QUALIFY row_number() OVER (PARTITION BY r.row_id, g.source, g.account ORDER BY g.n DESC, g.attempt_id) = 1
         """),
         # B2 password spraying: one source failing across many accounts - TRW over
         # accounts decides it (T1110.003, DET0487 AN1336 / AN1339).
@@ -303,6 +304,7 @@ def build(product: str, prefix: str, t: str, attempts_sql: str) -> dict:
             JOIN trw_{t}_accounts t ON t.srcip = a.source AND t.decision = 'scanner'
             JOIN {AR} r USING (attempt_id)
             WHERE a.outcome = 'fail' AND a.ts >= t.episode_start
+            QUALIFY row_number() OVER (PARTITION BY r.row_id, a.source ORDER BY a.attempt_id) = 1
         """),
         # B3 one account failing from several sources within an hour - guessing
         # spread over many addresses (T1110.001, AN1521 "from one or more remote
@@ -325,6 +327,7 @@ def build(product: str, prefix: str, t: str, attempts_sql: str) -> dict:
               FROM f JOIN hit h ON h.account = f.account AND f.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
               GROUP BY f.attempt_id, f.account) g
             JOIN {AR} r USING (attempt_id)
+            QUALIFY row_number() OVER (PARTITION BY r.row_id, g.account ORDER BY g.n DESC, g.attempt_id) = 1
         """),
         # B5 low-and-slow guessing (T1110.001; Javed & Paxson §4.1-4.2): the failed attempts of a
         # coordinated epoch whose (source, account) never signs in in the evidence, nor the source
@@ -349,6 +352,7 @@ def build(product: str, prefix: str, t: str, attempts_sql: str) -> dict:
                    $note || ')',
                    ['T1110.001'], '', p.account
             FROM p JOIN s USING (epoch) JOIN {AR} r USING (attempt_id)
+            QUALIFY row_number() OVER (PARTITION BY r.row_id, p.account ORDER BY p.epoch, p.attempt_id) = 1
         """),
         # B4 failures, then a success: an account signed in from a source the rules
         # above flagged - for that account (guessing), or for any account the

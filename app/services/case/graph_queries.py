@@ -320,13 +320,15 @@ def _host_addresses(con, win: bool | None = None) -> dict[str, str]:
                 FROM raw_events r
                 JOIN win_events w USING (row_id)
                 WHERE r.action = 'network_connection' AND r.hostname IS NOT NULL
+                  AND lower(trim(w.data['Initiated'])) IN ('true', 'false')
                 UNION ALL
                 SELECT r.srcip, h.hostname
                 FROM raw_events r
                 JOIN win_events w USING (row_id)
                 JOIN (SELECT DISTINCT hostname FROM raw_events WHERE hostname IS NOT NULL) h
-                  ON lower(split_part(h.hostname, '.', 1)) = lower(rtrim(r.username, '$'))
-                WHERE r.username LIKE '%$'
+                  ON lower(split_part(h.hostname, '.', 1)) =
+                     lower(rtrim(split_part(regexp_replace(r.username, '^.*\\\\', ''), '@', 1), '$'))
+                WHERE (r.username LIKE '%$' OR r.username LIKE '%$@%')
                   AND ((w.event_id = 4624 AND r.action = 'auth_success')
                        OR (w.event_id = 4768 AND trim(w.data['Status']) = '0x0'))
             )
@@ -334,7 +336,7 @@ def _host_addresses(con, win: bool | None = None) -> dict[str, str]:
             FROM own
             WHERE addr IS NOT NULL AND addr NOT IN ('-', '::1', '0.0.0.0', '::') AND addr NOT LIKE '127.%'
             GROUP BY addr
-            HAVING count(DISTINCT host) = 1
+            HAVING count(DISTINCT lower(split_part(host, '.', 1))) = 1
             """
         )
     return dict(con.execute("SELECT addr, host FROM host_addr").fetchall())

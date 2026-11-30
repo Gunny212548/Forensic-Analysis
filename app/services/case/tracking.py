@@ -200,31 +200,49 @@ def global_rows(index: dict[int, str], refs: list[tuple[str, int]]) -> list[int]
     return [(by_case[c] << _SHIFT) + int(r) for c, r in refs if c in by_case]
 
 
-def _entities(con, start: list[int], side: str) -> dict:
+def _entities(con, start: list[int], side: str, direction: str = "forward") -> dict:
     """The starting point's entities (AT-D2), as temp tables e_addr, e_host, e_acct, e_lid, e_guid,
-    e_pguid. `side` 'all' takes both ends of each row; 'peer' (following a confirmed lead) the end
-    the lead reached - where it went, the computer it signed in on, the account it used."""
+    e_pguid. `side` 'all' takes both ends of each row; 'peer' (following a confirmed lead) takes the
+    peer end: destination/target host when walking forward, or source peer when walking backward."""
+    if side not in ("all", "peer"):
+        raise ValueError(side)
     con.execute("CREATE OR REPLACE TEMP TABLE start AS SELECT unnest(from_json(?, '[\"BIGINT\"]')) AS row_id",
                 [json.dumps(start)])
-    src_side = side == "all"
+    src_side = side == "all" or direction == "backward"
+    dst_side = side == "all" or direction == "forward"
     # A domain controller that only checked the credential (a 4768 / 4769 / 4771 TGT or service
     # ticket, a 4776 NTLM check) logged the attempt without being where the account went: taking it
     # in would make every connection of the DC a lead.
+    host_parts = []
+    if dst_side:
+        host_parts.append(
+            f"SELECT e.host AS h FROM ev e JOIN start USING (row_id) "
+            f"WHERE e.row_id NOT IN (SELECT row_id FROM win_events WHERE event_id IN ({_VALIDATION}))"
+        )
+        host_parts.append("SELECT dst_host AS h FROM ev JOIN start USING (row_id)")
+    if src_side:
+        host_parts.append("SELECT src_host AS h FROM ev JOIN start USING (row_id)")
+        if not dst_side:
+            # Host-local start rows (e.g. L4 process events with no srcip/src_host) still anchor on e.host.
+            host_parts.append(
+                f"SELECT e.host AS h FROM ev e JOIN start USING (row_id) "
+                f"WHERE e.src_host IS NULL AND e.srcip IS NULL "
+                f"AND e.row_id NOT IN (SELECT row_id FROM win_events WHERE event_id IN ({_VALIDATION}))"
+            )
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE e_host AS
-        SELECT DISTINCT h FROM (
-            SELECT e.host AS h FROM ev e JOIN start USING (row_id)
-            WHERE e.row_id NOT IN (SELECT row_id FROM win_events WHERE event_id IN ({_VALIDATION}))
-            UNION ALL SELECT dst_host FROM ev JOIN start USING (row_id)
-            {"UNION ALL SELECT src_host FROM ev JOIN start USING (row_id)" if src_side else ""})
+        SELECT DISTINCT h FROM ({' UNION ALL '.join(host_parts)})
         WHERE h IS NOT NULL""")
+    addr_parts = []
+    if dst_side:
+        addr_parts.append("SELECT dstip AS a FROM ev JOIN start USING (row_id)")
+        addr_parts.append("SELECT natdst AS a FROM ev JOIN start USING (row_id)")
+    if src_side:
+        addr_parts.append("SELECT srcip AS a FROM ev JOIN start USING (row_id)")
+    addr_parts.append("SELECT addr AS a FROM ties WHERE host IN (SELECT h FROM e_host)")
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE e_addr AS
-        SELECT DISTINCT a FROM (
-            SELECT dstip AS a FROM ev JOIN start USING (row_id)
-            UNION ALL SELECT natdst FROM ev JOIN start USING (row_id)
-            {"UNION ALL SELECT srcip FROM ev JOIN start USING (row_id)" if src_side else ""}
-            UNION ALL SELECT addr FROM ties WHERE host IN (SELECT h FROM e_host))
+        SELECT DISTINCT a FROM ({' UNION ALL '.join(addr_parts)})
         WHERE a IS NOT NULL AND a NOT IN ('-', '::1', '0.0.0.0', '::') AND a NOT LIKE '127.%'""")
     con.execute("""
         CREATE OR REPLACE TEMP TABLE e_acct AS
@@ -255,8 +273,8 @@ def _entities(con, start: list[int], side: str) -> dict:
 
 # A service's file as its process' image: "%SystemRoot%\PSEXESVC.exe" -k is c:\windows\psexesvc.exe
 # (lower case first - a 4697 never matched the written file before, gotcha #77).
-_SVC_FILE = (r"regexp_extract(replace(lower(w.data['ServiceFileName']), '%systemroot%', 'c:\windows'), "
-             r"'^\"?([^\"]*?\.exe)', 1)")
+_SVC_FILE = (r"nullif(regexp_extract(replace(lower(w.data['ServiceFileName']), '%systemroot%', 'c:\windows'), "
+             r"'^\"?([^\"]*?\.exe)', 1), '')")
 
 
 def _process_tree(con, t0) -> None:
@@ -270,6 +288,7 @@ def _process_tree(con, t0) -> None:
         SELECT DISTINCT e.host, {_SVC_FILE} AS f
         FROM ev e JOIN win_events w USING (row_id)
         WHERE w.event_id IN (4697, 7045) AND w.data['ServiceFileName'] IS NOT NULL AND e.ts >= $t0
+          AND {_SVC_FILE} IS NOT NULL
           AND (e.row_id IN (SELECT row_id FROM start)
                OR EXISTS (SELECT 1 FROM e_lid x WHERE x.host = e.host AND x.lid = w.data['SubjectLogonId']))""",
                 {"t0": t0})
@@ -320,7 +339,7 @@ def _links_sql(direction: str) -> str:
         l2 = f"coalesce(e.srcip, '') {in_addr} AND e.host NOT {in_host}"
         l3 = f"e.host NOT {in_host} AND (e.srcip IS NULL OR e.srcip NOT {in_addr})"
         l4 = ("EXISTS (SELECT 1 FROM e_lid x WHERE x.host = e.host "
-              "AND x.lid = coalesce(w.data['LogonId'], w.data['SubjectLogonId'])) "
+              "AND x.lid = coalesce(w.data['LogonId'], w.data['SubjectLogonId'], w.data['TargetLogonId'])) "
               "OR w.data['ProcessGuid'] IN (SELECT g FROM e_tree)")
     else:
         l1 = f"{dst_is} AND NOT {src_is}"
@@ -373,7 +392,7 @@ def leads(con, index: dict[int, str], start: list[int], direction: str = "forwar
     time. {"start": its entities and time, "leads": [...], "total": how many leads there are}."""
     if direction not in ("forward", "backward"):
         raise ValueError(direction)
-    ent = _entities(con, start, side)
+    ent = _entities(con, start, side, direction)
     if ent["t0"] is None:
         return {"start": _start_view(ent), "leads": [], "total": 0}
     params = {"t0": ent["t0"]} if direction == "forward" else {"t1": ent["t1"]}

@@ -170,6 +170,10 @@ check("the starting point's entities: web01, its addresses, the attacker, deploy
 peer = tracking.global_rows(index, [(e["case_id"], e["row_id"]) for e in signin["events"]])
 res2 = tracking.leads(con, index, peer, "forward", "peer")
 check(f"following the lead starts from app01 ({res2['start']['hosts']})", res2["start"]["hosts"] == ["app01"])
+res_back_peer = tracking.leads(con, index, peer, "backward", "peer")
+check(f"walking backward with side='peer' from web01->app01 starts at web01 ({res_back_peer['start']['hosts']})",
+      res_back_peer["start"]["hosts"] == ["web01"]
+      and any(x["kind"] == "L2" and x["from"] == ATT and x["to"] == "web01" for x in res_back_peer["leads"]))
 
 night_row = rows_where(cases["app01-auth.log"], "action = 'auth_success' AND hour(ts) = 2")
 back = tracking.leads(con, index, night_row, "backward")

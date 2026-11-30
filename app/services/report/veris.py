@@ -71,9 +71,11 @@ _VECTOR = {"openssh-sshd": "Command shell", "entra-signin": "Web application"}
 def _private(ip: str) -> bool:
     import ipaddress
     try:
-        return ipaddress.ip_address(ip).is_private
+        addr = ipaddress.ip_address(ip)
+        return addr.is_private or addr.is_loopback or addr.is_link_local
     except ValueError:
-        return False
+        # A non-IP source (e.g. Windows workstation hostname) is not a public external IP.
+        return True
 
 
 def _source_profile(f: dict, manifest: dict) -> str | None:
@@ -92,7 +94,7 @@ def _dest(f: dict) -> str | None:
     findings keep the source and account, not the destination column."""
     import re
     m = re.search(r"->\s*([0-9a-fA-F:.]+)", f.get("descr") or "")
-    return m.group(1) if m else None
+    return m.group(1).rstrip(".:") if m else None
 
 
 def build(case_id: str, manifest: dict, findings: list[dict]) -> dict | None:
@@ -144,6 +146,8 @@ def build(case_id: str, manifest: dict, findings: list[dict]) -> dict | None:
             "Activity came from internal address(es) " + ", ".join(sorted(actors_int)[:20])
             + " - a log cannot show whether the person was internal or an external "
               "attacker operating from an internal host.")}
+    if not actor:
+        actor["unknown"] = {"notes": "No source address was recorded on the high/critical findings."}
 
     lc = [f.get("lifecycle") or {} for f in tf]
     resolved = [x for x in lc if x.get("status") == RESOLVED]

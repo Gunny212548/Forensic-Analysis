@@ -117,6 +117,13 @@ def main() -> int:
             "2026-01-10T13:13:33.456Z verbose hostd[2099100] [Originator@6876 sub=PropertyProvider] RecordOp\n",
             encoding="utf-8")
         run("ESXi hostd lines (no documented format)", t / "hostd.log", "log", "unrecognised", {}, None)
+        (t / "bracketed-sshd.log").write_text(
+            "[header note]\n"
+            "Jan 10 01:02:03 web01 sshd[10]: Failed password for root from 198.51.100.1 port 41000 ssh2\n"
+            "Jan 10 01:02:04 web01 sshd[11]: Failed password for root from 198.51.100.1 port 41001 ssh2\n",
+            encoding="utf-8")
+        run("line log starting with '[' falls back from JSON to line profiles", t / "bracketed-sshd.log", "log",
+            "supported", {"product": "linux", "service": "sshd"}, None)
         (t / "header.csv").write_text("Name,Value,Comment\nalpha,1,first\n", encoding="utf-8")
         run("a CSV with an unknown header", t / "header.csv", "csv", "unrecognised", {}, None)
 

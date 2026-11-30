@@ -236,6 +236,31 @@ def main() -> int:
               and got["provenance"]["mixed.log"]["source_system"] == "jump host js-01",
               "get_case serves the question and the provenance")
 
+        print("A1 & A2: intel CSV comment with 'ip' substring & JSON chunk-split tokens")
+        from app.services.detection import intel as _intel
+        from app.services.ingest import parsers as _parsers
+        csv_feed = scratch / "feed.csv"
+        csv_feed.write_text(
+            "# ioc_value,malware\n"
+            "# Description: updated daily, skip duplicates\n"
+            "1.2.3.4,CobaltStrike\n",
+            encoding="utf-8",
+        )
+        parsed_feed = _intel._parse_csv(csv_feed, "testfeed")
+        check(len(parsed_feed) == 1 and parsed_feed[0][0] == "1.2.3.4",
+              f"intel CSV comment containing 'ip' does not overwrite header ({parsed_feed})")
+        arr_json = scratch / "split.json"
+        arr_json.write_text('[{"ok": false, "n": 1}, {"ok": true, "n": 2}]', encoding="utf-8")
+        old_chunk = _parsers.JSON_CHUNK
+        try:
+            _parsers.JSON_CHUNK = 11  # splits directly inside 'false'
+            stats = {}
+            rows = list(_parsers.iter_json(arr_json, stats=stats))
+        finally:
+            _parsers.JSON_CHUNK = old_chunk
+        check(len(rows) == 2 and stats.get("broken_at_byte") is None,
+              f"JSON array parser survives chunk boundary mid-token ({len(rows)}, {stats})")
+
     print()
     print(f"{len(FAILED)} FAILED" if FAILED else "INGEST OK")
     return 1 if FAILED else 0
