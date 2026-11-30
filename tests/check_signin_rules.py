@@ -149,6 +149,11 @@ def main() -> int:
     cells = {c["area"]: c for c in products.matrix(["linux"], rules.RULE_PRODUCT, rules.RULE_SUPERSEDED)[0]["areas"]}
     check(cells["account-attacks"]["rules"] == ["LNX-BRUTE-1", "LNX-BRUTE-2", "LNX-BRUTE-3", "LNX-BRUTE-4"]
           and not cells["account-attacks"]["generic"], f"Linux's brute-force area lists its own rules ({cells['account-attacks']['rules']})")
+    dups = con.execute(
+        "SELECT count(*) FROM (SELECT row_id, rid, entity_src, entity_user FROM findings "
+        "WHERE rid LIKE '%-BRUTE-%' GROUP BY ALL HAVING count(*) > 1)"
+    ).fetchone()[0]
+    check(dups == 0, f"no duplicate findings per row_id from rsyslog repeated lines ({dups})")
 
     print("\nSIGN-IN RULES OK" if not FAILED else f"\n{len(FAILED)} FAILED")
     return 1 if FAILED else 0

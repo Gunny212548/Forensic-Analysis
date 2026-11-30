@@ -79,7 +79,9 @@ def identify(path: Path, kind: str) -> dict:
         if table:
             return {**table, "read_as": "csv"}
         if _head_text(path).lstrip()[:1] in ("{", "["):
-            return {**_json(path), "read_as": "json"}
+            js = _json(path)
+            if js["status"] != UNRECOGNISED:
+                return {**js, "read_as": "json"}
         return _lines(path)
     if kind == "csv":
         return _table(path) or _result(UNRECOGNISED, None, None, "the header matches no documented log source")

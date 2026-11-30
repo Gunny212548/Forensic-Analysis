@@ -19,10 +19,13 @@ required; each technique has `techniqueID` and, here, `tactic`, `score`,
   layer passed on can be traced back to the exact file it came from.
 """
 
+import json
+
 from ..store import db
 from ..detection.rule_meta import TACTICS
 from ..detection.rules import RULE_LABELS
 from ..detection.severity import LEVELS, WEIGHT, level_of
+from ..findings import review
 
 LAYER_VERSION = "4.5"
 NAVIGATOR_VERSION = "4.9.0"  # the minimum the 4.5 spec accepts
@@ -35,18 +38,40 @@ _GRADIENT = ["#d9dde3", "#9fb7d6", "#e8b04b", "#d9822b", "#c0392b"]
 def build(case_id: str, manifest: dict) -> dict:
     """The layer for one case. Techniques come from the ATT&CK ids the rules
     wrote into findings - the same ids the Events and Review tabs show."""
+    rejected = sorted(k for k, v in review.current(case_id).items()
+                      if v.get("status") == review.REJECTED)
     rows = []
     if db.db_path(case_id).exists():
         con = db.connect(case_id, read_only=True)
         try:
-            rows = con.execute(
-                """
-                SELECT t, rid, max(lvl), count(*)
-                FROM (SELECT unnest(mitre) AS t, rid, lvl FROM findings)
-                GROUP BY t, rid
-                ORDER BY t, max(lvl) DESC, rid
-                """
-            ).fetchall()
+            if rejected:
+                k_src, k_user = db.entity_sql(con)
+                rows = con.execute(
+                    f"""
+                    WITH excl AS (SELECT unnest(from_json(?, '["VARCHAR"]')) AS k),
+                    kept AS (
+                        SELECT unnest(f.mitre) AS t, f.rid, f.lvl
+                        FROM findings f
+                        JOIN raw_events r USING (row_id)
+                        WHERE (f.rid || '|' || coalesce({k_src}, '') || '|' || coalesce({k_user}, ''))
+                              NOT IN (SELECT k FROM excl)
+                    )
+                    SELECT t, rid, max(lvl), count(*)
+                    FROM kept
+                    GROUP BY t, rid
+                    ORDER BY t, max(lvl) DESC, rid
+                    """,
+                    [json.dumps(rejected)],
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    """
+                    SELECT t, rid, max(lvl), count(*)
+                    FROM (SELECT unnest(mitre) AS t, rid, lvl FROM findings)
+                    GROUP BY t, rid
+                    ORDER BY t, max(lvl) DESC, rid
+                    """
+                ).fetchall()
         finally:
             con.close()
 

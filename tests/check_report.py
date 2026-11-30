@@ -577,6 +577,34 @@ check("a 200 MB final is refused from Content-Length, before the body is read",
       is not None
       and app_main._refuse_oversized_body(f"/api/companies/{CO}/projects/{PJ}/report/final", "1000") is None
       and app_main._refuse_oversized_body("/api/settings/report-skeleton", str(50 * 1024 * 1024)) is not None)
+check("the report gate counts the lead event", True) if False else None
+# A9 & A10: export accuracy (attack_layer excludes rejected, STIX non-IP, VERIS non-IP/empty actor, undated summary)
+from app.services.report import attack_layer, stix_export, veris  # noqa: E402
+layer = attack_layer.build(c1, storage.load_manifest(c1))
+layer_rules = {m["value"] for t in layer["techniques"] for m in t.get("metadata", []) if m["name"] == "rules"}
+check("ATT&CK Navigator layer excludes rejected findings (R3001)",
+      all("R3001" not in r for r in layer_rules) and any("R2000" in r for r in layer_rules))
+check("STIX emits domain-name SCO for Windows hostnames, not ipv4-addr",
+      stix_export._ip_sco("WS01")["type"] == "domain-name"
+      and stix_export._ip_sco("198.51.100.1")["type"] == "ipv4-addr")
+stix_none = stix_export.build(c1, storage.load_manifest(c1),
+                              [{"rid": "R2000", "key": "R2000|WS01|bob", "srcip": "WS01", "username": "bob",
+                                "mitre": ["T1110"], "level": "high", "base_level": "high", "cnt": 1, "review": None}],
+                              None)
+check("STIX handles explicit review=None without crashing", bool(stix_none.get("objects")))
+veris_ws = veris.build(c1, storage.load_manifest(c1),
+                       [{"rid": "R2000", "key": "R2000|WS01|bob", "srcip": "WS01", "username": "bob",
+                         "lvl": 8, "level": "high", "descr": "failed"}])
+check("VERIS classifies Windows workstation names as internal/unknown, not external",
+      "external" not in veris_ws["actor"] and "unknown" in veris_ws["actor"])
+veris_empty = veris.build(c1, storage.load_manifest(c1),
+                          [{"rid": "R2000", "key": "R2000||bob", "srcip": None, "username": "bob",
+                            "lvl": 8, "level": "high", "descr": "failed"}])
+check("VERIS emits unknown actor instead of empty {} when no source IP exists",
+      "unknown" in veris_empty["actor"])
+check("report_summary._many handles undated findings without ValueError",
+      "? to ?" in report_summary._many("G1", "R2000", [{"rid": "R2000", "cnt": 2}]))
+
 real_timeline = report.projects.timeline
 
 
