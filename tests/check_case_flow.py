@@ -237,6 +237,12 @@ def main() -> int:
               "flagged only keeps the window")
         check(all(ev(since=bad).status_code == 422 for bad in ("yesterday", f"{day}T05:10:00+07:00", "2026-02-30")),
               "not a date, an offset (never guessed) and an impossible date are refused")
+        zm = c.get(f"/api/cases/{Z}").json()
+        tl = f"/api/companies/{zm['company_id']}/projects/{zm['project_id']}/events"
+        check(all(c.get(tl, params={"since": bad}).status_code == 422
+                  for bad in ("yesterday", f"{day}T05:10:00+07:00", "2026-02-30"))
+              and c.get(tl, params={"since": day, "until": day}).status_code == 200,
+              "the task's Timeline reads the window with the same parser (case/window.py)")
         check(ev(since=f"{day}T23:59:59", until=f"{day}T00:00:00").json()["total"] == 0,
               "a reversed window holds nothing")
 
