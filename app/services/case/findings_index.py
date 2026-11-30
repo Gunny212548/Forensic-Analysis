@@ -44,8 +44,9 @@ def _stamp(case_id: str, company_id: str) -> tuple:
     from ..store import db
     # The custody log is in it because each row's confidence grades the source's
     # reliability from it (a failed integrity check moves B to E).
+    # The case's own ids, not the customer's registry file - see finding_ids.stamp.
     return filestamp.of(db.db_path(case_id), review.review_path(case_id),
-                        custody.custody_path(case_id), finding_ids.registry_path(company_id))
+                        custody.custody_path(case_id)) + (finding_ids.stamp(case_id),)
 
 
 def case_rows(manifest: dict) -> list[dict]:

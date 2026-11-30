@@ -100,7 +100,9 @@ frontend/src/
                        Re-process, events in file order, exports, Delete) ·
                        Users (the Settings menu item, admin: accounts and
                        ReportSkeleton) · Llm (#/llm, Manage > LLM, admin: model
-                       profiles as cards + a side-sheet editor, gotcha #89) · Login ·
+                       profiles as cards + a side-sheet editor, gotcha #89) · Password
+                       (#/password, the account's own password, 2026-11-30; the
+                       sidebar shows a menu item only to a role with its `need`) · Login ·
                        Placeholder (a menu page not built yet - none today)
   components/          Sidebar (app shell, FR-0, theme button) · StepBar
                        cards.jsx (summary card, area card, stat tile, folding

@@ -34,7 +34,8 @@ FINAL_MAX = 100 * 1024 * 1024
 FINAL_TYPES = {".docx": b"PK\x03\x04", ".pdf": b"%PDF-"}
 LEVEL_TH = {"critical": "วิกฤต", "high": "สูง", "medium": "กลาง", "low": "ต่ำ", "informational": "ข้อมูล"}
 DECISION_TH = {review.ACCEPTED: "ยืนยัน", review.MODIFIED: "ยืนยัน (แก้ไข)", review.REJECTED: "ปฏิเสธ"}
-REASON_TH = {"insufficient_evidence": "หลักฐานไม่พอ", "misinterpretation": "ตีความผิด",
+REASON_TH = {"benign_true_positive": "กิจกรรมที่ได้รับอนุญาตหรือไม่เป็นอันตราย (benign true positive)",
+             "insufficient_evidence": "หลักฐานไม่พอ", "misinterpretation": "ตีความผิด",
              "better_technique": "มีเทคนิคที่ตรงกว่า", "other": "อื่น ๆ"}
 
 

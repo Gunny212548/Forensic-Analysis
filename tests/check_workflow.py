@@ -637,6 +637,21 @@ def main() -> int:
         check(ov2["failed_case"] == O and any(x["case_id"] == O for x in ov2["attention"]),
               "the Overview links the failed case and lists its evidence problem")
 
+        # Last, because it adds a case to Workflow Co: its other cases' cached Dashboard and
+        # Findings rows must survive. They were stamped on the customer's id registry, which
+        # every new case appends to - one upload made all 51 cases of a customer cold (16.7 s).
+        print("a new case of the customer leaves its other cases' cached facts warm (2026-11-30)")
+        from app.services.case import findings_index, overview
+        from app.services.findings import finding_ids
+        from app.services.store import filestamp
+        facts_a, rows_a = overview._case_facts(A), findings_index.case_rows(storage.load_manifest(A))
+        reg_before = filestamp.of(finding_ids.registry_path(W))
+        upload(uc / "nightfall-auth.log", "Workflow Co")
+        jobs.wait_idle(120)
+        check(filestamp.of(finding_ids.registry_path(W)) != reg_before, "the new case wrote ids to the registry")
+        check(overview._case_facts(A) is facts_a, "the Dashboard facts of an earlier case are still the cached ones")
+        check(findings_index.case_rows(storage.load_manifest(A)) is rows_a, "and so are its Findings rows")
+
     print("FAILED: " + "; ".join(FAILED) if FAILED else "WORKFLOW OK")
     return 1 if FAILED else 0
 
