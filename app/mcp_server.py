@@ -46,6 +46,7 @@ from .services.detection import profiles, rule_meta
 from .services.findings import review
 from .services.report import veris
 from .services.store import custody, db, hashchain, storage
+from .services.case import event_queries
 from .services.detection.rules import RULE_ID_PATTERN, RULE_LABELS
 from .services.detection.severity import LEVELS, WEIGHT
 
@@ -261,7 +262,7 @@ def tool_get_source_profiles(args: dict) -> dict:
     m = _case(args.get("case_id"))
     _ready(m)
     ips = [str(i) for i in (args.get("ips") or [])][:50]
-    return {"case_id": m["case_id"], "profiles": db.source_profiles(m["case_id"], ips, limit=50)}
+    return {"case_id": m["case_id"], "profiles": event_queries.source_profiles(m["case_id"], ips, limit=50)}
 
 
 def _attack_path(case_id: str) -> dict:
@@ -343,7 +344,7 @@ def tool_search_events(args: dict) -> dict:
         raise ToolError("give at least one of ip, username, host, action, since, until "
                         "(get_timeline reads the whole case in order)")
     limit, offset = _page(args, 50)
-    res = db.search_events(m["case_id"], ip=args.get("ip"), username=args.get("username"),
+    res = event_queries.search_events(m["case_id"], ip=args.get("ip"), username=args.get("username"),
                            host=args.get("host"), action=args.get("action"),
                            since=_when(args.get("since"), "since"), until=_when(args.get("until"), "until"),
                            limit=limit, offset=offset)
@@ -357,7 +358,7 @@ def tool_get_events(args: dict) -> dict:
     ids = args.get("row_ids") or []
     if not ids or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in ids):
         raise ToolError("row_ids must be a non-empty list of row ids (integers)")
-    rows = db.events_by_id(m["case_id"], ids)
+    rows = event_queries.events_by_id(m["case_id"], ids)
     found = {r["row_id"] for r in rows}
     return {"case_id": m["case_id"], "evidence_sha256": _evidence_sha(m), "rows": rows,
             "missing": sorted(set(ids) - found) or None}
@@ -370,7 +371,7 @@ def tool_get_timeline(args: dict) -> dict:
     total, _ = db.counts(m["case_id"])
     return {"case_id": m["case_id"], "evidence_sha256": _evidence_sha(m), "order": "event time, then row",
             "total": total, "offset": offset,
-            "rows": db.list_raw(m["case_id"], limit, offset, order="time")}
+            "rows": event_queries.list_raw(m["case_id"], limit, offset, order="time")}
 
 
 def tool_list_confirmed(args: dict) -> dict:

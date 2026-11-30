@@ -13,6 +13,7 @@ from ..detection import areas, confidence, rule_meta
 from ..findings import finding_ids, lifecycle, related, review
 from ..ingest import provenance
 from ..store import custody, db
+from . import graph_queries
 
 
 def integrity_refused(manifest: dict) -> bool:
@@ -174,20 +175,20 @@ def attack_path(case_id: str) -> dict:
     decision), with how many are left."""
     confirmed, undecided = decided(case_id)
     if undecided:
-        return {"graph": {"nodes": [], "edges": []}, "risk": db.risk_scores(case_id, keys=[]),
+        return {"graph": {"nodes": [], "edges": []}, "risk": graph_queries.risk_scores(case_id, keys=[]),
                 "undecided": undecided, "confirmed": len(confirmed)}
-    return {"graph": db.build_graph(case_id, keys=confirmed), "risk": db.risk_scores(case_id, keys=confirmed),
+    return {"graph": graph_queries.build_graph(case_id, keys=confirmed), "risk": graph_queries.risk_scores(case_id, keys=confirmed),
             "undecided": 0, "confirmed": len(confirmed)}
 
 
 def edge_story(case_id: str, src: str, dst: str) -> dict:
-    """What happened on one edge of the attack path, by kind of event (db.edge_events) - of the
+    """What happened on one edge of the attack path, by kind of event (graph_queries.edge_events) - of the
     confirmed groups only, as the graph is drawn. `undecided` while a suggestion is not
     decided, and nothing then (the path waits for every decision)."""
     confirmed, undecided = decided(case_id)
     if undecided:
         return {"undecided": undecided, "total": 0, "summary": []}
-    return {"undecided": 0, "from": src, "to": dst, **db.edge_events(case_id, src, dst, keys=confirmed)}
+    return {"undecided": 0, "from": src, "to": dst, **graph_queries.edge_events(case_id, src, dst, keys=confirmed)}
 
 
 def created_at(case_id: str, manifest: dict) -> str | None:

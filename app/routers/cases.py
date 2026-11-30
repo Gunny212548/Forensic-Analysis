@@ -14,6 +14,7 @@ from ..services.findings import lifecycle, review
 from ..services.ingest import merge, provenance
 from ..services.report import attack_layer, stix_export, veris
 from ..services.store import custody, db, jobs, storage
+from ..services.case import event_queries
 from ..services.detection import areas, rule_meta
 from ..services.detection.rules import RULE_ID_PATTERN
 
@@ -368,7 +369,7 @@ def get_case_events(
                                 since=lo, until=hi)
         events, total = page["rows"], page["total"]
     else:
-        events = db.list_raw(case_id, limit, offset, order=order, since=lo, until=hi)
+        events = event_queries.list_raw(case_id, limit, offset, order=order, since=lo, until=hi)
         total = total_rows
     first, last = _cached(case_id, ("ts_range",), lambda: db.ts_range(case_id))
 

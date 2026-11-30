@@ -23,7 +23,7 @@ What is a rule and what is not (docs/specs/rules_review.md, the user's D12/D13 o
 "What is this event?" (layer A) is the event's own `action` / `verdict`,
 written by the log source profile; the former R1000-R1004 named exactly that
 and made every login a finding to review, so they are gone. "Is it unusual
-here?" (layer C) is a fact shown on the event (db.list_raw), never a finding;
+here?" (layer C) is a fact shown on the event (event_queries.list_raw), never a finding;
 R2001 (refused repeatedly), R3000 (the vendor's app risk) and R3006 (a listed
 scanner refused) moved there. Their metadata stays in rule_meta.py, status
 `deprecated`, so cases processed before still show what their findings were.
@@ -74,7 +74,7 @@ RULES: list[tuple[str, str]] = [
     # and the rows flagged are restricted to denied traffic. Without that
     # restriction this fired on every row of any source that merely reaches
     # 10 distinct ports - on the corpus it flagged a workstation's 18,972
-    # allowed connections as a port scan, and handed db.risk_scores() two
+    # allowed connections as a port scan, and handed graph_queries.risk_scores() two
     # lvl-7 terms with n=25,579 that pushed that host above real findings.
     # Measured over 13,666 sources: distinct destination ports per source is
     # median 1 / p90 1, 15 sources reach >=10 and every one of them is
@@ -403,7 +403,7 @@ RULES: list[tuple[str, str]] = [
     """),
 
     # (R3006, a listed source refused at the perimeter, is a layer C fact now:
-    # db.list_raw shows the listing on the event.)
+    # event_queries.list_raw shows the listing on the event.)
 
     ("R3002", """
         INSERT INTO findings
@@ -420,7 +420,7 @@ RULES: list[tuple[str, str]] = [
 
 
 # Short human labels per rule, used to name edges in the SQL-built attack
-# graph (db.build_graph). The sign-in rules are deliberately protocol-neutral:
+# graph (graph_queries.build_graph). The sign-in rules are deliberately protocol-neutral:
 # they used to say "SSH" because auth.log was the only source, but CSV auth
 # exports (Azure AD sign-ins) now set `action` too, and an SSH label on a web
 # sign-in propagates straight into the AI narrative. The `descr` written into findings is a full
