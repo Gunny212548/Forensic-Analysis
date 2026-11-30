@@ -11,11 +11,6 @@ spec it belongs to.
   `D:/logtest/windows/eventviewer/`. A test merge on 2026-11-04 found three conflicts from drift:
   `case_views`, `check_windows`, and `Provenance.jsx`, which `main` removed on 2026-10-27. These
   need the user's call when W5 resumes.
-- **The report summary's budget** (`docs/specs/manage_llm.md`, review of 2026-11-25):
-  `report_summary.COMPLETION_TOKENS` (2,400) is sent whatever the active profile's max tokens say.
-  A hosted endpoint with a per-minute output cap refuses the call or cuts it off. The choice is
-  between capping it at the profile's value and saying on the LLM page that the value covers the
-  review only.
 - **Q143** (`docs/specs/windows_rules.md`, story 5h): a host that stops logging. No document read
   so far gives a method.
 - **Sign in with Google** (gotcha #82): it has never been tried against Google. It needs the OAuth

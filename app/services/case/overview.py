@@ -123,13 +123,19 @@ def _case_facts(case_id: str) -> dict:
                 wf_open_lvls.append(f["lvl"] or 0)
     review_ts = [e["ts"] for e in review.log(case_id) if e.get("ts")]
 
-    # Per rule, its suggestions by the analyst's decision (Top rules); per ATT&CK
-    # tactic, the suggestions whose techniques reach it - one suggestion can reach
-    # several tactics.
+    # Per rule, its suggestions by the analyst's decision (Top rules), plus rejection breakdown
+    # between Benign TP (rule detected real authorised activity) and False Positive (rule/decoder
+    # error); per ATT&CK tactic, the suggestions whose techniques reach it.
     by_rule: dict[str, Counter] = {}
+    by_rule_reject: dict[str, Counter] = {}
     tactics: Counter = Counter()
     for f in collapsed:
-        by_rule.setdefault(f["rid"], Counter())[state.get(f["key"], {}).get("status", review.UNREVIEWED)] += 1
+        st = state.get(f["key"], {})
+        status = st.get("status", review.UNREVIEWED)
+        by_rule.setdefault(f["rid"], Counter())[status] += 1
+        if status == review.REJECTED:
+            kind = "benign_tp" if st.get("reason_code") == "benign_true_positive" else "false_positive"
+            by_rule_reject.setdefault(f["rid"], Counter())[kind] += 1
         for t in rule_meta.finding_tactics(f.get("rid"), f.get("mitre") or []):
             tactics[t] += 1
 
@@ -211,7 +217,7 @@ def _case_facts(case_id: str) -> dict:
              "wf_tracked": wf_tracked, "wf_open": len(wf_open_lvls), "areas": area_facts,
              "wf_open_max_lvl": max(wf_open_lvls) if wf_open_lvls else None,
              "last_review": max(review_ts) if review_ts else None,
-             "rules": by_rule, "tactics": tactics, "coverage": coverage}
+             "rules": by_rule, "rule_rejects": by_rule_reject, "tactics": tactics, "coverage": coverage}
     with _lock:
         _cache[case_id] = (stamp, facts)
     return facts
@@ -427,8 +433,10 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
             tactic_agg[t] += n
             tactic_customers.setdefault(t, set()).add(customer)
         for rid, decisions in facts["rules"].items():
-            r = rule_agg.setdefault(rid, {"decisions": Counter(), "customers": set(), "cases": Counter()})
+            r = rule_agg.setdefault(rid, {"decisions": Counter(), "rejects": Counter(),
+                                          "customers": set(), "cases": Counter()})
             r["decisions"].update(decisions)
+            r["rejects"].update((facts.get("rule_rejects") or {}).get(rid, ()))
             r["customers"].add(customer)
             r["cases"][m["case_id"]] += sum(decisions.values())
         if facts["wf_unreviewed"]:
@@ -575,15 +583,36 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
     # Every suggestion by the analyst's decision, the Dashboard's decisions bar - the
     # same counts the top rules split per rule, so they add up to "reviewable".
     decided = Counter()
+    total_rejects = Counter()
     for r in rule_agg.values():
         decided.update(r["decisions"])
+        total_rejects.update(r["rejects"])
     decisions = {"accepted": decided[review.ACCEPTED], "modified": decided[review.MODIFIED],
                  "rejected": decided[review.REJECTED], "undecided": decided[review.UNREVIEWED]}
+    all_confirmed = decided[review.ACCEPTED] + decided[review.MODIFIED]
+    all_decided = all_confirmed + decided[review.REJECTED]
+    rule_scorecard = {
+        "decided": all_decided,
+        "accepted": all_confirmed,
+        "benign_tp": total_rejects["benign_tp"],
+        "false_positive": total_rejects["false_positive"],
+        "precision": round(all_confirmed / all_decided, 4) if all_decided else None,
+        "behaviour_accuracy": round((all_confirmed + total_rejects["benign_tp"]) / all_decided, 4)
+        if all_decided else None,
+    }
     for rid, r in sorted(rule_agg.items(), key=lambda x: (-sum(x[1]["decisions"].values()), x[0]))[:10]:
         d = r["decisions"]
+        rej = r["rejects"]
+        conf = d[review.ACCEPTED] + d[review.MODIFIED]
+        dec_n = conf + d[review.REJECTED]
+        benign_tp = rej["benign_tp"]
+        false_pos = rej["false_positive"]
         top_rules.append({"rid": rid, "label": rules.RULE_LABELS.get(rid, rid),
                           "suggestions": sum(d.values()), "accepted": d[review.ACCEPTED],
                           "modified": d[review.MODIFIED], "rejected": d[review.REJECTED],
+                          "benign_tp": benign_tp, "false_positive": false_pos,
+                          "precision": round(conf / dec_n, 4) if dec_n else None,
+                          "behaviour_accuracy": round((conf + benign_tp) / dec_n, 4) if dec_n else None,
                           "undecided": d[review.UNREVIEWED],
                           "customers": sorted(r["customers"], key=str.lower),
                           # The case holding most of its suggestions, opened on Attack events.
@@ -673,6 +702,7 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
         "attention_files": attention_files,
         "tactics": tactic_cards,
         "top_rules": top_rules,
+        "rule_scorecard": rule_scorecard,
         # One technique is the same behaviour in every customer, so it stays
         # one card - naming each customer it was seen in.
         "techniques": [{"id": t, "name": TECHNIQUE_NAMES.get(t, ""), "cases": n, "findings": tech_findings[t],
