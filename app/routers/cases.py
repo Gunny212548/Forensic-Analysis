@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from collections import OrderedDict
 
@@ -614,6 +615,46 @@ def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
                                 "; nothing was recorded")
         entries = review.accept_many(case_id, keys, request.state.user["email"], ai)
     return {"recorded": len(entries), "entries": entries}
+
+
+@router.post("/{case_id}/events/review")
+def record_event_review(case_id: str, request: Request, body: dict = Body(...)):
+    """The analyst's decision on events reached by following a lead: "attack" (an attack event,
+    drawn on the Attack timeline and path), "unrelated", or "unreview" (docs/specs/attack_tracking.md
+    AT-D6). One hash-chained line for the rows given; the actor is the signed-in account. A lead is
+    not a suggestion: this never decides one, and no suggestion waits for it (AT-D8)."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.REVIEW, manifest.get("company_id"))
+    rows = body.get("row_ids")
+    if (not isinstance(rows, list) or not 0 < len(rows) <= review.EVENT_ROWS_MAX
+            or not all(isinstance(r, int) and not isinstance(r, bool) for r in rows)):
+        raise HTTPException(400, f"row_ids must be a list of 1 to {review.EVENT_ROWS_MAX} row ids")
+    origin = body.get("origin")
+    if origin is not None and (not isinstance(origin, dict) or len(json.dumps(origin)) > 4000):
+        raise HTTPException(400, "origin must be a small object")
+    rows = sorted(set(rows))
+    if not db.db_path(case_id).exists():
+        raise HTTPException(409, "This evidence has no events yet")
+    con = db.connect(case_id, read_only=True)
+    try:
+        found = con.execute("SELECT count(*) FROM raw_events WHERE row_id IN "
+                            "(SELECT unnest(from_json(?, '[\"BIGINT\"]')))", [json.dumps(rows)]).fetchone()[0]
+    finally:
+        con.close()
+    if found != len(rows):
+        raise HTTPException(404, "Some of these events are not in this evidence")
+    with storage.PROJECT_LOCK:
+        closed = projects.closed_reason(manifest)
+        if closed:
+            raise HTTPException(409, closed)
+        try:
+            entry = review.record_events(case_id, rows, (body.get("action") or "").strip(),
+                                         request.state.user["email"], origin)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    return {"entry": entry}
 
 
 @router.get("/{case_id}/review-log")

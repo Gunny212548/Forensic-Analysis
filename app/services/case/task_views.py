@@ -162,9 +162,10 @@ def edge_story(company_id: str, project_id: str, src: str, dst: str) -> dict:
     total, per_case = 0, []
     for m in cases:
         keys = decisions[m["case_id"]][0]
-        if not keys:
+        events = review.attack_events(m["case_id"])
+        if not keys and not events:
             continue
-        story = graph_queries.edge_events(m["case_id"], src, dst, keys=keys, with_accounts=True)
+        story = graph_queries.edge_events(m["case_id"], src, dst, keys=keys, with_accounts=True, events=events)
         if not story["total"]:
             continue
         total += story["total"]

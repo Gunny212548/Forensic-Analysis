@@ -107,6 +107,8 @@ frontend/src/
   components/          Sidebar (app shell, FR-0, theme button) · StepBar
                        cards.jsx (summary card, area card, stat tile, folding
                        section) · icons.jsx (stroke icons, inline SVG)
+                       FollowPanel (following the attacker: leads, facts, Attack
+                       event / Not related, gotcha #95) ·
                        EventsTable · ReviewPanel (Attack events, by area and
                        rule) · AiReview · FindingEvents · RuleCard (Sigma/ADS)
                        Evidence (custody) · Mapping (how each file was read) ·

@@ -164,7 +164,7 @@ def gate(company_id: str, project_id: str) -> dict:
     if report_skeleton.current() is None:
         reasons.append("no report skeleton uploaded (Settings)")
     return {"open": not reasons, "reasons": reasons, "undecided": t["undecided"],
-            "confirmed": len(t["findings"])}
+            "confirmed": len(t["findings"]), "confirmed_events": len(t.get("events") or [])}
 
 
 # ---------------------------------------------------------------- the context
@@ -193,8 +193,10 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
         exec_summary.append(f"[ระบบตัดย่อหน้านี้ออก เพราะ{why} - ข้อความเดิม: {w.get('text')}]")
     if summary.get("error"):
         exec_summary.append(f"[AI ร่างไม่ได้ เพราะ{report_th.ai_error(summary['error'])} - ผู้วิเคราะห์ต้องเขียนเอง]")
-    firsts = [f["ts_first"] for f in groups if f.get("ts_first")]
-    lasts = [f.get("ts_last") or f.get("ts_first") for f in groups if f.get("ts_first")]
+    lead_events = t.get("events") or []
+    firsts = [f["ts_first"] for f in groups if f.get("ts_first")] + [e["ts"] for e in lead_events if e.get("ts")]
+    lasts = ([f.get("ts_last") or f.get("ts_first") for f in groups if f.get("ts_first")]
+             + [e["ts"] for e in lead_events if e.get("ts")])
     first, last = (min(firsts), max(lasts)) if firsts else (None, None)
     reached = {ta for f in groups for ta in rule_meta.finding_tactics(f.get("rid"), f.get("mitre"))}
     tactics = ", ".join(report_th.tactic(tid, n) for tid, _ta, n in rule_meta.TACTIC_ORDER if tid in reached) or "-"
@@ -273,6 +275,15 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
                           "admiralty": (f.get("admiralty") or {}).get("code") or "-",
                           "note": DECISION_TH.get(rv.get("status"), rv.get("status") or "-")
                           + (f" - {rv.get('note')}" if rv.get("note") else "")})
+    # Events the analyst confirmed while following a lead (attack_tracking.md AT-D7): no rule named
+    # them, so they carry E<n> and the event itself, in time order among the groups.
+    for n, e in enumerate(lead_events, 1):
+        timeline.append({"ref": f"E{n}", "time": (e.get("ts") or "-")[:19], "tactic": "-",
+                         "finding": f"{e.get('event') or 'เหตุการณ์'} (ผู้วิเคราะห์ยืนยันจากการไล่ตามรอย)",
+                         "src": e.get("src") or e.get("host") or "-",
+                         "dst": f"{e.get('dst')}{':' + str(e['port']) if e.get('port') else ''}" if e.get("dst") else "-",
+                         "account": e.get("account") or "-", "events": "1"})
+    timeline.sort(key=lambda r: r["time"])
     edges = [{"src": e.get("from") or "-", "dst": e.get("to") or "-",
               "technique": ", ".join(e.get("mitre") or []) or "-",
               "accounts": ", ".join(e.get("accounts") or []) or "-", "events": f"{e.get('count') or 0:,}"}
@@ -363,7 +374,8 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
         "ai_model": summary.get("model") or "-", "exec_summary": exec_summary,
         "question": question_text(project) or "-",
         "first_confirmed": (first or "-")[:19], "last_confirmed": (last or "-")[:19], "dwell": _dwell(first, last),
-        "confirmed_count": str(len(groups)), "suggestion_count": str(suggestions), "tactics": tactics,
+        "confirmed_count": str(len(groups) + len(lead_events)), "suggestion_count": str(suggestions),
+        "tactics": tactics,
         "period_from": (min(all_first) if all_first else "-")[:19], "period_to": (max(all_last) if all_last else "-")[:19],
         "evidence_count": str(len(evidence)), "case_count": str(len(cases)), "evidence": evidence,
         "standards": standards, "tools": tools, "attack_timeline": timeline, "edges": edges,
@@ -482,8 +494,11 @@ def make_draft(company_id: str, project_id: str, actor: dict, *, details: str = 
     # The model takes 10-60 s. A decision changed meanwhile would leave the summary citing F<n>
     # that section 7 numbers differently, or a group no longer confirmed: refuse, make it again.
     again = gate(company_id, project_id)
-    before = [(f["case_id"], f["key"]) for f in t["findings"]]
-    now_confirmed = [(f["case_id"], f["key"]) for f in projects.timeline(company_id, project_id)["findings"]]
+    def confirmed_of(tl):
+        return ([(f["case_id"], f["key"]) for f in tl["findings"]]
+                + [(e["case_id"], e["row_id"]) for e in tl.get("events") or []])
+    before = confirmed_of(t)
+    now_confirmed = confirmed_of(projects.timeline(company_id, project_id))
     if not again["open"] or now_confirmed != before:
         raise NotReady("a decision or a case changed while the draft was being made - make it again")
     now = datetime.now(TZ)
@@ -516,7 +531,7 @@ def make_draft(company_id: str, project_id: str, actor: dict, *, details: str = 
             "skeleton_sha256": skeleton["sha256"], "details": (details or "")[:500],
             # The cover-page names, so the page offers them again for the next draft.
             "people": {k: v for k, v in (people or {}).items() if v},
-            "confirmed": len(t["findings"]),
+            "confirmed": len(t["findings"]), "confirmed_events": len(t.get("events") or []),
             "attack_path_png_sha256": hashlib.sha256(png).hexdigest() if png else None,
             "attack_path_svg_sha256": hashlib.sha256(svg).hexdigest() if svg else None,
             "summary": {"model": summary.get("model"), "kept": len(summary.get("paragraphs") or []),

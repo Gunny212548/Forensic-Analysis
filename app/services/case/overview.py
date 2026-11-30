@@ -460,6 +460,17 @@ def build(company_id: str | None = None, project_id: str | None = None) -> dict:
         for entry in review.log(m["case_id"]):
             rid = entry.get("finding_key", "").split("|")[0]
             who = entry.get("actor") or "someone"
+            if entry.get("kind") == "event_review":
+                # A decision on events reached by following a lead (attack_tracking.md AT-D6).
+                n = len(entry.get("event_rows") or [])
+                what = ("took back the decision on" if entry.get("action") == "unreview"
+                        else f"marked {entry.get('status', '').lower()}:")
+                recent.append({"ts": entry.get("ts"), "kind": "review", "case_id": m["case_id"],
+                               "level": "ok" if entry.get("action") == "attack" else "muted",
+                               "customer": customer,
+                               "text": f"{who} {what} {n} event{'s' if n != 1 else ''} from a lead "
+                                       f"in {m.get('original_filename')}"})
+                continue
             if entry.get("kind") == "lifecycle":
                 # Status changes share the review log (lifecycle.py).
                 what = (f"moved {rid} to {entry['to']}" if entry.get("to")

@@ -24,7 +24,7 @@ from . import case_delete, case_views, overview
 from ..detection import rule_meta
 from ..findings import review
 from ..store import custody, hashchain, storage
-from . import graph_queries
+from . import graph_queries, tracking
 from ..detection.severity import level_of
 
 CONFIRMED = (review.ACCEPTED, review.MODIFIED)
@@ -282,7 +282,7 @@ def timeline(company_id: str, project_id: str) -> dict:
     order its first event happened, each naming its case - the case page's Attack
     timeline, project-wide - and how many suggestions are still not decided. Empty while
     any is: a suggestion not decided is not proven either way (the user, 2026-10-28)."""
-    rows, undecided, cases = [], 0, []
+    rows, undecided, cases, events = [], 0, [], []
     for m in _analysed(company_id, project_id):
         found = case_views.findings_view(m["case_id"], m, assign_ids=False)
         undecided += sum(1 for f in found if f["review"]["status"] == review.UNREVIEWED)
@@ -290,11 +290,14 @@ def timeline(company_id: str, project_id: str) -> dict:
                 for f in found if f["review"]["status"] in CONFIRMED]
         cases.append({"case_id": m["case_id"], "file": m.get("original_filename"), "confirmed": len(mine)})
         rows += mine
+        # The events the analyst confirmed while following a lead (attack_tracking.md AT-D7).
+        events += tracking.confirmed_events(m["case_id"], m)
     if undecided:
-        rows = []
+        rows, events = [], []
     # ts_first is zone-stamped text, so it sorts as written; a group with no time goes last.
     rows.sort(key=lambda f: (f.get("ts_first") or "\uffff", f["case_id"], f["key"]))
-    return {"findings": rows, "undecided": undecided, "cases": cases,
+    events.sort(key=lambda e: (e.get("ts") or "\uffff", e["case_id"], e["row_id"]))
+    return {"findings": rows, "events": events, "undecided": undecided, "cases": cases,
             "tactic_order": [{"id": t, "ta": ta, "name": n} for t, ta, n in rule_meta.TACTIC_ORDER]}
 
 
@@ -318,7 +321,8 @@ def graph(company_id: str, project_id: str) -> dict:
         keys = decisions[m["case_id"]][0]
         # By id: two cases may carry the same file name (two exports both "log.csv").
         case = {"case_id": m["case_id"], "file": m.get("original_filename")}
-        graph = graph_queries.build_graph(m["case_id"], keys=keys, tally_out=True)
+        graph = graph_queries.build_graph(m["case_id"], keys=keys, tally_out=True,
+                                          events=review.attack_events(m["case_id"]))
         # A node's facts (IAI-61): the case that says most - one where a feed lists the address,
         # or the node is a target (an account), beats one that does not.
         for node in graph["nodes"]:
