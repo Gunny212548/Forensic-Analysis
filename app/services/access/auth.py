@@ -169,7 +169,9 @@ def user_from_token(token: str | None) -> dict | None:
         return None
     payload, sig = token.rsplit(".", 1)
     expected = _b64(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
-    if not hmac.compare_digest(sig, expected):
+    # Bytes, not str: compare_digest raises TypeError on a str with a non-ASCII character, and
+    # the cookie is whatever the client sent - that was a 500 instead of a 401.
+    if not hmac.compare_digest(sig.encode("utf-8", "surrogateescape"), expected.encode()):
         return None
     try:
         data = json.loads(_unb64(payload))
@@ -178,7 +180,8 @@ def user_from_token(token: str | None) -> dict | None:
     if data.get("exp", 0) < time.time():
         return None
     user = load_users().get(data.get("email"))
-    if user is None or not hmac.compare_digest(str(data.get("pv", "")), _password_version(user)):
+    if user is None or not hmac.compare_digest(str(data.get("pv", "")).encode("utf-8", "surrogateescape"),
+                                               _password_version(user).encode()):
         return None  # no such account any more, or its password changed since
     if user.get("disabled"):
         return None  # disabled since the session began

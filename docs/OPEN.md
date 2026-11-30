@@ -32,9 +32,6 @@ spec it belongs to.
 
 ## Known defects, not fixed
 
-- `auth.user_from_token` passes the cookie's signature as a `str` to `hmac.compare_digest`. A
-  non-ASCII cookie raises `TypeError` there, which gives a 500 instead of a sign-in. Fix it by
-  comparing bytes.
 - From the UX walk of 2026-11-04 (round 2), not re-checked since the task page (gotcha #88)
   replaced the case and Upload pages:
   - "Modified" asks for nothing.
