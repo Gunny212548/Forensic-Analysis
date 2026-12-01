@@ -40,35 +40,47 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
   const [bulkError, setBulkError] = useState('') // said in the bar, where the analyst is looking
   // The walk open from an accepted suggestion (FollowPanel, docs/specs/attack_tracking.md), or null.
   const [following, setFollowing] = useState(null)
-  const togglePick = (keys, on) =>
+  const togglePick = (keys, on) => {
+    setBulkError('')
     setPicked((prev) => {
       const next = new Set(prev)
       for (const k of keys) (on ? next.add(k) : next.delete(k))
       return next
     })
+  }
+  const single = onlyKey != null
+  const isPickable = (f, d = data) =>
+    !single && mayReview && !d?.decisions_locked && f.review?.status === 'Unreviewed'
   async function acceptPicked() {
     setBulkBusy(true)
     setBulkError('')
     try {
       // One request per case, all or nothing within each (the batch route is a case's).
+      // Filter with isPickable so a suggestion decided individually (or refreshed meanwhile)
+      // is never sent in the batch and cannot wedge Accept with repeated 409s.
       const byCase = new Map()
       for (const f of data.findings || []) {
-        if (!picked.has(idOf(f))) continue
+        if (!picked.has(idOf(f)) || !isPickable(f)) continue
         if (!byCase.has(caseOf(f))) byCase.set(caseOf(f), [])
         byCase.get(caseOf(f)).push(f.key)
+      }
+      if (!byCase.size) {
+        setPicked(new Set())
+        return
       }
       for (const [cid, keys] of byCase) await acceptReviewBatch(cid, keys)
       setPicked(new Set())
       await load()
       onChanged?.()
     } catch (err) {
-      // Someone may have decided one meanwhile, or closed the project (409): reloading drops
-      // what can no longer be ticked, so the bar says so instead of asking for a reload.
+      // Someone may have decided one meanwhile, or closed the project (409): reloading prunes
+      // what can no longer be ticked, so the next click only sends remaining undecided items.
       await load()
+      const msg = err?.message || 'Could not accept the selected suggestions'
       setBulkError(
         err.status === 409
-          ? `${err.message[0].toUpperCase()}${err.message.slice(1)}. The list was refreshed.`
-          : err.message,
+          ? `${msg[0].toUpperCase()}${msg.slice(1)}. The list was refreshed.`
+          : msg,
       )
     } finally {
       setBulkBusy(false)
@@ -78,7 +90,20 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
   const load = useCallback(async () => {
     setError('')
     try {
-      setData(await (task ? getTaskFindings(task.company_id, task.project_id) : getFindings(caseId)))
+      const nextData = await (task ? getTaskFindings(task.company_id, task.project_id) : getFindings(caseId))
+      setData(nextData)
+      // Drop any previously ticked key that is no longer undecided (e.g. decided individually or
+      // in another tab, or after a 409 refresh), so stale keys never stay stuck in `picked`.
+      setPicked((prev) => {
+        if (!prev.size) return prev
+        const open = new Set(
+          (nextData.findings || [])
+            .filter((f) => f.review?.status === 'Unreviewed')
+            .map((f) => (task ? `${f.case_id}|${f.key}` : f.key)),
+        )
+        const kept = new Set([...prev].filter((k) => open.has(k)))
+        return kept.size === prev.size ? prev : kept
+      })
     } catch (err) {
       setError(err.message)
     }
@@ -141,8 +166,10 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
 
   async function submit(f, action, extra = {}) {
     setBusyKey(idOf(f))
+    setBulkError('')
     try {
       await postReview(caseOf(f), { finding_key: f.key, action, ...extra })
+      togglePick([idOf(f)], false)
       setRejecting(null)
       setReasonCode('')
       setReasonNote('')
@@ -177,10 +204,9 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
 
   // One finding on its own page (FindingDetail): only that finding, without the
   // case-wide gate, history banner and workflow totals around it.
-  const single = onlyKey != null
   const shown = single ? findings.filter((f) => f.key === onlyKey) : findings
   // A suggestion can be ticked when the analyst may decide it now and has not yet.
-  const canPick = (f) => !single && mayReview && !data.decisions_locked && f.review.status === 'Unreviewed'
+  const canPick = (f) => isPickable(f)
   const pickedNow = findings.filter((f) => picked.has(idOf(f)) && canPick(f)).map(idOf)
   // The tick on a rule's head: every suggestion of it not decided yet.
   const ruleTools = (items) => {
@@ -295,7 +321,7 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
           <button type="button" className="rv-btn rv-accept" disabled={bulkBusy} onClick={acceptPicked}>
             {bulkBusy ? 'Accepting...' : `Accept ${fmtNum(pickedNow.length)} selected`}
           </button>
-          <button type="button" className="rv-btn" disabled={bulkBusy} onClick={() => setPicked(new Set())}>
+          <button type="button" className="rv-btn" disabled={bulkBusy} onClick={() => { setBulkError(''); setPicked(new Set()) }}>
             Clear
           </button>
           {bulkError && <span className="rv-bulk-error">{bulkError}</span>}
