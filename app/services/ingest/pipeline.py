@@ -26,7 +26,7 @@ from itertools import chain, islice
 from pathlib import Path
 
 from ... import config
-from . import (archive, checkpoint_le, decode, identify, logsources, parsers, period, products,
+from . import (archive, checkpoint_le, custom_profiles, decode, identify, logsources, parsers, period, products,
     provenance, repro, winevent)
 from ..detection import intel, profiles, rules, severity, sigma
 from ..findings import finding_ids
@@ -441,6 +441,11 @@ def _ingest_file(con, case_id: str, path: Path, kind: str, start: int,
     if read_as:
         kind = read_as
     if found["status"] != identify.SUPPORTED:
+        custom = custom_profiles.for_case(case_id)
+        if custom is not None:
+            added, truncated, mapping = custom_profiles.ingest(con, path, start, custom, report)
+            _file_notes(mapping, parsers.detect_encoding(path), f"custom:{custom['kind']}", found)
+            return _coverage(con, start, added, mapping), truncated, mapping
         report(1.0)
         return 0, False, {"method": found["status"], "profile": None, "name": found["name"],
                           "fields": {}, "heuristic_fields": [], "docs": [], "notes": [],

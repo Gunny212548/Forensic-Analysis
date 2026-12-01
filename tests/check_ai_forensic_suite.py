@@ -28,9 +28,10 @@ sys.path.insert(0, args.repo)
 
 from fastapi.testclient import TestClient  # noqa: E402
 from app.services.access import auth  # noqa: E402
-from app.services.ai import cluster_triage, command_analyzer, copilot, json_call, peer_review, rule_optimizer  # noqa: E402
+from app.services.ai import cluster_triage, command_analyzer, copilot, json_call, parser_gen, peer_review, rule_optimizer  # noqa: E402
+from app.services.case import projects  # noqa: E402
 from app.services.findings import finding_queries, review  # noqa: E402
-from app.services.ingest import pipeline  # noqa: E402
+from app.services.ingest import custom_profiles, pipeline  # noqa: E402
 from app.services.store import hashchain, storage  # noqa: E402
 
 failures = 0
@@ -427,6 +428,82 @@ with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
     check("POST /ai/investigate bad max_steps -> 400",
           c.post(f"/api/companies/{co_a}/projects/{PJ}/ai/investigate",
                  json={"start": {"events": [{"case_id": cid_win, "row_id": int(r_in)}]}, "max_steps": 99}).status_code == 400)
+
+# --------------------------------------------------------------------------- 9. Wave 3: #1 LLM Parser Profile Generator
+# ReDoS safety guard check
+try:
+    custom_profiles.validate_profile({"name": "Evil", "kind": "regex", "regex": r"(?P<action>(a+)+)b"})
+    check("custom_profiles rejects nested-quantifier ReDoS regex", False)
+except ValueError:
+    check("custom_profiles rejects nested-quantifier ReDoS regex", True)
+
+# Upload an unrecognized custom JSON-lines app log (initially 0 rows, method=unrecognised)
+custom_lines = [
+    json.dumps({"event_time": f"2026-10-15T03:1{i}:00+07:00", "client_ip": "198.51.100.88",
+                "server_ip": "10.0.5.5", "dest_port": "8443", "actor": "svc.api",
+                "node": "api01", "event_type": "token_login", "decision": "deny"})
+    for i in range(6)
+]
+p_cust = scratch / "custom-app.log"
+p_cust.write_text("\n".join(custom_lines) + "\n", encoding="utf-8")
+cid_cust = storage.create_case("custom-app.log", "log", p_cust.stat().st_size,
+                               company_id=co_a, company_name="Alpha Corp", project=pj)["case_id"]
+raw_cust = storage.raw_path(cid_cust, "log")
+shutil.copy(p_cust, raw_cust)
+pipeline.process_case(cid_cust, raw_cust, "log")
+m_before = storage.load_manifest(cid_cust)
+check("unrecognized custom log initially kept with 0 rows (nothing guessed, gotcha #53)",
+      m_before["status"] == "ready" and m_before["total_rows"] == 0
+      and m_before["mapping"]["method"] == "unrecognised")
+
+# Draft profile + 1,000-line dry-run via stand-in LLM
+try:
+    def _fake_parser_llm(system, user, schema, max_tokens=1200):
+        return {
+            "name": "Internal API Gateway JSON",
+            "kind": "json",
+            "field_map": {
+                "ts": "event_time", "srcip": "client_ip", "dstip": "server_ip",
+                "dstport": "dest_port", "username": "actor", "hostname": "node",
+                "action": "event_type", "verdict": "decision",
+            },
+            "rationale": "Mapped JSON keys from sample lines",
+        }, {"status": "ok", "model": "fake-32b", "provider": "ollama"}
+    json_call.call_json = _fake_parser_llm
+    drafted = parser_gen.draft_for_case(cid_cust, raw_cust, use_llm=True)
+    dr = drafted["dry_run"]
+    check("parser_gen drafts declarative JSON profile with 100% dry-run parse + valid timestamps & IPs",
+          drafted["source"] == "ai" and dr["parsed_rows"] == 6 and dr["parsed_pct"] == 100.0
+          and dr["ts_non_null_pct"] == 100.0 and dr["ip_valid_pct"] == 100.0 and dr["usable"] is True)
+finally:
+    json_call.call_json = orig_call
+
+# Save approved profile + reprocess -> all 6 rows now loaded into raw_events!
+saved_prof = custom_profiles.save_profile(co_a, drafted["dry_run"]["profile"], "analyst@aif.test", case_id=cid_cust)
+storage.update_case(cid_cust, custom_profile_id=saved_prof["profile_id"])
+pipeline.process_case(cid_cust, raw_cust, "log")
+m_after = storage.load_manifest(cid_cust)
+check("reprocess with analyst-approved custom profile ingests all 6 rows cleanly",
+      m_after["status"] == "ready" and m_after["total_rows"] == 6
+      and m_after["mapping"]["method"] == "custom_profile")
+check("custom_profiles audit log is hash-chained and intact",
+      hashchain.verify(custom_profiles._log_path(co_a))["intact"])
+
+# API routes for parser/draft and parser/apply (incl. Closed project 409 guard!)
+with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
+    c.post("/api/auth/login", json={"email": "analyst@aif.test", "password": "correct horse battery"})
+    r_dr = c.post(f"/api/cases/{cid_cust}/parser/draft", json={"use_llm": False})
+    check("POST /cases/{id}/parser/draft -> 200 with deterministic fallback",
+          r_dr.status_code == 200 and r_dr.json()["dry_run"]["parsed_rows"] == 6)
+    r_bad = c.post(f"/api/cases/{cid_cust}/parser/apply",
+                   json={"profile": {"name": "Bad", "kind": "regex", "regex": r"(?P<action>(a+)+)b"}})
+    check("POST /cases/{id}/parser/apply rejects ReDoS regex -> 400", r_bad.status_code == 400)
+    # Close the project -> POST /parser/apply must be refused 409!
+    for f in finding_queries.collapsed_findings(cid_cust):
+        review.record_review(cid_cust, f["key"], "reject", "analyst@aif.test", reason_code="benign_true_positive")
+    projects.close(co_a, PJ, "analyst@aif.test")
+    r_closed = c.post(f"/api/cases/{cid_cust}/parser/apply", json={"profile": drafted["dry_run"]["profile"]})
+    check("POST /cases/{id}/parser/apply refuses Closed task -> 409", r_closed.status_code == 409)
 
 if not args.scratch:
     shutil.rmtree(scratch, ignore_errors=True)
