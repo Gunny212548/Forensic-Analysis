@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .routers import ai_forensic as ai_forensic_router
 from .routers import auth as auth_router
 from .routers import cases as cases_router
 from .routers import llm as llm_router
@@ -86,6 +87,7 @@ app.include_router(rules_router.router)
 app.include_router(users_router.router)
 app.include_router(report_router.router)
 app.include_router(llm_router.router)
+app.include_router(ai_forensic_router.router)
 
 
 # Everything under /api needs a signed-in user except what the login page

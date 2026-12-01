@@ -1390,3 +1390,24 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
 .fl-h { margin: 0 0 8px; font-size: 14px; }
 .fl-events .fl-raw { max-width: 380px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fl-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+
+/* AI Forensic Suite on-demand panels (components/AiForensicPanels.jsx, docs/specs/ai_forensic_suite.md). */
+.aif-stack { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.aif-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.aif-stack .aif-panel { margin-top: 0; }
+.aif-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.aif-actions { display: flex; gap: 6px; align-items: center; }
+.aif-body { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+.aif-group h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-2); }
+.aif-group ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.aif-prose { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text); }
+.aif-err { color: var(--danger); font-size: 13px; }
+.aif-warn { font-size: 12.5px; padding: 8px 10px; border-radius: 6px; background: var(--warn-tint, var(--subtle)); color: var(--warn); }
+.aif-list { display: flex; flex-direction: column; gap: 8px; }
+.aif-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle); display: flex; flex-direction: column; gap: 6px; }
+.aif-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; }
+.aif-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--text-2); }
+.aif-pill-warn { color: var(--warn); border-color: var(--warn); }
+.aif-cmd { font-size: 12px; word-break: break-all; color: var(--text); background: var(--panel); padding: 6px 8px; border-radius: 6px; }
+.aif-decoded { font-size: 12px; word-break: break-all; color: var(--warn); background: var(--panel); padding: 6px 8px; border-radius: 6px; border-left: 3px solid var(--warn); }
+.aif-ai-note { font-size: 12.5px; line-height: 1.45; display: flex; flex-direction: column; gap: 3px; }

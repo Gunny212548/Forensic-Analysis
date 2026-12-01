@@ -10,6 +10,8 @@ import Reprocess, { Method } from './Reprocess.jsx'
 import { Detection, Lines, Periods, Sigma } from './Period.jsx'
 import Veris from './Veris.jsx'
 import DeleteCase from './DeleteCase.jsx'
+import { ParserDraftPanel } from './AiForensicPanels.jsx'
+import { useAccess } from '../permissions.js'
 
 // While a file is processed the panel polls its manifest.
 const POLL_MS = 4000
@@ -21,6 +23,7 @@ const POLL_MS = 4000
  *  of custody, the period it covers, the rules per product, the method with Re-process,
  *  its events in file order, its exports, and Delete. Its analysis is the task's. */
 export default function EvidencePanel({ caseId, onClose, onChanged }) {
+  const { can } = useAccess()
   const [manifest, setManifest] = useState(null)
   const [error, setError] = useState('')
 
@@ -98,6 +101,11 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
                          pill={<SeverityPill severity={manifest.severity} />}>
                   <div className="ing-body"><MappingNote manifest={manifest} /></div>
                 </Section>
+              )}
+              {ready && manifest.file_kind !== 'zip'
+                && (manifest.mapping?.method === 'unrecognised' || manifest.mapping?.method === 'no_reader')
+                && can('case:reprocess') && (
+                <ParserDraftPanel caseId={caseId} onApplied={() => { reload(); onChanged?.() }} />
               )}
               <IngestRecord caseId={caseId} status={manifest.status} reload={reload} />
               {ready && (
