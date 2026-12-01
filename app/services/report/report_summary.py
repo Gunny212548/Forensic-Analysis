@@ -111,9 +111,11 @@ def _top(members: list[dict], field: str, n: int = 5) -> str:
 
 
 def _many(ref: str, rid: str, members: list[dict]) -> str:
-    first = min(g["ts_first"] for g in members if g.get("ts_first"))
-    last = max(g.get("ts_last") or g["ts_first"] for g in members if g.get("ts_first"))
-    return (f"{ref}: {first[:19]} to {last[:19]} (GMT+7) | {_title(rid)} | {len(members)} confirmed "
+    firsts = [g["ts_first"] for g in members if g.get("ts_first")]
+    lasts = [g.get("ts_last") or g["ts_first"] for g in members if g.get("ts_first")]
+    first = min(firsts)[:19] if firsts else "?"
+    last = max(lasts)[:19] if lasts else "?"
+    return (f"{ref}: {first} to {last} (GMT+7) | {_title(rid)} | {len(members)} confirmed "
             f"findings of this one kind, {sum(g.get('cnt') or 0 for g in members)} events | "
             f"sources {_top(members, 'srcip')} | accounts {_top(members, 'username')}")
 
@@ -175,8 +177,10 @@ def facts(question: str | None, groups: list[dict], edges: list[dict]) -> tuple[
             ref = f"G{len(done)}"
             members = [x for x in groups if x["rid"] == rid]
             lines.append(_many(ref, rid, members))
-            first = min(x["ts_first"] for x in members if x.get("ts_first"))
-            last = max(x.get("ts_last") or x["ts_first"] for x in members if x.get("ts_first"))
+            m_firsts = [x["ts_first"] for x in members if x.get("ts_first")]
+            m_lasts = [x.get("ts_last") or x["ts_first"] for x in members if x.get("ts_first")]
+            first = min(m_firsts) if m_firsts else None
+            last = max(m_lasts) if m_lasts else None
             labels[ref] = f"{rid} ทั้ง {len(members)} รายการ"
         else:
             ref, members = f"F{n}", [g]
@@ -338,11 +342,12 @@ class CutOff(Exception):
 
 
 async def _ask(prompt: str, sch: dict) -> tuple[dict, dict]:
+    budget = min(COMPLETION_TOKENS, llm.max_tokens())
     payload = {
         "model": llm.model(),
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt + "\n\n/no_think"}],
         "temperature": 0.2,
-        "max_tokens": COMPLETION_TOKENS,
+        "max_tokens": budget,
         "response_format": {"type": "json_object"},
         "_schema": sch,
     }
@@ -385,13 +390,22 @@ def draft(question: str | None, groups: list[dict], edges: list[dict]) -> dict:
         return out
     out["seconds"] = round(time.monotonic() - started, 1)
     out["usage"] = usage
-    for p in answer.get("paragraphs") or []:
+    if not isinstance(answer, dict):
+        out["error"] = "the model did not return a JSON object"
+        return out
+    raw_paras = answer.get("paragraphs")
+    for p in (raw_paras if isinstance(raw_paras, list) else []):
+        if not isinstance(p, dict):
+            continue
         problems = ground(p, known)
         if problems:
             out["warnings"].append({"text": p.get("text"), "refs": p.get("refs"), "problems": problems})
         else:
             out["paragraphs"].append({"text": (p.get("text") or "").strip(), "refs": p.get("refs")})
-    for r in answer.get("recommendations") or []:
+    raw_recs = answer.get("recommendations")
+    for r in (raw_recs if isinstance(raw_recs, list) else []):
+        if not isinstance(r, dict):
+            continue
         problems = ground(r, known)
         if problems:
             out["recommendation_warnings"].append({"text": r.get("text"), "refs": r.get("refs"),

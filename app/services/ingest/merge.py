@@ -93,14 +93,24 @@ async def merge_cases(body: dict, actor: str) -> dict:
     if body.get("company_id") not in (None, company_id):
         raise MergeRefused(409, "company_id must be the customer the cases belong to")
 
-    # Only line logs for now. A CSV would contribute a header row per file
-    # (and two log sources' exports need not even share a column set), and JSON
-    # is either lines or one array - neither concatenates blindly.
-    wrong_kind = [m["case_id"] for m in sources if m.get("file_kind") != "log"]
+    # Only plain line logs can be concatenated safely. Compressed files, Windows
+    # binary .evtx / XML, CSV tables (.txt) and JSON logs (.log) would corrupt if
+    # joined with newlines.
+    def _unmergeable(m: dict) -> bool:
+        if m.get("file_kind") != "log" or m.get("compression"):
+            return True
+        mp = m.get("mapping") or {}
+        if mp.get("read_as") in ("csv", "json"):
+            return True
+        if str(mp.get("profile") or "").startswith("windows-"):
+            return True
+        return False
+
+    wrong_kind = [m["case_id"] for m in sources if _unmergeable(m)]
     if wrong_kind:
         raise MergeRefused(
             400,
-            "Only file_kind='log' cases can be merged; these are not: "
+            "Only plain line-log cases (file_kind='log') can be merged; these are not: "
             + ", ".join(wrong_kind),
         )
 
@@ -166,9 +176,15 @@ async def merge_cases(body: dict, actor: str) -> dict:
     # Off the event loop for the same reason the pipeline is: this is minutes
     # of blocking disk IO (13GB for the FortiGate set), and running it inline
     # would stall every other request for the duration.
-    size, sha256, source_digests = await asyncio.to_thread(
-        _concat_raw, [storage.raw_path(m["case_id"], "log") for _, _, m in ordered], dest
-    )
+    try:
+        size, sha256, source_digests = await asyncio.to_thread(
+            _concat_raw, [storage.raw_path(m["case_id"], "log") for _, _, m in ordered], dest
+        )
+    except Exception:
+        jobs.cancel(case_id)
+        dest.unlink(missing_ok=True)
+        storage.manifest_path(case_id).unlink(missing_ok=True)
+        raise
 
     # A merge is derived evidence: it is only as good as its sources, so each
     # is checked against the digest recorded when it was acquired, and the

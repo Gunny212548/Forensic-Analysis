@@ -160,7 +160,7 @@ function TaskStep({ step, task, project, cases, caseId, hrefOf, onChanged }) {
       return <TaskCases cases={cases} warnings={step.warnings} open={caseId} hrefOf={hrefOf} />
     case 'timeline':
       return cases.some((m) => m.status === 'ready')
-        ? <EventsTable task={task} order="time" />
+        ? <EventsTable task={task} order="time" onChanged={onChanged} />
         : <Empty>The timeline opens once a file has been processed (see Evidence).</Empty>
     case 'attack-events':
       return <ReviewPanel task={task} onChanged={onChanged} />
@@ -249,11 +249,67 @@ function TaskAttackTimeline({ project, hrefOf }) {
   if (data.undecided) {
     return <Empty>Decide the remaining suggestions in <a href={hrefOf('attack-events')}>Attack events</a> first.</Empty>
   }
-  if (!data.findings.length) return <Empty>No attack event was confirmed in this task.</Empty>
+  const events = data.events || []
+  if (!data.findings.length && !events.length) return <Empty>No attack event was confirmed in this task.</Empty>
   return (
-    <AttackTimelineView rows={data.findings} tacticOrder={data.tactic_order} showCase
-                        caseHref={(f) => `${hrefOf('cases')}/${encodeURIComponent(f.case_id)}`}
-                        findingHref={(f) => `#/finding/${f.case_id}/${encodeURIComponent(f.key)}`} />
+    <>
+      {data.findings.length > 0 && (
+        <AttackTimelineView rows={data.findings} tacticOrder={data.tactic_order} showCase
+                            caseHref={(f) => `${hrefOf('cases')}/${encodeURIComponent(f.case_id)}`}
+                            findingHref={(f) => `#/finding/${f.case_id}/${encodeURIComponent(f.key)}`} />
+      )}
+      {events.length > 0 && <FollowedEvents events={events} hrefOf={hrefOf} />}
+    </>
+  )
+}
+
+/** The events the analyst confirmed while following a lead (docs/specs/attack_tracking.md AT-D7),
+ *  in event time: no rule named them, so they carry what was followed instead. */
+function FollowedEvents({ events, hrefOf }) {
+  return (
+    <div className="fl-followed">
+      <h3 className="fl-h">Confirmed from a lead ({fmtNum(events.length)})</h3>
+      <div className="table-scroll">
+        <table className="ov-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>File</th>
+              <th>Event</th>
+              <th>Where</th>
+              <th>Followed</th>
+              <th>Marked by</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.map((e) => (
+              <tr key={`${e.case_id}#${e.row_id}`}>
+                <td className="mono muted">{e.ts}</td>
+                <td>
+                  <a className="table-link" href={`${hrefOf('cases')}/${encodeURIComponent(e.case_id)}`}>
+                    {e.case_file || e.case_id}
+                  </a>
+                </td>
+                <td>
+                  {e.event || ''}
+                  <div className="cell-sub raw-cell">{e.raw}</div>
+                  {!e.drawn && <div className="cell-sub">On this timeline only - no source address to draw on the path</div>}
+                </td>
+                <td className="mono">
+                  {[e.src, e.dst && `${e.dst}${e.port ? `:${e.port}` : ''}`].filter(Boolean).join(' → ') || e.host || ''}
+                  {e.account && <div className="cell-sub">as {e.account}{e.host ? ` on ${e.host}` : ''}</div>}
+                </td>
+                <td>
+                  {e.origin?.link ? `${e.origin.link} ${e.origin.lead || ''}` : ''}
+                  {e.origin?.followed && <div className="cell-sub">from {e.origin.followed}</div>}
+                </td>
+                <td>{e.actor}<div className="cell-sub">{e.marked_at ? fmtTime(e.marked_at) : ''}</div></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   )
 }
 

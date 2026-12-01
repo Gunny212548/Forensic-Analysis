@@ -352,6 +352,41 @@ export async function acceptReviewBatch(caseId, keys) {
   return jsonOrThrow(resp, 'Could not accept the selected suggestions')
 }
 
+/** The leads from a starting point over every case of the task (docs/specs/attack_tracking.md):
+ *  `start` is { case_id, key } (an accepted suggestion) or { events: [{ case_id, row_id }] };
+ *  `direction` forward ("what happened next") or backward ("how did it get here"); `side` "peer"
+ *  follows a lead from where it went. A read, sent as POST because a lead's events are many. */
+export async function getLeads(companyId, projectId, { start, direction = 'forward', side = 'all' }) {
+  return jsonOrThrow(
+    await fetch(projectUrl(companyId, projectId, '/leads'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start, direction, side }),
+    }),
+    'Could not load the leads',
+  )
+}
+
+/** A page of a lead's events, described, each with the analyst's decision on it. */
+export async function getLeadEvents(companyId, projectId, events) {
+  return jsonOrThrow(
+    await fetch(projectUrl(companyId, projectId, '/leads/events'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events }),
+    }),
+    'Could not load the events of this lead',
+  )
+}
+
+/** The analyst's decision on events of one case reached from a lead: action "attack",
+ *  "unrelated" or "unreview"; `origin` says what was followed. */
+export async function postEventReview(caseId, rowIds, action, origin) {
+  const resp = await fetch(`/api/cases/${encodeURIComponent(caseId)}/events/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ row_ids: rowIds, action, origin }),
+  })
+  return jsonOrThrow(resp, 'Could not save the decision on these events')
+}
+
 /** FR-2.2 pre-flight. With no size: the limits, for display. With a size:
  *  throws the server's reason (413 too large / 507 no disk) before a byte of
  *  the file is sent - the upload itself can only refuse after the fact. */

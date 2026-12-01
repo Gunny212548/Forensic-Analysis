@@ -849,6 +849,15 @@
   .agx-ai { color: var(--text); line-height: 1.5; font-size: 12px; overflow-wrap: anywhere; }
   .agx-ai-tag { display: inline-block; margin-right: 4px; padding: 0 6px; border-radius: 3px; font-size: 10px; font-weight: 600;
     background: var(--subtle); color: var(--text-2); vertical-align: 1px; }
+  .agx-host-actions { margin-top: 4px; display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    background: var(--subtle); color: var(--text-2); border: 1px solid var(--line); }
+  .agx-pivot-acct { padding: 6px 10px; border-radius: 4px; font-size: 11.5px; line-height: 1.45;
+    background: var(--warn-tint); color: var(--warn); }
+  .agx-gap-pill { margin-top: 4px; display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    background: var(--warn-tint); color: var(--warn); border: 1px dashed var(--warn); }
+  .agx-gap-note { padding: 6px 10px; border-radius: 4px; font-size: 11.5px; line-height: 1.45;
+    background: var(--subtle); color: var(--text-2); border-left: 3px solid var(--warn); }
+  .agx-gap-banner { color: var(--warn); font-size: 11px; font-weight: 600; }
   @media (prefers-reduced-motion: reduce) { .agx-node, .agx-edge { transition: none; } }
 
   /* Result-page workspace: sidebar tabs + content pane, instead of one long scroll */
@@ -1369,3 +1378,15 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
 /* Change password (pages/Password.jsx, 2026-11-30). */
 .pw-form { display: grid; gap: 8px; max-width: 360px; }
 .pw-form label { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+/* Following the attacker from a confirmed event (components/FollowPanel.jsx, docs/specs/attack_tracking.md). */
+.fl-lead { display: flex; flex-direction: column; gap: 4px; }
+.fl-facts { display: flex; flex-wrap: wrap; gap: 4px; }
+.fl-events { margin-top: 6px; }
+.fl-events td { vertical-align: top; }
+.fl-row-actions { white-space: nowrap; display: flex; gap: 4px; }
+.fl-start { font-size: 11px; }
+.fl-followed { margin-top: 18px; }
+.fl-h { margin: 0 0 8px; font-size: 14px; }
+.fl-events .fl-raw { max-width: 380px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }

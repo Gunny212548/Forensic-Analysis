@@ -346,7 +346,9 @@ def _iter_array(head: str, fh, st: _JsonStats, report) -> Iterator[dict]:
         try:
             obj, end = _decoder.raw_decode(buf, pos)
         except json.JSONDecodeError as exc:
-            incomplete = exc.pos >= len(buf) - 1 or exc.msg.startswith("Unterminated")
+            # A 1 MB chunk boundary can split true/false/null or a \uXXXX escape near the
+            # tail of buf, where exc.pos points to the start of the token (< len(buf) - 1).
+            incomplete = exc.pos >= len(buf) - 16 or exc.msg.startswith(("Unterminated", "Invalid \\u"))
             if incomplete and not eof and len(buf) - pos < JSON_ELEMENT_MAX and more():
                 continue
             # Broken mid-array: nothing after this point can be located

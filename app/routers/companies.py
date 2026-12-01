@@ -1,10 +1,10 @@
 import asyncio
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from ..services.access import authz
-from ..services.case import case_flow, customer_delete, overview, projects, task_views, window
+from ..services.case import case_flow, customer_delete, overview, projects, task_views, tracking, window
 from ..services.store import storage
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
@@ -212,6 +212,54 @@ def task_events(
         return task_views.events(company_id, project_id, only_flagged, limit, offset, lo, hi)
     except LookupError:
         raise HTTPException(404, "Task not found")
+
+
+@router.post("/{company_id}/projects/{project_id}/leads")
+def task_leads(company_id: str, project_id: str, body: dict = Body(...)):
+    """The leads from a starting point - what happened next (`direction` forward) or how it got
+    there (backward) - over every case of the task (tracking.task_leads, docs/specs/attack_tracking.md).
+    `start`: {case_id, key} for an accepted suggestion, or {events: [{case_id, row_id}]} for Timeline
+    rows or a confirmed lead; `side` "peer" follows a lead from where it went. A read: POST only
+    because a lead's events do not fit in a query string."""
+    start = body.get("start")
+    direction = body.get("direction") or "forward"
+    side = body.get("side") or "all"
+    if direction not in ("forward", "backward") or side not in ("all", "peer"):
+        raise HTTPException(400, "direction is forward or backward; side is all or peer")
+    if not isinstance(start, dict):
+        raise HTTPException(400, "start is required")
+    if start.get("key") is not None:
+        if not isinstance(start.get("key"), str) or not isinstance(start.get("case_id"), str):
+            raise HTTPException(400, "start needs case_id and key")
+    else:
+        events = start.get("events")
+        if (not isinstance(events, list) or not 0 < len(events) <= tracking.ROW_LIMIT * 10
+                or not all(isinstance(e, dict) and isinstance(e.get("case_id"), str)
+                           and isinstance(e.get("row_id"), int) and not isinstance(e.get("row_id"), bool)
+                           and 0 <= e["row_id"] < 1 << tracking._SHIFT for e in events)):
+            raise HTTPException(400, "start needs a key or a list of events {case_id, row_id}")
+    try:
+        return tracking.task_leads(company_id, project_id, start, direction, side)
+    except LookupError:
+        raise HTTPException(404, "Task or evidence not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/{company_id}/projects/{project_id}/leads/events")
+def task_lead_events(company_id: str, project_id: str, body: dict = Body(...)):
+    """A page of a lead's events, described as the Timeline shows them, each with the analyst's
+    decision (tracking.describe_events): {events: [{case_id, row_id}]}, at most 200 at once."""
+    events = body.get("events")
+    if (not isinstance(events, list) or not 0 < len(events) <= 200
+            or not all(isinstance(e, dict) and isinstance(e.get("case_id"), str)
+                       and isinstance(e.get("row_id"), int) and not isinstance(e.get("row_id"), bool)
+                       and 0 <= e["row_id"] < 1 << tracking._SHIFT for e in events)):
+        raise HTTPException(400, "events must be a list of 1 to 200 {case_id, row_id}")
+    try:
+        return {"events": tracking.describe_events(company_id, project_id, events)}
+    except LookupError:
+        raise HTTPException(404, "Task or evidence not found")
 
 
 @router.get("/{company_id}/projects/{project_id}/graph/edge")

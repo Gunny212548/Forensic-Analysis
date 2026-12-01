@@ -178,7 +178,9 @@ def attack_path(case_id: str) -> dict:
     if undecided:
         return {"graph": {"nodes": [], "edges": []}, "risk": graph_queries.risk_scores(case_id, keys=[]),
                 "undecided": undecided, "confirmed": len(confirmed)}
-    return {"graph": graph_queries.build_graph(case_id, keys=confirmed), "risk": graph_queries.risk_scores(case_id, keys=confirmed),
+    events = review.attack_events(case_id)
+    return {"graph": graph_queries.build_graph(case_id, keys=confirmed, events=events),
+            "risk": graph_queries.risk_scores(case_id, keys=confirmed),
             "undecided": 0, "confirmed": len(confirmed)}
 
 
@@ -189,7 +191,8 @@ def edge_story(case_id: str, src: str, dst: str) -> dict:
     confirmed, undecided = decided(case_id)
     if undecided:
         return {"undecided": undecided, "total": 0, "summary": []}
-    return {"undecided": 0, "from": src, "to": dst, **graph_queries.edge_events(case_id, src, dst, keys=confirmed)}
+    return {"undecided": 0, "from": src, "to": dst,
+            **graph_queries.edge_events(case_id, src, dst, keys=confirmed, events=review.attack_events(case_id))}
 
 
 def created_at(case_id: str, manifest: dict) -> str | None:

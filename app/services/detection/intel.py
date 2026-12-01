@@ -81,8 +81,9 @@ def _parse_csv(path: Path, source: str) -> list[tuple[str, str, str, str]]:
                 continue
             if stripped.startswith("#"):
                 candidate = stripped.lstrip("#").strip()
-                if any(c in candidate.lower() for c in _VALUE_COLUMNS):
-                    header = next(csv.reader([candidate]))
+                cols = [h.strip().strip('"').lower() for h in next(csv.reader([candidate]), [])]
+                if any(c in cols for c in _VALUE_COLUMNS):
+                    header = cols
                 continue
             data_lines.append(line)
 

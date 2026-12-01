@@ -158,6 +158,13 @@ check("so every suggestion stays decided",
       all(f["review"]["status"] != "Unreviewed" for f in manager.get(f"/api/cases/{c1}/findings").json()["findings"]))
 check("and the findings say why their buttons are off",
       "closed" in (manager.get(f"/api/cases/{c1}/findings").json().get("decisions_locked") or ""))
+check("nor reprocessed in a closed project (409)",
+      analyst.post(f"/api/cases/{c1}/reprocess", json={}).status_code == 409)
+check("nor provenance changed in a closed project (409)",
+      analyst.put(f"/api/cases/{c1}/provenance", json={"source_timezone": "UTC"}).status_code == 409)
+check("nor lifecycle changed in a closed project (409)",
+      manager.post(f"/api/cases/{c1}/lifecycle", json={"finding_key": k1, "action": "assign",
+                                                       "assignee": "manager@x.test"}).status_code == 409)
 
 print("P1: reopening")
 check("an analyst may not reopen (403)", analyst.post(f"/api/companies/{CO}/projects/{PJ}/reopen").status_code == 403)

@@ -143,3 +143,54 @@ def summary(case_id: str, keys: list[str]) -> dict[str, int]:
         status = state.get(key, {}).get("status", UNREVIEWED)
         counts[status] = counts.get(status, 0) + 1
     return counts
+
+
+# Events the analyst chose while following a lead (docs/specs/attack_tracking.md AT-D6). A lead is
+# not a suggestion (AT-D8): its decisions are their own kind of line in the same hash-chained log,
+# keyed by the case's row ids, and current() - the suggestions' state - never reads them.
+ATTACK_EVENT = "Attack event"
+NOT_RELATED = "Not related"
+EVENT_ACTIONS = {"attack": ATTACK_EVENT, "unrelated": NOT_RELATED, "unreview": UNREVIEWED}
+EVENT_ROWS_MAX = 2000
+
+
+def record_events(case_id: str, row_ids: list[int], action: str, actor: str, origin: dict | None = None) -> dict:
+    """One decision on several events of one case (a lead's events, or one of them), in one line:
+    the rows, the action, the signed-in actor, and where the walk came from (`origin`: the starting
+    point and the link kind - what the analyst followed)."""
+    if action not in EVENT_ACTIONS:
+        raise ValueError(f"unknown action '{action}' (expected one of {sorted(EVENT_ACTIONS)})")
+    rows = sorted({int(r) for r in row_ids})
+    if not rows or len(rows) > EVENT_ROWS_MAX:
+        raise ValueError(f"between 1 and {EVENT_ROWS_MAX} events at once")
+    return append(case_id, {
+        "kind": "event_review",
+        "event_rows": rows,
+        "action": action,
+        "status": EVENT_ACTIONS[action],
+        "actor": actor or "unknown",
+        **({"origin": origin} if origin else {}),
+    })
+
+
+def events_current(case_id: str) -> dict[int, dict]:
+    """Replay the event decisions: row id -> {status, actor, ts, origin}. A row set back to
+    Unreviewed is left out."""
+    state: dict[int, dict] = {}
+    if not review_path(case_id).exists():
+        return state
+    for entry in log(case_id):
+        if entry.get("kind") != "event_review" or entry.get("action") not in EVENT_ACTIONS:
+            continue
+        for r in entry.get("event_rows") or []:
+            if entry["action"] == "unreview":
+                state.pop(int(r), None)
+            else:
+                state[int(r)] = {"status": EVENT_ACTIONS[entry["action"]], "actor": entry.get("actor") or "",
+                                 "ts": entry.get("ts"), "origin": entry.get("origin")}
+    return state
+
+
+def attack_events(case_id: str) -> list[int]:
+    """The case's rows the analyst marked "Attack event", in row order."""
+    return sorted(r for r, s in events_current(case_id).items() if s["status"] == ATTACK_EVENT)
