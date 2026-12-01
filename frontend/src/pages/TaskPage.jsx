@@ -10,6 +10,7 @@ import StepBar, { taskStepHref } from '../components/StepBar.jsx'
 import EventsTable from '../components/EventsTable.jsx'
 import ReviewPanel from '../components/ReviewPanel.jsx'
 import AttackGraphExplore from '../components/AttackGraphExplore.jsx'
+import { PeerReviewPanel } from '../components/AiForensicPanels.jsx'
 import AttackTimelineView from '../components/AttackTimelineView.jsx'
 import EvidencePanel from '../components/EvidencePanel.jsx'
 import ReportPanel from '../components/ReportPanel.jsx'
@@ -357,6 +358,7 @@ function TaskAttackPath({ project, hrefOf }) {
       )}
       <div className="section-label">Risk ranking, over the task&apos;s files</div>
       <RiskTables risk={data.risk || {}} />
+      <PeerReviewPanel companyId={co} projectId={pj} />
     </>
   )
 }
