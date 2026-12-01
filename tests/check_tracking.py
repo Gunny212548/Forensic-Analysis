@@ -96,6 +96,9 @@ for i in range(4):
                   f' trandisp="dnat" tranip={WEB} tranport=22'))
 fw.append(fgt(night, ATT, 40009, VIP, 22, f' trandisp="dnat" tranip={WEB} tranport=22'))
 web.append(sshd(night + timedelta(seconds=1), "web01", 210, f"Accepted password for deploy from {ATT} port 40009 ssh2"))
+ATT2 = "198.51.100.47"
+reentry = night + timedelta(hours=26)
+web.append(sshd(reentry, "web01", 215, f"Accepted publickey for deploy from {ATT2} port 41001 ssh2"))
 hop = night + timedelta(minutes=10)
 fw.append(fgt(hop, WEB, 50100, APP, 22))
 app.append(sshd(hop + timedelta(seconds=1), "app01", 300, f"Accepted publickey for deploy from {WEB} port 50100 ssh2"))
@@ -154,11 +157,15 @@ def rows_where(cid, cond, params=()):
                                       [cid, *params]).fetchall()]
 
 
-start = rows_where(cases["web01-auth.log"], "action = 'auth_success'")
+start = rows_where(cases["web01-auth.log"], "action = 'auth_success' AND srcip = ?", (ATT,))
 res = tracking.leads(con, index, start, "forward")
 by = {(x["kind"], x["to"], x["port"], x["account"]): x for x in res["leads"]}
 signin = by.get(("L2", "app01", None, "deploy"))
 check("forward: web01 signs in on app01 as deploy (L2)", signin is not None)
+reentry_lead = next((x for x in res["leads"] if x["kind"] == "L2" and x["from"] == ATT2 and x["to"] == "web01"), None)
+check("forward: backdoor re-entry from new IP to web01 as deploy surfaces as L2 lead",
+      reentry_lead is not None and reentry_lead["account"] == "deploy"
+      and {"F2", "F3"} <= {f["id"] for f in reentry_lead["facts"]})
 ids = [f["id"] for f in (signin or {}).get("facts", [])]
 check(f"  only F5 holds - the CI job takes the same pair every day ({ids})", ids == ["F5"])
 check("  F5 says the pair's usual hours (" + str([f["text"] for f in signin["facts"]]) + ")",
@@ -170,6 +177,8 @@ check("the starting point's entities: web01, its addresses, the attacker, deploy
 peer = tracking.global_rows(index, [(e["case_id"], e["row_id"]) for e in signin["events"]])
 res2 = tracking.leads(con, index, peer, "forward", "peer")
 check(f"following the lead starts from app01 ({res2['start']['hosts']})", res2["start"]["hosts"] == ["app01"])
+check("  forward side='peer' does not echo incoming web01 -> app01 sign-ins",
+      not any(x["kind"] == "L2" and x["from"] == "web01" and x["to"] == "app01" for x in res2["leads"]))
 res_back_peer = tracking.leads(con, index, peer, "backward", "peer")
 check(f"walking backward with side='peer' from web01->app01 starts at web01 ({res_back_peer['start']['hosts']})",
       res_back_peer["start"]["hosts"] == ["web01"]
@@ -215,7 +224,7 @@ with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
     web_row = start[0] & ((1 << tracking._SHIFT) - 1)
     r = c.post(base + "/leads", json={"start": {"events": [{"case_id": cases["web01-auth.log"], "row_id": web_row}]}})
     check(f"POST leads -> 200 ({r.status_code})", r.status_code == 200)
-    lead = next((x for x in r.json().get("leads", []) if x["kind"] == "L2"), None)
+    lead = next((x for x in r.json().get("leads", []) if x["kind"] == "L2" and x["to"] == "app01"), None)
     check("  each lead describes its events and their decisions",
           lead is not None and lead["sample"] and lead["sample"][0]["host"] == "app01"
           and lead["decided"] == {"attack": 0, "unrelated": 0})

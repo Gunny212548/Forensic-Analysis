@@ -383,7 +383,13 @@ def _links_sql(direction: str) -> str:
     dst_label = "coalesce(e.dst_host, e.natdst, e.dstip)"
     if direction == "forward":
         l1 = f"{src_is} AND NOT {dst_is}"
-        l2 = f"coalesce(e.srcip, '') {in_addr} AND e.host NOT {in_host}"
+        # L2 forward: either the compromised host/address signed in on another host, OR the same
+        # compromised account returned to this host from a new source address (backdoor re-entry)
+        # while excluding the starting rows' own source addresses so side='peer' does not echo.
+        start_src = "SELECT DISTINCT srcip FROM ev WHERE row_id IN (SELECT row_id FROM start) AND srcip IS NOT NULL"
+        l2 = (f"(coalesce(e.srcip, '') {in_addr} AND e.host NOT {in_host}) "
+              f"OR (e.host {in_host} AND e.acct IN (SELECT u FROM e_acct) "
+              f"AND e.srcip IS NOT NULL AND e.srcip NOT {in_addr} AND e.srcip NOT IN ({start_src}))")
         l3 = f"e.host NOT {in_host} AND (e.srcip IS NULL OR e.srcip NOT {in_addr})"
         l4 = ("EXISTS (SELECT 1 FROM e_lid x WHERE x.host = e.host "
               "AND x.lid = coalesce(w.data['LogonId'], w.data['SubjectLogonId'], w.data['TargetLogonId'])) "

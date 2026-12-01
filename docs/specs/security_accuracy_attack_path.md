@@ -69,8 +69,8 @@ Answers *"how does the analyst know what actually happened, whether detection ru
   - `benign_tp`: `status == "Rejected"` and `reason_code == "benign_true_positive"`
   - `false_positive`: `status == "Rejected"` and any other reason (or none)
 - Adds two per-rule metrics to `top_rules` (and overall totals in `rule_scorecard`):
-  - **`precision`** = `accepted / (accepted + false_positive)` (when denominator > 0; excludes benign TPs from penalising rule logic)
-  - **`behaviour_accuracy`** = `(accepted + benign_tp) / decided` (how often the rule accurately described what happened in the log)
+  - **`precision`** = `accepted / decided` (attack precision: how often decided suggestions were true attacks)
+  - **`behaviour_accuracy`** = `(accepted + benign_tp) / decided` (how often the rule accurately described what happened in the log, excluding only true False Positives)
 - `Overview.jsx` (`TopRules`) renders `Accepted | Benign TP | False positive | Not decided | Precision` with a hover title showing `behaviour_accuracy`.
 
 ### 4.2 Evidence Gap Awareness on Attack Path (`tracking.py`, `projects.py`, `AttackGraphExplore.jsx`)
@@ -79,9 +79,15 @@ Answers *"how does the analyst know what actually happened, whether detection ru
 - `projects.py` attaches `evidence_gaps` to every non-external, non-account node in the merged task attack graph:
   - `no_host_log`: node appears in network/peer logs (e.g., an unlogged pivot IP `10.0.9.50`) with zero host-side log rows
   - `coverage_starts_late`: host log coverage starts after confirmed attack activity touching that node
-  - `coverage_ends_early`: host log coverage ends before confirmed attack activity touching that node
+  - `coverage_ends_early`: host log coverage ends before confirmed attack activity touching that node, OR stops ≥ 24 hours before the task's peer host logs end (75th-percentile peer reference end time when ≥ 2 hosts are logged, e.g., ransomware-encrypted hosts falling silent)
   - `missing_days`: internal calendar days with zero events within the host's observed period
 - Returns a graph-level `gaps` summary (`nodes_with_gaps`, `no_host_log`, `partial_coverage`) rendered in `AttackGraphExplore.jsx` (`Evidence gap` pill on `NodeCard`, `Evidence gaps` section in `SidePanel`, and a legend summary line).
+
+### 4.4 Real-Scale 1-Month Chain Validation (`D:\mockup-logs\chain-A|B|C`, 2026-12-01)
+Evaluated end-to-end (ingest, detection, tracking walk, Attack Path graph, evidence gaps, and Rule Precision Scorecard) across all three 1-month multi-product corpora (~110k–177k rows each, 44–46 hosts) plus multi-case 4-file upload on Chain C:
+- **Chain A (FortiGate + Windows, 110,415 rows):** 21 Accepted / 7 Benign TP / 0 FP (`behaviour_accuracy = 1.00`); 4/4 hosts hit, 7 chronological edges with DNAT stitched to `rds01.mekong.local`, host-local actions on all 4 hosts, 0 false evidence gaps.
+- **Chain B (Palo Alto + Windows, 83,173 rows):** 82 Accepted / 7 Benign TP / 0 FP (`behaviour_accuracy = 1.00`); 16/16 hosts hit, 17 chronological edges (`#1` phishing download → `#17` ransomware); **14/14 encrypted hosts (`FS01`, `SQL01`, `WS010`–`WS021`, Stage B11)** flagged with `coverage_ends_early` (stopped 3 days early on Oct 28) with 0 false alarms on the 30 unencrypted hosts.
+- **Chain C (Check Point + Linux + Windows, 176,892 rows — single zip & 4-case task):** 17 Accepted / 252 Benign TP / 0 FP (`behaviour_accuracy = 1.00`); cross-case Check Point + sshd port ties resolve `web01` & `app01`; full multi-hop path `198.51.100.45 → web01 → app01 → rds01 → fs01` & `rds01 → 198.51.100.210`; Stage C10 backdoor re-entry (`198.51.100.47 → web01` as `deploy`) surfaced at rank #2/6 after adding forward L2 compromised-account re-entry (`tracking.py`).
 
 ### 4.3 End-to-End Attack Path Recall Benchmark (`tests/check_attack_path_benchmark.py`)
 - Registered in `tests/run_checks.py` (`REPO_SCRATCH`) as a repeatable **SWGDE 18-Q-001 Section 6** validation test record.

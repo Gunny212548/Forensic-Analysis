@@ -287,6 +287,52 @@ check("top_rules rows expose benign_tp, false_positive, precision, behaviour_acc
           {"benign_tp", "false_positive", "precision", "behaviour_accuracy"} <= set(r)
           for r in ov["top_rules"]))
 
+# --------------------------------------------------------------------------- early-stopping host log gap (B11)
+pj2 = storage.create_project(co, "Silent Host Gap", "analyst@bench.test")
+PJ2 = pj2["project_id"]
+t_enc = datetime(2026, 10, 7, 2, 0, 0, tzinfo=TZ)
+t_later = datetime(2026, 10, 10, 12, 0, 0, tzinfo=TZ)
+silent_xml = [
+    # ws01 & dc01 keep logging until Oct 10 12:00; fs01 goes silent right after Oct 7 02:00 compromise
+    win(4624, t_enc, "ws01.corp.local",
+        {"TargetUserName": "WS01$", "TargetDomainName": "CORP", "TargetLogonId": "0x2001",
+         "LogonType": "3", "IpAddress": "10.0.2.11", "AuthenticationPackageName": "Kerberos"}),
+    win(4624, t_later, "ws01.corp.local",
+        {"TargetUserName": "WS01$", "TargetDomainName": "CORP", "TargetLogonId": "0x2002",
+         "LogonType": "3", "IpAddress": "10.0.2.11", "AuthenticationPackageName": "Kerberos"}),
+    win(4624, t_later, DC,
+        {"TargetUserName": "DC01$", "TargetDomainName": "CORP", "TargetLogonId": "0x2003",
+         "LogonType": "3", "IpAddress": DC_IP, "AuthenticationPackageName": "Kerberos"}),
+    win(4624, t_enc, "fs01.corp.local",
+        {"TargetUserName": "adm.it", "TargetDomainName": "CORP", "TargetLogonId": "0x2004",
+         "LogonType": "3", "IpAddress": "10.0.2.11", "AuthenticationPackageName": "NTLM"}),
+]
+p_sil = scratch / "silent.xml"
+p_sil.write_text("\n".join(silent_xml) + "\n", encoding="utf-8")
+cid_sil = storage.create_case("silent.xml", "log", p_sil.stat().st_size,
+                              company_id=co, company_name="Benchmark Corp", project=pj2)["case_id"]
+shutil.copy(p_sil, storage.raw_path(cid_sil, "log"))
+pipeline.process_case(cid_sil, storage.raw_path(cid_sil, "log"), "log")
+for f in finding_queries.collapsed_findings(cid_sil):
+    review.record_review(cid_sil, f["key"], "accept", "analyst@bench.test")
+# Mark the ws01 -> fs01 logon event as attack so both nodes enter the Attack Path
+tcon2, idx2 = tracking.open_task([cid_sil])
+try:
+    fs_row = tcon2.execute(
+        "SELECT case_row FROM raw_events WHERE lower(hostname) LIKE 'fs01%' AND action = 'auth_success'"
+    ).fetchone()[0]
+finally:
+    tcon2.close()
+review.record_events(cid_sil, [int(fs_row)], "attack", "analyst@bench.test", {"hop": "encrypt"})
+g_sil = projects.graph(co, PJ2)["graph"]
+sil_nodes = {n["id"]: n for n in g_sil["nodes"]}
+fs_gaps = (sil_nodes.get("fs01.corp.local") or {}).get("evidence_gaps") or []
+ws_gaps = (sil_nodes.get("ws01.corp.local") or {}).get("evidence_gaps") or []
+check("early-stopping host fs01.corp.local flagged with coverage_ends_early against peer hosts",
+      any(x["kind"] == "coverage_ends_early" and "other host logs" in x["reason"] for x in fs_gaps))
+check("peer host ws01.corp.local logging to task end has no coverage_ends_early gap",
+      not any(x["kind"] == "coverage_ends_early" for x in ws_gaps))
+
 if not args.scratch:
     shutil.rmtree(scratch, ignore_errors=True)
 print(f"\nATTACK PATH BENCHMARK: {'OK' if not failures else f'{failures} FAILED'}")

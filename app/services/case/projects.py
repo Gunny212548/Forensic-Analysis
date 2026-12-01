@@ -411,7 +411,14 @@ def graph(company_id: str, project_id: str) -> dict:
     for host in sorted(node_actions):
         if host not in names:
             names.append(host)
-    from datetime import date as _date
+    from datetime import date as _date, datetime as _dt, timedelta as _td
+    # Peer host reference end time (75th percentile when >= 2 hosts are logged): resists single-host
+    # clock skew while surfacing hosts whose logs stopped >= 24h early (e.g. ransomware encryption or
+    # disabled logging, NIST SP 800-92 §2.3 / SP 800-86 fn 107).
+    host_lasts = sorted(c["last"][:19] for c in host_cov.values() if c.get("last"))
+    ref_idx = 1 if len(host_lasts) == 2 else ((len(host_lasts) - 1) * 3) // 4
+    ref_end = host_lasts[ref_idx] if len(host_lasts) >= 2 else None
+    ref_end_dt = _dt.fromisoformat(ref_end) if ref_end else None
     nodes = []
     all_gaps: list[dict] = []
     for n in names:
@@ -435,19 +442,32 @@ def graph(company_id: str, project_id: str) -> dict:
                 })
             else:
                 touching = [e for e in kept if e["from"] == n or e["to"] == n]
-                edge_times = [t[:19] for e in touching for t in (e.get("first"), e.get("last")) if t]
-                if edge_times and cov.get("first") and min(edge_times) < cov["first"][:19]:
+                node_times = [t[:19] for e in touching for t in (e.get("first"), e.get("last")) if t]
+                node_times += [t[:19] for a in (node.get("actions") or []) for t in (a.get("first"), a.get("last")) if t]
+                if node_times and cov.get("first") and min(node_times) < cov["first"][:19]:
                     node_gaps.append({
                         "kind": "coverage_starts_late",
-                        "reason": f"Host log for {n} starts at {cov['first'][:16]}, after activity at {min(edge_times)[:16]}",
+                        "reason": f"Host log for {n} starts at {cov['first'][:16]}, after activity at {min(node_times)[:16]}",
                     })
-                if edge_times and cov.get("last") and max(edge_times) > cov["last"][:19]:
+                ended_before_activity = bool(node_times and cov.get("last") and max(node_times) > cov["last"][:19])
+                if ended_before_activity:
                     node_gaps.append({
                         "kind": "coverage_ends_early",
-                        "reason": f"Host log for {n} ends at {cov['last'][:16]}, before activity at {max(edge_times)[:16]}",
+                        "reason": f"Host log for {n} ends at {cov['last'][:16]}, before activity at {max(node_times)[:16]}",
                     })
-                if edge_times and cov.get("days"):
-                    d0, d1 = _date.fromisoformat(min(edge_times)[:10]), _date.fromisoformat(max(edge_times)[:10])
+                elif ref_end_dt and cov.get("last"):
+                    silence = ref_end_dt - _dt.fromisoformat(cov["last"][:19])
+                    if silence >= _td(hours=24):
+                        days_s = silence.days
+                        hours_s = int(silence.total_seconds() // 3600)
+                        gap_str = f"{days_s} day(s)" if days_s >= 2 else f"{hours_s} hour(s)"
+                        node_gaps.append({
+                            "kind": "coverage_ends_early",
+                            "reason": (f"Host log for {n} stops at {cov['last'][:16]}, {gap_str} before other host "
+                                       f"logs in this task end ({ref_end[:16]}) - later activity cannot be seen"),
+                        })
+                if node_times and cov.get("days"):
+                    d0, d1 = _date.fromisoformat(min(node_times)[:10]), _date.fromisoformat(max(node_times)[:10])
                     if d1 > d0:
                         present = set(cov["days"])
                         missing = [_date.fromordinal(o).isoformat()
