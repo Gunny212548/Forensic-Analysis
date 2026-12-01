@@ -6,6 +6,7 @@ import FindingEvents from './FindingEvents.jsx'
 import RuleCard from './RuleCard.jsx'
 import { useAccess } from '../permissions.js'
 import AiReview from './AiReview.jsx'
+import { ClusterTriagePanel, RareCommandsPanel } from './AiForensicPanels.jsx'
 import FollowPanel from './FollowPanel.jsx'
 import { Section } from './cards.jsx'
 
@@ -303,6 +304,27 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
       )}
 
       {error && <Empty>{error}</Empty>}
+
+      {!single && task && (
+        <div className="aif-stack">
+          <ClusterTriagePanel
+            companyId={task.company_id}
+            projectId={task.project_id}
+            undecidedCount={findings.filter(canPick).length}
+            onSelectIds={(ids) => togglePick(ids, true)}
+          />
+          <RareCommandsPanel
+            companyId={task.company_id}
+            projectId={task.project_id}
+            onFollowEvent={(sample, label) =>
+              setFollowing({
+                query: { start: { events: [{ case_id: sample.case_id, row_id: sample.row_id }] }, direction: 'forward', side: 'all' },
+                label,
+              })
+            }
+          />
+        </div>
+      )}
 
       {single ? shown.map(item) : <ByArea findings={shown} areas={data.areas || []} item={item} ruleTools={ruleTools} />}
 

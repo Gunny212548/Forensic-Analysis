@@ -549,3 +549,48 @@ export const activateLlmProfile = (id, confirm) =>
 export const turnLlmOff = () => llmCall('POST', '/off', null, 'Could not turn the AI off')
 export const testLlm = (body) => llmCall('POST', '/test', body, 'Could not test the connection')
 export const listLlmModels = (body) => llmCall('POST', '/models', body, 'Could not list the models')
+
+/** AI Forensic Suite (docs/specs/ai_forensic_suite.md) - on-demand read-only helpers. */
+export async function runPeerReview(companyId, projectId, useLlm = true) {
+  return jsonOrThrow(
+    await fetch(projectUrl(companyId, projectId, '/ai/peer-review'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ use_llm: useLlm }),
+    }),
+    'Could not run peer review',
+  )
+}
+
+export async function analyzeRareCommands(companyId, projectId, { limit = 40, useLlm = true } = {}) {
+  return jsonOrThrow(
+    await fetch(projectUrl(companyId, projectId, '/ai/commands'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ limit, use_llm: useLlm }),
+    }),
+    'Could not analyze rare commands',
+  )
+}
+
+export async function explainCommand(caseId, rowId, useLlm = true) {
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/ai/explain-command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ row_id: rowId, use_llm: useLlm }),
+    }),
+    'Could not explain the command',
+  )
+}
+
+export async function runClusterTriage(companyId, projectId, useLlm = true) {
+  return jsonOrThrow(
+    await fetch(projectUrl(companyId, projectId, '/ai/clusters'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ use_llm: useLlm }),
+    }),
+    'Could not group undecided suggestions',
+  )
+}
