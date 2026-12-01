@@ -11,6 +11,7 @@ import {
 } from '../api.js'
 import { LEVEL_EN, fmtNum } from '../format.js'
 import { MitreTags } from './common.jsx'
+import { EnrichmentResultCard } from './EnrichmentPanel.jsx'
 
 /** Wave 1 #5: Adversarial Peer Reviewer on the Attack path step (on-demand, read-only). */
 export function PeerReviewPanel({ companyId, projectId }) {
@@ -419,6 +420,14 @@ export function CopilotPanel({ task, start, label, onClose, onChanged }) {
               </div>
             ))}
           </div>
+          {(data.enrichments || []).length > 0 && (
+            <div className="aif-list" style={{ marginTop: '10px' }}>
+              <div className="cell-sub"><strong>External threat intelligence checked by Copilot:</strong></div>
+              {data.enrichments.map((en, idx) => (
+                <EnrichmentResultCard key={`${en.indicator}-${idx}`} result={en} />
+              ))}
+            </div>
+          )}
           {(data.proposed_chain || []).length > 0 && (
             <div className="aif-actions">
               <button

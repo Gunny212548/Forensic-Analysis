@@ -4,6 +4,7 @@ import {
 } from '../api.js'
 import { ago, fmtNum, fmtTime } from '../format.js'
 import { ROLE_NAMES, useAccess } from '../permissions.js'
+import { EnrichmentSettingsSection } from '../components/EnrichmentPanel.jsx'
 
 /** The LLM page (docs/specs/manage_llm.md, gotcha #89), like ARTEX's manager (the user,
  *  2026-11-24: "อยากได้ตัวจัดการแบบ ARTEX" - profiles, no pool or retry tab): a card per model
@@ -140,6 +141,8 @@ export default function Llm() {
           </div>
         )}
       </div>
+
+      <EnrichmentSettingsSection />
 
       {data.history.length > 0 && (
         <div className="panel">

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { acceptReviewBatch, aiReviewAgain, getFindings, getTaskFindings, postReview } from '../api.js'
+import { acceptReviewBatch, aiReviewAgain, getFindings, getTaskFindings, lookupEnrichment, postReview } from '../api.js'
 import { LEVEL_EN, REVIEW_CLASS, eventTs, fmtNum, shortTs } from '../format.js'
 import { Empty, FLAG_TEXT, MitreTags, RuleName } from './common.jsx'
 import FindingEvents from './FindingEvents.jsx'
@@ -7,6 +7,7 @@ import RuleCard from './RuleCard.jsx'
 import { useAccess } from '../permissions.js'
 import AiReview from './AiReview.jsx'
 import { ClusterTriagePanel, CopilotPanel, RareCommandsPanel } from './AiForensicPanels.jsx'
+import { EnrichmentResultCard, QuickEnrichBar, isPublicIpv4 } from './EnrichmentPanel.jsx'
 import FollowPanel from './FollowPanel.jsx'
 import { Section } from './cards.jsx'
 
@@ -43,6 +44,22 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
   const [following, setFollowing] = useState(null)
   // The AI Copilot draft chain panel open from an accepted suggestion (docs/specs/ai_forensic_suite.md).
   const [copilotStart, setCopilotStart] = useState(null)
+  // Per-card VirusTotal / AbuseIPDB enrichment results keyed by suggestion id.
+  const [enriched, setEnriched] = useState({})
+  async function enrichFinding(f, bypassCache = false) {
+    const id = idOf(f)
+    setEnriched((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), busy: true, error: '' } }))
+    try {
+      const res = await lookupEnrichment(f.srcip, {
+        caseId: caseOf(f),
+        companyId: task?.company_id || null,
+        bypassCache,
+      })
+      setEnriched((prev) => ({ ...prev, [id]: { busy: false, error: '', result: res } }))
+    } catch (err) {
+      setEnriched((prev) => ({ ...prev, [id]: { busy: false, error: err.message, result: null } }))
+    }
+  }
   const togglePick = (keys, on) => {
     setBulkError('')
     setPicked((prev) => {
@@ -307,24 +324,29 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
 
       {error && <Empty>{error}</Empty>}
 
-      {!single && task && (
+      {!single && (
         <div className="aif-stack">
-          <ClusterTriagePanel
-            companyId={task.company_id}
-            projectId={task.project_id}
-            undecidedCount={findings.filter(canPick).length}
-            onSelectIds={(ids) => togglePick(ids, true)}
-          />
-          <RareCommandsPanel
-            companyId={task.company_id}
-            projectId={task.project_id}
-            onFollowEvent={(sample, label) =>
-              setFollowing({
-                query: { start: { events: [{ case_id: sample.case_id, row_id: sample.row_id }] }, direction: 'forward', side: 'all' },
-                label,
-              })
-            }
-          />
+          {task && (
+            <>
+              <ClusterTriagePanel
+                companyId={task.company_id}
+                projectId={task.project_id}
+                undecidedCount={findings.filter(canPick).length}
+                onSelectIds={(ids) => togglePick(ids, true)}
+              />
+              <RareCommandsPanel
+                companyId={task.company_id}
+                projectId={task.project_id}
+                onFollowEvent={(sample, label) =>
+                  setFollowing({
+                    query: { start: { events: [{ case_id: sample.case_id, row_id: sample.row_id }] }, direction: 'forward', side: 'all' },
+                    label,
+                  })
+                }
+              />
+            </>
+          )}
+          <QuickEnrichBar caseId={caseId} companyId={task?.company_id || null} />
         </div>
       )}
 
@@ -445,6 +467,17 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
           >
             Source events ({fmtNum(f.cnt)}) {openEvents === id ? '▴' : '▾'}
           </button>
+          {isPublicIpv4(f.srcip) && (
+            <button
+              type="button"
+              className="rv-rid rv-rid-btn"
+              title={`Check public IP ${f.srcip} on VirusTotal and AbuseIPDB`}
+              disabled={enriched[id]?.busy}
+              onClick={() => enrichFinding(f, false)}
+            >
+              {enriched[id]?.busy ? 'Checking VT/AbuseIPDB...' : `Check VT / AbuseIPDB (${f.srcip})`}
+            </button>
+          )}
           {f.related_count > 0 && (
             <span className="rv-related">
               Same attack chain ({f.related_count}):
@@ -475,6 +508,21 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
           )}
         </div>
         {openEvents === id && <FindingEvents caseId={caseOf(f)} findingKey={f.key} />}
+        {enriched[id]?.error && <div className="aif-err" style={{ marginTop: '6px' }}>{enriched[id].error}</div>}
+        {enriched[id]?.result && (
+          <div style={{ marginTop: '6px' }}>
+            <EnrichmentResultCard
+              result={enriched[id].result}
+              refreshing={enriched[id].busy}
+              onRefresh={() => enrichFinding(f, true)}
+              onClose={() => setEnriched((prev) => {
+                const next = { ...prev }
+                delete next[id]
+                return next
+              })}
+            />
+          </div>
+        )}
         {/* Why the level is above what the rule says on its own - an
             attack-path pattern (severity.py) - so the analyst can check
             the escalation instead of taking it on trust. */}
