@@ -7,7 +7,7 @@ so DuckDB and LLM I/O never block the event loop.
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from ..services.access import authz
-from ..services.ai import cluster_triage, command_analyzer, copilot, parser_gen, peer_review, rule_optimizer
+from ..services.ai import cluster_triage, command_analyzer, copilot, enrichment, parser_gen, peer_review, rule_optimizer
 from ..services.case import projects
 from ..services.ingest import custom_profiles
 from ..services.store import custody, jobs, storage
@@ -210,3 +210,87 @@ def post_parser_apply(case_id: str, request: Request, body: dict = Body(...)):
         if prev_status != "queued":
             storage.update_status(case_id, "queued")
     return {"profile": saved, "dry_run": dry, "manifest": storage.load_manifest(case_id)}
+
+
+# ----------------------------------------- External Threat Enrichment (VT / AbuseIPDB)
+
+@router.get("/enrichment/status")
+def get_enrichment_status(request: Request):
+    """Non-sensitive provider enabled status for analysts (never reveals keys or history)."""
+    _authorize(request, authz.ANALYZE)
+    return enrichment.view_settings()
+
+
+@router.get("/enrichment/settings")
+def get_enrichment_settings(request: Request):
+    """Admin view of external threat-enrichment settings + hash-chained audit history."""
+    _authorize(request, authz.ACCOUNTS)
+    return {**enrichment.view_settings(), "history": enrichment.history(40)}
+
+
+@router.put("/enrichment/settings")
+def put_enrichment_settings(request: Request, body: dict = Body(...)):
+    """Save VirusTotal / AbuseIPDB API keys, toggles, and cache TTL (admin only)."""
+    _authorize(request, authz.ACCOUNTS)
+    body = body or {}
+    try:
+        return enrichment.update_settings(
+            request.state.user["email"],
+            body,
+            confirm_remote=bool(body.get("confirm_remote", False)),
+        )
+    except enrichment.RemoteNotConfirmed as exc:
+        raise HTTPException(409, str(exc))
+    except enrichment.Refused as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/enrichment/test")
+def post_enrichment_test(request: Request, body: dict = Body(...)):
+    """Test a VirusTotal or AbuseIPDB API key against public DNS 8.8.8.8 (admin only)."""
+    _authorize(request, authz.ACCOUNTS)
+    body = body or {}
+    provider = str(body.get("provider") or "").strip().lower()
+    api_key = body.get("api_key")
+    try:
+        return enrichment.test_provider(provider, api_key=api_key)
+    except enrichment.Refused as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/enrichment/cache/clear")
+def post_enrichment_cache_clear(request: Request):
+    """Clear the local enrichment cache (admin only)."""
+    _authorize(request, authz.ACCOUNTS)
+    removed = enrichment.clear_cache(request.state.user["email"])
+    return {"cleared": removed}
+
+
+@router.post("/enrichment/lookup")
+def post_enrichment_lookup(request: Request, body: dict = Body(...)):
+    """On-demand VirusTotal / AbuseIPDB lookup for a public IP, file hash, or external domain."""
+    body = body or {}
+    company_id = body.get("company_id")
+    case_id = body.get("case_id")
+    if case_id and not company_id:
+        man = storage.load_manifest(str(case_id))
+        if man:
+            company_id = man.get("company_id")
+    _authorize(request, authz.ANALYZE, company_id)
+    indicator = body.get("indicator")
+    if not isinstance(indicator, str) or not indicator.strip():
+        raise HTTPException(400, "indicator is required")
+    providers = body.get("providers")
+    if providers is not None and not isinstance(providers, list):
+        raise HTTPException(400, "providers must be a list of provider ids")
+    bypass_cache = bool(body.get("bypass_cache", False))
+    try:
+        return enrichment.enrich_indicator(
+            indicator.strip(),
+            actor=request.state.user["email"],
+            providers=providers,
+            bypass_cache=bypass_cache,
+            context={"source": "ui", "case_id": case_id} if case_id else {"source": "ui"},
+        )
+    except enrichment.Refused as exc:
+        raise HTTPException(400, str(exc))

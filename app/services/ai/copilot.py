@@ -19,11 +19,19 @@ from datetime import datetime, timezone
 
 from ..case import case_views, projects, tracking
 from ..store import hashchain, storage
-from . import json_call
+from . import enrichment, json_call
 
 MAX_STEPS_DEFAULT = 6
 MAX_STEPS_CAP = 8
-TOOL_NAMES = ("get_leads", "search_events", "get_process_tree", "get_host_coverage", "get_account_history")
+MAX_ENRICH_PER_RUN = 3
+TOOL_NAMES = (
+    "get_leads",
+    "search_events",
+    "get_process_tree",
+    "get_host_coverage",
+    "get_account_history",
+    "enrich_ioc",
+)
 
 
 def _audit_path(company_id: str, project_id: str):
@@ -33,14 +41,19 @@ def _audit_path(company_id: str, project_id: str):
 class _Toolbox:
     """Bounded read-only forensic tools over one attached task DuckDB (`tracking.open_task`)."""
 
-    def __init__(self, con, index: dict[int, str], case_ids: list[str], files: dict[str, str]):
+    def __init__(self, con, index: dict[int, str], case_ids: list[str], files: dict[str, str],
+                 actor: str = "system", project_id: str = ""):
         self.con = con
         self.index = index
         self.by_case = {v: k for k, v in index.items()}
         self.case_ids = case_ids
         self.files = files
+        self.actor = actor
+        self.project_id = project_id
         self.seen_rows: set[tuple[str, int]] = set()
         self.trace: list[dict] = []
+        self.enrichments: list[dict] = []
+        self._enriched_seen: set[str] = set()
         self._host_cov: dict[str, dict] | None = None
 
     def _record_refs(self, refs: list[dict]) -> None:
@@ -173,6 +186,52 @@ class _Toolbox:
             "hosts": [{"host": h, "events": int(n), "first": t0, "last": t1} for h, n, t0, t1 in rows],
         }
 
+    def _indicator_in_evidence(self, kind: str, norm: str) -> bool:
+        """Confirm the indicator actually appears in this task's evidence before any external lookup."""
+        if kind == "ip":
+            row = self.con.execute(
+                "SELECT 1 FROM raw_events WHERE srcip = ? OR dstip = ? OR position(? IN coalesce(raw, '')) > 0 LIMIT 1",
+                [norm, norm, norm],
+            ).fetchone()
+            return row is not None
+        row = self.con.execute(
+            "SELECT 1 FROM raw_events WHERE position(? IN lower(coalesce(raw, '') || ' ' || coalesce(app, ''))) > 0 LIMIT 1",
+            [norm],
+        ).fetchone()
+        if row is not None:
+            return True
+        try:
+            wrow = self.con.execute(
+                "SELECT 1 FROM win_events WHERE position(? IN lower(cast(data AS VARCHAR))) > 0 LIMIT 1",
+                [norm],
+            ).fetchone()
+            return wrow is not None
+        except Exception:
+            return False
+
+    def enrich_ioc(self, indicator: str) -> dict:
+        """Query enabled external threat-intel providers (VirusTotal / AbuseIPDB) for a public IOC
+        that appears in this task's evidence, subject to per-run quota cap."""
+        try:
+            kind, norm = enrichment.classify_indicator(str(indicator or ""))
+        except enrichment.Refused as exc:
+            return {"error": str(exc)}
+        if not self._indicator_in_evidence(kind, norm):
+            return {"error": f"indicator '{norm}' does not appear in this task's evidence"}
+        if norm not in self._enriched_seen and len(self._enriched_seen) >= MAX_ENRICH_PER_RUN:
+            return {"error": f"per-investigation enrichment limit ({MAX_ENRICH_PER_RUN}) reached"}
+        res = enrichment.enrich_indicator(
+            norm,
+            actor=self.actor,
+            context={"source": "copilot", "project_id": self.project_id},
+        )
+        if res.get("status") == "off":
+            return {"status": "off", "reason": res["summary"]["headline"]}
+        if norm not in self._enriched_seen:
+            self._enriched_seen.add(norm)
+            self.enrichments.append(res)
+        return res
+
     def dispatch(self, name: str, arguments: dict) -> dict:
         args = arguments if isinstance(arguments, dict) else {}
         if name == "get_leads":
@@ -188,6 +247,8 @@ class _Toolbox:
             res = self.get_host_coverage(args.get("host"))
         elif name == "get_account_history":
             res = self.get_account_history(args.get("account") or "")
+        elif name == "enrich_ioc":
+            res = self.enrich_ioc(args.get("indicator") or "")
         else:
             res = {"error": f"unknown tool: {name}"}
         self.trace.append({"tool": name, "args": args, "ok": "error" not in res})
@@ -269,12 +330,13 @@ _STEP_SCHEMA = {
 }
 
 _SYSTEM = """You are a read-only digital forensics investigation copilot.
-You investigate forward/backward from a confirmed detection point using ONLY the 5 tools:
+You investigate forward/backward from a confirmed detection point using ONLY these tools:
   - get_leads({events: [{case_id, row_id}], direction: "forward"|"backward", side: "all"|"peer"})
   - search_events({host?, account?, ip?, keyword?, ts_from?, ts_to?, limit?})
   - get_process_tree({host, image_substr?, limit?})
   - get_host_coverage({host?})
   - get_account_history({account})
+  - enrich_ioc({indicator})  -- ONLY when external_enrichment_enabled=true; pass a bare public IP, file hash (MD5/SHA1/SHA256), or external domain observed in the evidence to check VirusTotal / AbuseIPDB (max 3 per run; never pass private/RFC1918 IPs or internal hosts).
 
 Rules:
 - At each step, return JSON with decision="call_tool" (+ tool + arguments) OR decision="finish" (+ proposed_chain + summary).
@@ -346,8 +408,9 @@ def investigate(company_id: str, project_id: str, start: dict, actor: str,
         # Resolve starting global rows back to (case_id, row_id) refs
         mask = (1 << tracking._SHIFT) - 1
         start_events = [{"case_id": index[g >> tracking._SHIFT], "row_id": int(g & mask)} for g in grows[:20]]
-        tb = _Toolbox(con, index, case_ids, files)
+        tb = _Toolbox(con, index, case_ids, files, actor=actor, project_id=project_id)
         tb._record_refs(start_events)
+        enrich_enabled = bool(enrichment.view_settings().get("any_enabled"))
 
         # Always seed with initial forward leads so both LLM & deterministic paths start grounded
         initial_leads = tb.dispatch("get_leads", {"events": start_events, "direction": "forward", "side": "all", "limit": 12})
@@ -363,6 +426,7 @@ def investigate(company_id: str, project_id: str, start: dict, actor: str,
                 prompt = json.dumps({
                     "step": step,
                     "max_steps": max_steps,
+                    "external_enrichment_enabled": enrich_enabled,
                     "start_events": start_events[:5],
                     "observations": history[-4:],
                 }, ensure_ascii=False)
@@ -398,6 +462,7 @@ def investigate(company_id: str, project_id: str, start: dict, actor: str,
         "project_id": project_id,
         "start": start,
         "tools_called": [t["tool"] for t in tb.trace],
+        "enrichments": [e.get("indicator") for e in tb.enrichments],
         "verified_hops": len(verified),
         "warnings": len(warnings),
         "ai_status": ai_meta.get("status"),
@@ -408,6 +473,7 @@ def investigate(company_id: str, project_id: str, start: dict, actor: str,
         "summary": summary or (f"Found {len(verified)} verified hop(s) from the starting point." if verified
                                else "No high-signal follow-on hops found."),
         "trace": tb.trace,
+        "enrichments": tb.enrichments,
         "warnings": warnings,
         "ai_meta": ai_meta,
     }

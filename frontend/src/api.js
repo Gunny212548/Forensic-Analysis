@@ -638,3 +638,56 @@ export async function applyParserProfile(caseId, profile) {
     'Could not apply parser profile',
   )
 }
+
+export async function getEnrichmentStatus() {
+  return jsonOrThrow(await fetch('/api/enrichment/status'), 'Could not load enrichment status')
+}
+
+export async function getEnrichmentSettings() {
+  return jsonOrThrow(await fetch('/api/enrichment/settings'), 'Could not load enrichment settings')
+}
+
+export async function updateEnrichmentSettings(body) {
+  return jsonOrThrow(
+    await fetch('/api/enrichment/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    'Could not save enrichment settings',
+  )
+}
+
+export async function testEnrichmentProvider(provider, apiKey = null) {
+  return jsonOrThrow(
+    await fetch('/api/enrichment/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, api_key: apiKey || null }),
+    }),
+    'Could not test provider key',
+  )
+}
+
+export async function clearEnrichmentCache() {
+  return jsonOrThrow(
+    await fetch('/api/enrichment/cache/clear', { method: 'POST' }),
+    'Could not clear enrichment cache',
+  )
+}
+
+export async function lookupEnrichment(indicator, { caseId = null, companyId = null, bypassCache = false } = {}) {
+  return jsonOrThrow(
+    await fetch('/api/enrichment/lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        indicator,
+        case_id: caseId,
+        company_id: companyId,
+        bypass_cache: bypassCache,
+      }),
+    }),
+    'Could not enrich indicator',
+  )
+}
