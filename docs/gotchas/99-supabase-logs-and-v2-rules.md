@@ -1,0 +1,12 @@
+# Gotcha #99
+
+**99. Supabase HTTP / Storage access log support & V2 rules (2026-12-01, `docs/specs/supabase_rules.md`, `app/services/detection/rules_supabase.py`, `tests/check_supabase_rules.py`).** Added observed 5-column CSV support (`supabase-access-csv`: `ip,method,status,timestamp,url`) and 8 product rules (`SUPA-SCAN-1..3`, `SUPA-AUTH-1`, `SUPA-MAL-1`, `SUPA-DATA-1..2`, `SUPA-INTEL-1`):
+
+- **`RULE_ID_PATTERN` length bound (`rules.py`).** Product rule IDs must match `[A-Z]{2,4}-[A-Z]{3,5}-\d{1,3}` — a 7-letter area segment like `SUPA-EXPLOIT-1` fails validation. Use standard 3–5 letter area codes (`SUPA-MAL-1`).
+- **Mandatory Thai report coverage (`tests/check_report.py`).** Every non-deprecated in-house rule MUST have a Thai title in `report_th.RULE`, and every string in `products.NOT_APPLICABLE.values()` MUST have a Thai entry in `report_th.NOT_APPLICABLE`.
+- **`rule_meta.problems()` counts every ATT&CK literal in SQL.** `re.findall(r"'(T\d{4}(?:\.\d{3})?)'", sql)` compares sorted lists (with duplicates) against `RULE_META[rid]["techniques"]`. In a `UNION ALL` rule (`SUPA-SCAN-3`, `SUPA-DATA-1`), emit `['T1530']` once in an outer `SELECT` rather than repeating it in each branch.
+- **Small-cohort `p99` self-hiding on 2xx-only scrapers.** With 20–99 active IPs, a single 2xx-only Storage harvester is classified `benign` by TRW and pulls `quantile_cont(v, 0.99)` above half its own volume so `2 * p99` hides it. Excluding Tukey extreme outliers (`Q3 + 3*IQR`, or `5*Q3` when `IQR = 0`) before calling `lines.evidence_line()` catches the harvester while still letting a genuinely busy fleet raise the line naturally.
+- **V2 patterns from real-world Storage logs:**
+  - Data-driven private-bucket detection (`SUPA-DATA-2`): infers a bucket is private from `/sign/` or `/authenticated/` access or `400/401/403` on `/public/` in the same case (zero hardcoded bucket names; truly public buckets produce 0 false positives).
+  - `/24` rotating-IP campaigns (`SUPA-SCAN-3`, `SUPA-DATA-1`, `SUPA-DATA-2`): roll up `>= 3` rotating IPs in the same `/24` via `entity_src` (`RULE_ENTITY`) into one clean finding card instead of spamming dozens of individual IP cards.
+  - Derived `hostname` (`supabase-storage`, `supabase-auth`, `supabase-rest`, `supabase-realtime`, `supabase-functions`, `supabase-api`) stamped in `pipeline.mark_products()` so `graph_queries.build_graph()` draws `srcip -> supabase-<service>` edges automatically.
