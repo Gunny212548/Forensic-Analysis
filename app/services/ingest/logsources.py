@@ -256,6 +256,45 @@ PROFILES: tuple[Profile, ...] = (
         notes=("Status is a mail delivery status, not an authentication or "
                "firewall outcome, and is deliberately not mapped (gotcha #11).",),
     ),
+    # Supabase HTTP / Storage access log CSV export (docs/specs/supabase_rules.md).
+    # Format observed from a real Supabase export; columns are mapped verbatim without
+    # guessing. Exact HTTP status code is preserved in `program` and folded into canonical
+    # allow (2xx/3xx) / deny (4xx/5xx) in `verdict`.
+    Profile(
+        id="supabase-access-csv",
+        name="Supabase HTTP / Storage access log (CSV export)",
+        docs=(),
+        signature=("ip", "method", "status", "timestamp", "url"),
+        fields={
+            "ts": ("timestamp",),
+            "srcip": ("ip",),
+            "verdict": ("status",),
+            "app": ("url",),
+            "category": ("method",),
+            "program": ("status",),
+        },
+        verdict_values={
+            **{str(code): "allow" for code in (
+                200, 201, 202, 203, 204, 205, 206, 207, 208, 226,
+                300, 301, 302, 303, 304, 305, 307, 308,
+            )},
+            **{str(code): "deny" for code in (
+                400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412,
+                413, 414, 415, 416, 417, 418, 421, 422, 423, 424, 425, 426, 428,
+                429, 431, 451,
+                500, 501, 502, 503, 504, 505, 506, 507, 508, 510, 511,
+            )},
+        },
+        notes=(
+            "Observed 5-column Supabase HTTP / Storage CSV export (ip, method, status, timestamp, url).",
+            "Zone-less timestamps are read in GMT+7 and flagged timezone-unconfirmed; override in "
+            "provenance if the export was written in UTC.",
+            "HTTP status 2xx/3xx maps to verdict 'allow' and 4xx/5xx to 'deny'; the exact status "
+            "code is preserved in `program`, the HTTP method in `category`, and the request URL in `app`.",
+            "Carries no username/JWT subject, User-Agent, or byte count; per-account authentication "
+            "rules and byte-volume transfer rules do not apply.",
+        ),
+    ),
 )
 
 # Line-log decoders and the documented message formats they match. Keys are
@@ -336,6 +375,7 @@ LOGSOURCE: dict[str, dict] = {
     "linux-pam": {"sigma": {"product": "linux", "service": "auth"}},
     "vmware-esxi": {"sigma": {}, "custom": "vmware_esxi"},
     "vmware-esxi-observed": {"sigma": {}, "custom": "vmware_esxi"},
+    "supabase-access-csv": {"sigma": {"category": "webserver"}, "custom": "supabase_access"},
 }
 
 # The syslog header itself (IAI-34) - read before any message format above.
@@ -344,8 +384,8 @@ SYSLOG_DOCS = [
     {"title": "RFC 3164 - The BSD syslog Protocol", "url": "https://www.rfc-editor.org/rfc/rfc3164"},
 ]
 
-CSV_FIELDS = ("ts", "srcip", "dstip", "dstport", "username", "verdict", "app",
-              "risk", "bytes_sent", "category", "auth_status")
+CSV_FIELDS = ("ts", "srcip", "dstip", "dstport", "username", "program", "hostname",
+              "verdict", "app", "risk", "bytes_sent", "category", "auth_status")
 
 
 def _norm(name: str) -> str:

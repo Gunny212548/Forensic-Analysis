@@ -40,6 +40,8 @@ PRODUCTS: dict[str, dict] = {
               "profiles": ("entra-signin", "entra-signin-azure-monitor")},
     "exchange": {"name": "Microsoft Exchange Online", "type": None,
                  "profiles": ("exchange-message-trace",)},
+    "supabase": {"name": "Supabase", "type": None,
+                 "profiles": ("supabase-access-csv",)},
 }
 
 _OF_PROFILE = {p: pid for pid, prod in PRODUCTS.items() for p in prod["profiles"]}
@@ -74,6 +76,16 @@ NOT_APPLICABLE: dict[tuple[str, str], str] = {
     **{(fw, area): "A firewall log records connections, not what ran on a host"
        for fw in ("paloalto", "checkpoint", "fortigate", "cisco")
        for area in ("lateral-movement", "host-activity")},
+    # Supabase HTTP / Storage CSV export (docs/specs/supabase_rules.md): no account
+    # identifier (username / JWT sub) and no host telemetry.
+    ("supabase", "account-attacks"):
+        "A Supabase HTTP access CSV carries no account identifier (username / JWT sub); "
+        "per-account brute force and spraying require Auth audit logs",
+    ("supabase", "lateral-movement"):
+        "A Supabase HTTP access log records API requests, not internal host-to-host lateral movement",
+    ("supabase", "host-activity"):
+        "A Supabase HTTP access log records API requests, not host processes, credentials, "
+        "or security-tool changes",
 }
 
 

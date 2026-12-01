@@ -108,6 +108,12 @@ RULE = {
     "WIN-MAL-2": "Windows: Microsoft Defender ตรวจพบภัยคุกคาม",
     "WIN-INTEL-1": "Windows: การเชื่อมต่อไปยังที่อยู่อันตรายที่รู้จัก",
     "WIN-INTEL-2": "Windows: การเข้าสู่ระบบจากที่อยู่อันตรายที่รู้จัก",
+    "SUPA-SCAN-1": "Supabase: การสแกนไล่หาพาธหรืออ็อบเจกต์",
+    "SUPA-SCAN-2": "Supabase: ถูกปฏิเสธแล้วเข้าถึงทรัพยากรเดิมได้สำเร็จ (2xx)",
+    "SUPA-AUTH-1": "Supabase: ถูกปฏิเสธสิทธิ์ 401/403 ซ้ำแล้วเข้าถึงได้สำเร็จ (2xx)",
+    "SUPA-MAL-1": "Supabase: พบรูปแบบการโจมตีเว็บหรือการสแกนไฟล์สำคัญใน URL",
+    "SUPA-DATA-1": "Supabase: การเข้าถึงไฟล์ใน Storage จำนวนมากผิดปกติ",
+    "SUPA-INTEL-1": "Supabase: การเรียกใช้งานที่สำเร็จจากไอพีอันตรายที่รู้จัก",
 }
 
 # The case page's steps (case_flow.STEPS), as section 3 names what each standard was used for.
@@ -149,6 +155,16 @@ NOT_APPLICABLE = {
         "FortiOS บันทึกการเข้าสู่ระบบไว้ในล็อก event ซึ่งระบบยังไม่มีตัวอ่าน",
     "A firewall log records connections, not what ran on a host":
         "ล็อกไฟร์วอลล์บันทึกการเชื่อมต่อ ไม่ได้บันทึกว่ามีอะไรทำงานบนเครื่อง",
+    "A Supabase HTTP access CSV carries no account identifier (username / JWT sub); "
+    "per-account brute force and spraying require Auth audit logs":
+        "ไฟล์ CSV การเข้าถึง HTTP ของ Supabase ไม่มีรหัสบัญชีผู้ใช้ (username / JWT sub) "
+        "การตรวจจับการเดาหรือลองรหัสผ่านรายบัญชีต้องใช้ล็อกการตรวจสอบสิทธิ์ (Auth audit log)",
+    "A Supabase HTTP access log records API requests, not internal host-to-host lateral movement":
+        "ล็อกการเข้าถึง HTTP ของ Supabase บันทึกคำขอ API ไม่ได้บันทึกการเคลื่อนย้ายข้ามเครื่องภายในเครือข่าย",
+    "A Supabase HTTP access log records API requests, not host processes, credentials, "
+    "or security-tool changes":
+        "ล็อกการเข้าถึง HTTP ของ Supabase บันทึกคำขอ API ไม่ได้บันทึกโปรเซส การขโมยข้อมูลประจำตัว "
+        "หรือการแก้ไขเครื่องมือความปลอดภัยบนเครื่อง",
 }
 
 # Why a member of a zip was not analysed (archive.py).
@@ -170,6 +186,8 @@ FORMAT = {
     "VMware ESXi remote command and PAM per-user lines": "บันทึกคำสั่งระยะไกลและ PAM รายผู้ใช้ของ VMware ESXi",
     "Check Point Log Exporter records (syslog format) in a ManageEngine EventLog Analyzer search export":
         "บันทึก Check Point Log Exporter (รูปแบบ syslog) ในไฟล์ส่งออกจาก ManageEngine EventLog Analyzer",
+    "Supabase HTTP / Storage access log (CSV export)":
+        "บันทึกการเข้าถึง HTTP / Storage ของ Supabase (ไฟล์ CSV)",
 }
 _FORMAT = [
     (re.compile(r"^Windows event log \((.+)\)$"), "บันทึกเหตุการณ์ Windows ({})"),

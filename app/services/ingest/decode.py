@@ -508,6 +508,8 @@ def decode_row(row: dict, kind: str, mapping=None) -> dict:
     event["dstip"] = extract_ip(get("dstip"))
     event["dstport"] = get("dstport")
     event["username"] = get("username")
+    event["program"] = get("program")
+    event["hostname"] = get("hostname")
     # Only an event with an account attached can be an authentication
     # outcome - see the guard in pipeline._ingest_csv_sql for what happens
     # without this (mail delivery "Failed" read as a failed login).

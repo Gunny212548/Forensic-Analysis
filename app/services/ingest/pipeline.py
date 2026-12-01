@@ -288,8 +288,8 @@ def _ingest_csv_sql(con, path: Path, start: int = 0,
             {ip_expr('dstip')}                    AS dstip,
             {col('dstport')}                      AS dstport,
             {col('username')}                     AS username,
-            NULL                                  AS program,
-            NULL                                  AS hostname,
+            {col('program')}                      AS program,
+            {col('hostname')}                     AS hostname,
             {action_expr}                         AS action,
             {verdict_expr}                        AS verdict,
             {col('app')}                          AS app,
@@ -790,6 +790,26 @@ def mark_products(con, items: list[tuple[str, str, list, dict]]) -> list[str]:
         if pid is None:
             continue
         con.execute(f"UPDATE raw_events SET product = ? WHERE {where}", [pid, *params])
+        if pid == "supabase":
+            # Derive the Supabase API service as `hostname` when the CSV carries no
+            # host column, so the attack graph draws `srcip -> supabase-<service>`.
+            con.execute(
+                f"""
+                UPDATE raw_events
+                SET hostname = CASE
+                    WHEN lower(coalesce(app, '')) LIKE '/object/%'
+                      OR lower(coalesce(app, '')) LIKE '/storage/%'
+                      OR lower(coalesce(app, '')) LIKE '/bucket%' THEN 'supabase-storage'
+                    WHEN lower(coalesce(app, '')) LIKE '/auth/%' THEN 'supabase-auth'
+                    WHEN lower(coalesce(app, '')) LIKE '/rest/%' THEN 'supabase-rest'
+                    WHEN lower(coalesce(app, '')) LIKE '/realtime/%' THEN 'supabase-realtime'
+                    WHEN lower(coalesce(app, '')) LIKE '/functions/%' THEN 'supabase-functions'
+                    ELSE 'supabase-api'
+                END
+                WHERE ({where}) AND (hostname IS NULL OR hostname = '')
+                """,
+                params,
+            )
         if pid not in present:
             present.append(pid)
     return present

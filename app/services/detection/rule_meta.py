@@ -63,6 +63,8 @@ TACTICS = {
     "t1003": ["credential_access"],
     # Story 5f - T1685's Tactic field (content v20.0, read 2026-10-28).
     "t1685": ["defense_impairment"],
+    # Supabase Storage bulk access - T1530 Data from Cloud Storage (Collection, TA0009).
+    "t1530": ["collection"],
 }
 
 # The Enterprise tactics in the order ATT&CK lists them (attack.mitre.org/tactics/enterprise,
@@ -1025,6 +1027,124 @@ for _prefix, _name, _sources, _uuids in (
                     "technical_context": _ENTRA_ATTEMPT if _prefix == "ENT" else _SSHD_ATTEMPT,
                     "validation": (_ENTRA_VALIDATION if _prefix == "ENT" else _SSHD_VALIDATION)[_suffix]},
         }
+
+# Supabase HTTP / Storage access log rules (docs/specs/supabase_rules.md).
+SUPABASE_SOURCES = ["supabase-access-csv"]
+_SUPA_CTX = ("Observed 5-column Supabase CSV export (ip, method, status, timestamp, url): "
+             "url -> app, method -> category, exact HTTP status -> program, 2xx/3xx -> verdict 'allow', "
+             "4xx/5xx -> verdict 'deny'; service prefix derived as hostname.")
+RULE_META.update({
+    "SUPA-SCAN-1": {
+        "id": "b2f4e1a0-7c3d-4b8e-9a12-5d6f7e8a9b01",
+        "title": "Supabase: path / object enumeration",
+        "status": "experimental",
+        "techniques": ["T1595"],
+        "category": "webserver", "log_sources": SUPABASE_SOURCES,
+        "falsepositives": ["A misconfigured client requesting removed assets or broken signed URLs"],
+        "ads": {
+            "goal": "Detect an IP enumerating non-existent or unauthorized API endpoints or Storage object paths (T1595).",
+            "strategy": "TRW sequential likelihood-ratio test (Jung et al. 2004 §4) adapted from destination hosts to "
+                        "distinct normalized URL paths (query stripped): each source's first attempt at each new path "
+                        "is allow (2xx/3xx) or deny (4xx/5xx). Flags denied requests from episode_start onward.",
+            "technical_context": _SUPA_CTX,
+            "blind_spots": "Enumeration distributed across rotating IPs; slow probing mixed with many 2xx requests.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (4xx path scanner flagged; ordinary 2xx traffic not).",
+            "response": "Inspect the enumerated paths and check whether the same IP triggered SUPA-SCAN-2 or SUPA-DATA-1.",
+        },
+    },
+    "SUPA-SCAN-2": {
+        "id": "c3e5f2b1-8d4e-4c9f-8b23-6e7a8f9b0c12",
+        "title": "Supabase: probe then 2xx access on same resource",
+        "status": "experimental",
+        "techniques": [],
+        "category": "webserver", "log_sources": SUPABASE_SOURCES,
+        "falsepositives": ["A frontend checking public object availability before falling back to a signed URL"],
+        "ads": {
+            "goal": "Detect an IP that received a 400/401/403/404 refusal on a path or Storage object and then "
+                    "succeeded (2xx) on the same resource within 1 hour.",
+            "strategy": "Normalizes Supabase Storage paths (/object/public|sign|authenticated|info/<bucket>/<path>) "
+                        "onto <bucket>/<path> so probing /object/public/... (400) before /object/sign/... (200) "
+                        "correlates on the same object. Line via lines.evidence_line() over TRW-benign sources "
+                        "(minimum 1 probed resource).",
+            "technical_context": _SUPA_CTX,
+            "blind_spots": "Probes from one IP followed by 2xx access from a different IP; probes older than 1 hour.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (HEAD 400 on public path then POST 200 on sign path).",
+            "response": "High: verify whether the 2xx response exposed private Storage objects or bypassed access checks.",
+        },
+    },
+    "SUPA-AUTH-1": {
+        "id": "d4f6a3c2-9e5f-4d0a-9c34-7f8b9a0c1d23",
+        "title": "Supabase: repeated 401/403 failures followed by 2xx access",
+        "status": "experimental",
+        "techniques": ["T1110"],
+        "category": "webserver", "log_sources": SUPABASE_SOURCES,
+        "falsepositives": ["A client retrying with an expired JWT before refreshing its token"],
+        "ads": {
+            "goal": "Detect an IP obtaining 2xx access after repeated HTTP 401/403 authorization failures (T1110 DET0463).",
+            "strategy": "Counts HTTP 401/403 responses from the same IP in the 1 hour preceding a 2xx response. Line via "
+                        "lines.evidence_line() over TRW-benign sources (minimum 3 failures; Javed & Paxson 2013 §3.1).",
+            "technical_context": _SUPA_CTX,
+            "blind_spots": "No username or JWT sub is present in the 5-column CSV; distributed guessing across IPs is unseen.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (401/403 burst then 200 flagged; single 401 retry not).",
+            "response": "High: review the endpoints reached after 2xx and correlate with Supabase Auth audit logs.",
+        },
+    },
+    "SUPA-MAL-1": {
+        "id": "e5a7b4d3-0f6a-4e1b-8d45-8a9c0b1d2e34",
+        "title": "Supabase: web exploit or sensitive path probe in URL",
+        "status": "experimental",
+        "techniques": ["T1190"],
+        "category": "webserver", "log_sources": SUPABASE_SOURCES,
+        "falsepositives": ["Authorized vulnerability scanners testing the API gateway"],
+        "ads": {
+            "goal": "Detect HTTP exploit payloads, path traversal, or sensitive-file probes in request URLs "
+                    "(T1190 DET0080 AN0220).",
+            "strategy": "Matches path traversal (../, %2e%2e), sensitive config/system files (.env, .git/, /etc/passwd), "
+                        "and SQLi/LFI/JNDI/XSS indicators in the lower-cased URL. High when HTTP returned 2xx/3xx; "
+                        "automatically capped to medium by apply_rules() when refused (4xx/5xx).",
+            "technical_context": _SUPA_CTX,
+            "blind_spots": "Exploit payloads carried in HTTP POST request bodies or headers are absent from access CSVs.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (200 traversal high, 404 .env probe medium).",
+            "response": "Prioritize any 2xx/3xx hit immediately; check whether the target bucket or API returned data.",
+        },
+    },
+    "SUPA-DATA-1": {
+        "id": "f6b8c5e4-1a7b-4f2c-9e56-9b0d1c2e3f45",
+        "title": "Supabase: bulk Storage object access",
+        "status": "experimental",
+        "techniques": ["T1530"],
+        "category": "webserver", "log_sources": SUPABASE_SOURCES,
+        "falsepositives": ["Batch export jobs, migration scripts, or backend workers signing many user files from one IP"],
+        "ads": {
+            "goal": "Detect bulk scraping or harvesting of Supabase Storage objects from a single IP (T1530).",
+            "strategy": "Counts distinct 2xx Storage object paths (/object/..., /storage/v1/object/...) accessed by one IP "
+                        "within any 1-hour window. Line via lines.evidence_line() over non-probing TRW-benign sources "
+                        "excluding Tukey extreme outliers (Q3 + 3*IQR, or 5*Q3 when IQR = 0), with floor 10 distinct "
+                        "objects. Uses distinct object count because the CSV has no bytes_sent.",
+            "technical_context": _SUPA_CTX,
+            "blind_spots": "No response byte counts; slow harvesting under the hourly floor or distributed across many IPs.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (bulk 2xx object harvester flagged; normal users not).",
+            "response": "Inspect the accessed buckets and object paths to determine whether sensitive documents were read.",
+        },
+    },
+    "SUPA-INTEL-1": {
+        "id": "a7c9d6f5-2b8c-4a3d-8f67-0c1e2d3f4a56",
+        "title": "Supabase: request allowed from known-bad source IP",
+        "status": "experimental",
+        "techniques": ["T1595"],
+        "category": "webserver", "log_sources": SUPABASE_SOURCES,
+        "falsepositives": ["Shared NAT, VPN, or cloud egress IPs listed on broad reputation feeds"],
+        "ads": {
+            "goal": "Surface HTTP requests that succeeded (2xx/3xx) from an IP listed on a threat-intelligence feed.",
+            "strategy": "Same method as generic R3004 restricted to Supabase rows: srcip matches an active IP indicator "
+                        "in the case's IOC table and verdict is not a deny status.",
+            "technical_context": _SUPA_CTX,
+            "blind_spots": "Depends on the threat-intelligence feeds loaded; denied (4xx/5xx) hits stay context-only.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (200 from listed IP flagged; 403 not).",
+            "response": "Review the URLs accessed by the listed IP and check the feed's source and freshness.",
+        },
+    },
+})
 
 # Story 5b: sequences on one host, joined by the logon session (TargetLogonId -> SubjectLogonId /
 # Sysmon LogonId) or the Sysmon process GUID - no window, no number (W-D2).

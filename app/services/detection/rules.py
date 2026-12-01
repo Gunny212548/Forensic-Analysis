@@ -650,12 +650,13 @@ def _products_present(con: duckdb.DuckDBPyConnection) -> set[str]:
 # vocabulary they share is common.py - so importing any of them first is safe. They run
 # after the generic rules, which stay until story 4 retires them.
 from . import (rules_checkpoint, rules_esxi, rules_firewall, rules_fortigate,  # noqa: E402
-               rules_entra, rules_linux, rules_paloalto, rules_sigma, rules_windows)
+               rules_entra, rules_linux, rules_paloalto, rules_sigma, rules_supabase,
+               rules_windows)
 
 _GENERIC = dict(RULES)
 # SigmaHQ's high / critical Windows rules last: after the in-house ones (S-D9).
 for _mod in (rules_paloalto, rules_checkpoint, rules_fortigate, rules_windows, rules_linux, rules_esxi,
-             rules_entra, rules_sigma):
+             rules_entra, rules_supabase, rules_sigma):
     if getattr(_mod, "CONNECTIONS", None):
         PRODUCT_CONNECTIONS[_mod.PRODUCT] = _mod.CONNECTIONS
     for _rid, _sql in _mod.RULES + rules_firewall.from_generic(_mod.FROM_GENERIC, _GENERIC):
