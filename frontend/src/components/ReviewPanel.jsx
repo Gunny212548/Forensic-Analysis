@@ -6,7 +6,7 @@ import FindingEvents from './FindingEvents.jsx'
 import RuleCard from './RuleCard.jsx'
 import { useAccess } from '../permissions.js'
 import AiReview from './AiReview.jsx'
-import { ClusterTriagePanel, RareCommandsPanel } from './AiForensicPanels.jsx'
+import { ClusterTriagePanel, CopilotPanel, RareCommandsPanel } from './AiForensicPanels.jsx'
 import FollowPanel from './FollowPanel.jsx'
 import { Section } from './cards.jsx'
 
@@ -41,6 +41,8 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
   const [bulkError, setBulkError] = useState('') // said in the bar, where the analyst is looking
   // The walk open from an accepted suggestion (FollowPanel, docs/specs/attack_tracking.md), or null.
   const [following, setFollowing] = useState(null)
+  // The AI Copilot draft chain panel open from an accepted suggestion (docs/specs/ai_forensic_suite.md).
+  const [copilotStart, setCopilotStart] = useState(null)
   const togglePick = (keys, on) => {
     setBulkError('')
     setPicked((prev) => {
@@ -335,6 +337,11 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
                      onClose={() => setFollowing(null)} onChanged={onChanged} />
       )}
 
+      {copilotStart && task && (
+        <CopilotPanel task={task} start={copilotStart.start} label={copilotStart.label}
+                      onClose={() => setCopilotStart(null)} onChanged={onChanged} />
+      )}
+
       {pickedNow.length > 0 && (
         <div className="rv-bulk" role="region" aria-label="Selected suggestions">
           <span>
@@ -585,6 +592,18 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
                 {d === 'forward' ? 'What happened next ▸' : '◂ How did it get here'}
               </button>
             ))}
+            {task && (st === 'Accepted' || st === 'Modified') && (
+              <button
+                type="button"
+                className="rv-btn"
+                onClick={() => setCopilotStart({
+                  start: { case_id: caseOf(f), key: f.key },
+                  label: `${f.fd ? `${f.fd} ` : ''}${f.rid} ${f.srcip || f.username || ''}`.trim(),
+                })}
+              >
+                Investigate chain
+              </button>
+            )}
             {!mayReview && <span className="cell-sub">{why('finding:review')}</span>}
             {/* The project is Closed: the server refuses a change (409), so say it before a click. */}
             {mayReview && data.decisions_locked && <span className="cell-sub">{data.decisions_locked}</span>}

@@ -7,7 +7,7 @@ so DuckDB and LLM I/O never block the event loop.
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from ..services.access import authz
-from ..services.ai import cluster_triage, command_analyzer, peer_review
+from ..services.ai import cluster_triage, command_analyzer, copilot, peer_review, rule_optimizer
 from ..services.store import storage
 
 router = APIRouter(prefix="/api")
@@ -82,3 +82,46 @@ def post_cluster_triage(company_id: str, project_id: str, request: Request, body
         return cluster_triage.triage_clusters(company_id, project_id, use_llm=use_llm)
     except LookupError:
         raise HTTPException(404, "Task not found")
+
+
+@router.post("/companies/{company_id}/ai/rule-optimize")
+def post_rule_optimize(company_id: str, request: Request, body: dict = Body(...)):
+    """Propose declarative exclusion filters for one rule with mandatory TP-preservation dry-run (#6)."""
+    _authorize(request, authz.CUSTOMERS, company_id)
+    body = body or {}
+    rid = body.get("rid")
+    if not isinstance(rid, str) or not rid.strip():
+        raise HTTPException(400, "rid is required")
+    use_llm = bool(body.get("use_llm", True))
+    try:
+        return rule_optimizer.optimize_rule(company_id, rid.strip(), use_llm=use_llm)
+    except LookupError:
+        raise HTTPException(404, "Customer not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/companies/{company_id}/projects/{project_id}/ai/investigate")
+def post_investigate(company_id: str, project_id: str, request: Request, body: dict = Body(...)):
+    """Bounded read-only forensic copilot returning a verified Proposed Attack Chain Draft (#4)."""
+    _authorize(request, authz.ANALYZE, company_id)
+    _ensure_task(company_id, project_id)
+    body = body or {}
+    start = body.get("start")
+    if not isinstance(start, dict) or (not start.get("key") and not start.get("events")):
+        raise HTTPException(400, "start must name a finding {case_id, key} or {events: [{case_id, row_id}]}")
+    max_steps = body.get("max_steps", copilot.MAX_STEPS_DEFAULT)
+    if not isinstance(max_steps, int) or isinstance(max_steps, bool) or not 1 <= max_steps <= copilot.MAX_STEPS_CAP:
+        raise HTTPException(400, f"max_steps must be an integer between 1 and {copilot.MAX_STEPS_CAP}")
+    use_llm = bool(body.get("use_llm", True))
+    try:
+        return copilot.investigate(
+            company_id, project_id, start,
+            actor=request.state.user["email"],
+            max_steps=max_steps,
+            use_llm=use_llm,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
