@@ -159,12 +159,12 @@ class _Toolbox:
     def get_account_history(self, account: str) -> dict:
         acct = str(account).strip().lower()[:64]
         rows = self.con.execute(
-            f"""SELECT lower(split_part(coalesce(hostname, ''), '.', 1)) AS h,
+            f"""SELECT lower(split_part(coalesce(r.hostname, ''), '.', 1)) AS h,
                        count(*) AS n,
-                       min(strftime(ts, '%Y-%m-%d %H:%M:%S')),
-                       max(strftime(ts, '%Y-%m-%d %H:%M:%S'))
-                FROM raw_events
-                WHERE {tracking._ACCT} = ? AND hostname IS NOT NULL
+                       min(strftime(r.ts, '%Y-%m-%d %H:%M:%S')),
+                       max(strftime(r.ts, '%Y-%m-%d %H:%M:%S'))
+                FROM raw_events r
+                WHERE {tracking._ACCT} = ? AND r.hostname IS NOT NULL
                 GROUP BY 1 ORDER BY 2 DESC LIMIT 15""",
             [acct],
         ).fetchall()
