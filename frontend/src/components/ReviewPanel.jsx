@@ -6,6 +6,7 @@ import FindingEvents from './FindingEvents.jsx'
 import RuleCard from './RuleCard.jsx'
 import { useAccess } from '../permissions.js'
 import AiReview from './AiReview.jsx'
+import { ClusterTriagePanel, CopilotPanel, RareCommandsPanel } from './AiForensicPanels.jsx'
 import FollowPanel from './FollowPanel.jsx'
 import { Section } from './cards.jsx'
 
@@ -40,6 +41,8 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
   const [bulkError, setBulkError] = useState('') // said in the bar, where the analyst is looking
   // The walk open from an accepted suggestion (FollowPanel, docs/specs/attack_tracking.md), or null.
   const [following, setFollowing] = useState(null)
+  // The AI Copilot draft chain panel open from an accepted suggestion (docs/specs/ai_forensic_suite.md).
+  const [copilotStart, setCopilotStart] = useState(null)
   const togglePick = (keys, on) => {
     setBulkError('')
     setPicked((prev) => {
@@ -304,6 +307,27 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
 
       {error && <Empty>{error}</Empty>}
 
+      {!single && task && (
+        <div className="aif-stack">
+          <ClusterTriagePanel
+            companyId={task.company_id}
+            projectId={task.project_id}
+            undecidedCount={findings.filter(canPick).length}
+            onSelectIds={(ids) => togglePick(ids, true)}
+          />
+          <RareCommandsPanel
+            companyId={task.company_id}
+            projectId={task.project_id}
+            onFollowEvent={(sample, label) =>
+              setFollowing({
+                query: { start: { events: [{ case_id: sample.case_id, row_id: sample.row_id }] }, direction: 'forward', side: 'all' },
+                label,
+              })
+            }
+          />
+        </div>
+      )}
+
       {single ? shown.map(item) : <ByArea findings={shown} areas={data.areas || []} item={item} ruleTools={ruleTools} />}
 
       {/* What is ticked and the one thing done with it - shown only while something is ticked.
@@ -311,6 +335,11 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
       {following && (
         <FollowPanel task={task} start={following.query} label={following.label}
                      onClose={() => setFollowing(null)} onChanged={onChanged} />
+      )}
+
+      {copilotStart && task && (
+        <CopilotPanel task={task} start={copilotStart.start} label={copilotStart.label}
+                      onClose={() => setCopilotStart(null)} onChanged={onChanged} />
       )}
 
       {pickedNow.length > 0 && (
@@ -563,6 +592,18 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
                 {d === 'forward' ? 'What happened next ▸' : '◂ How did it get here'}
               </button>
             ))}
+            {task && (st === 'Accepted' || st === 'Modified') && (
+              <button
+                type="button"
+                className="rv-btn"
+                onClick={() => setCopilotStart({
+                  start: { case_id: caseOf(f), key: f.key },
+                  label: `${f.fd ? `${f.fd} ` : ''}${f.rid} ${f.srcip || f.username || ''}`.trim(),
+                })}
+              >
+                Investigate chain
+              </button>
+            )}
             {!mayReview && <span className="cell-sub">{why('finding:review')}</span>}
             {/* The project is Closed: the server refuses a change (409), so say it before a click. */}
             {mayReview && data.decisions_locked && <span className="cell-sub">{data.decisions_locked}</span>}

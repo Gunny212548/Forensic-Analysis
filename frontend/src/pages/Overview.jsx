@@ -4,6 +4,8 @@ import { ago, fmtNum, shortTs } from '../format.js'
 import {
   AreaCard, Badge, BigTotal, IconTile, Section, StatTile, SummaryCard, TotalRow,
 } from '../components/cards.jsx'
+import { RuleOptimizePanel } from '../components/AiForensicPanels.jsx'
+import { useAccess } from '../permissions.js'
 
 const POLL_MS = 15000
 const SEVS = ['critical', 'high', 'medium', 'low']
@@ -320,7 +322,7 @@ function Charts({ data, caseHref }) {
         <TopAffected entities={data.top_entities} />
       </div>
       <Tactics tactics={data.tactics || []} />
-      <TopRules rules={data.top_rules || []} caseHref={caseHref} />
+      <TopRules rules={data.top_rules || []} caseHref={caseHref} companyId={data.company_id} />
     </>
   )
 }
@@ -682,7 +684,10 @@ function Tactics({ tactics }) {
 /** The rules that suggested most, with what the analysts decided of their
  *  suggestions - a rule whose suggestions are mostly rejected is one to re-tune.
  *  A rule opens the case holding most of its suggestions, on Attack events. */
-function TopRules({ rules, caseHref }) {
+function TopRules({ rules, caseHref, companyId }) {
+  const { can } = useAccess()
+  const mayTune = !!companyId && can('customer:manage')
+  const [optRid, setOptRid] = useState('')
   return (
     <Section icon="findings" tone="info" title="Top rules"
              sub="The rules that suggested most, with precision split between Benign TP (authorised activity) and False Positive (rule error)">
@@ -696,7 +701,8 @@ function TopRules({ rules, caseHref }) {
                 <th title="Rejected as authorised or harmless (rule detected the behaviour accurately)">Benign TP</th>
                 <th title="Rejected for misinterpretation, insufficient evidence, better technique or other">False positive</th>
                 <th>Not decided</th>
-                <th title="Attack precision = Accepted / Decided (hover cell for behaviour accuracy including Benign TP)">Precision</th></tr>
+                <th title="Attack precision = Accepted / Decided (hover cell for behaviour accuracy including Benign TP)">Precision</th>
+                {mayTune && <th />}</tr>
             </thead>
             <tbody>
               {rules.map((r, i) => {
@@ -723,12 +729,24 @@ function TopRules({ rules, caseHref }) {
                         title={r.precision != null ? `Attack precision: ${prec} · Behaviour accuracy (incl. Benign TP): ${acc}` : 'No decided suggestions yet'}>
                       {prec}
                     </td>
+                    {mayTune && (
+                      <td className="ui-count">
+                        {(benign + fp) > 0 && (
+                          <button type="button" className="rv-btn" onClick={() => setOptRid(optRid === r.rid ? '' : r.rid)}>
+                            Suggest filter
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 )
               })}
             </tbody>
           </table>
         </div>
+      )}
+      {mayTune && optRid && (
+        <RuleOptimizePanel companyId={companyId} rid={optRid} onClose={() => setOptRid('')} />
       )}
     </Section>
   )
@@ -1004,7 +1022,7 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
             <TopAffected entities={data.top_entities} />
           </div>
 
-          <TopRules rules={data.top_rules || []} caseHref={caseHref} />
+          <TopRules rules={data.top_rules || []} caseHref={caseHref} companyId={companyId} />
 
           <Section
             icon="alert"
