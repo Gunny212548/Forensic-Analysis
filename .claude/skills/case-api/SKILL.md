@@ -57,6 +57,12 @@ GET  .../projects/{pj}/events?only_flagged=&limit=&offset=&since=&until=
                                              the task's Timeline: every case's events
                                              in event time, each naming its file
                                              (sort keys merged, then the page read)
+POST .../projects/{pj}/leads                 following the attacker (docs/specs/attack_tracking.md,
+                                             gotcha #95): {start: {case_id, key} | {events}, direction
+                                             forward|backward, side all|peer} -> leads with facts,
+                                             decisions and up to 1,000 event refs each; a read, POST
+POST .../projects/{pj}/leads/events          a page (<= 200) of a lead's events, described, each with
+                                             its decision
 GET  .../projects/{pj}/graph/edge?src=&dst=  what happened on one edge of the task's
                                              path, merged over its cases
 GET  .../projects/{pj}/report                the report gate, drafts and finals with
@@ -116,6 +122,9 @@ GET  /api/findings[?company_id=[&project_id=]] the Findings page: workflow findi
                                              #73); status=open = not Resolved (#51)
 POST /api/cases/{id}/review                  one analyst decision (appended); 409 while
                                              the case's project is Closed
+POST /api/cases/{id}/events/review           the analyst's decision on events reached from a lead:
+                                             {row_ids, action attack|unrelated|unreview, origin}; one
+                                             hash-chained `event_review` line; never a suggestion's state
 POST /api/cases/{id}/review/batch            accept the ticked suggestions at once:
                                              {finding_keys, action: "accept"}, all or
                                              nothing, one log entry each (2026-11-04);

@@ -717,10 +717,13 @@ def _ingest_zip(con, case_id: str, path: Path, report=_noop) -> tuple[bool, list
         finally:
             tmp.unlink(missing_ok=True)
         # Which rows came from which file - raw_events has no source column,
-        # so the manifest carries the ranges instead.
+        # so the manifest carries the ranges instead. Read max(row_id) from DuckDB
+        # because ignore_errors=true can leave gaps past start + added - 1.
+        actual_last = (con.execute("SELECT max(row_id) FROM raw_events WHERE row_id >= ?", [start]).fetchone()[0]
+                       if added else None)
         done.append({"name": m.name, "kind": m.kind, "bytes": size, "rows": added,
                      "row_id_first": start if added else None,
-                     "row_id_last": start + added - 1 if added else None,
+                     "row_id_last": actual_last if actual_last is not None else (start + added - 1 if added else None),
                      "mapping": mapping})
         log.info("case %s: zip member %s -> %s rows", case_id, m.name, added)
         before += m.size
@@ -742,7 +745,10 @@ def _apply_declared_time(con, manifest: dict, extra: dict) -> list[dict]:
         if members and first is None:  # a member that produced no rows
             continue
         where, params = ("row_id BETWEEN ? AND ?", [first, last]) if members else ("TRUE", [])
-        no_offset = f"NOT coalesce(regexp_matches(ts_raw, '{db.TZ_MARKER_PATTERN}', 'i'), false)"
+        # A numeric Unix epoch (e.g. Check Point Log Exporter `time`) is inherently UTC,
+        # so a declared source_timezone must not double-shift it.
+        has_offset = f"(coalesce(regexp_matches(ts_raw, '{db.TZ_MARKER_PATTERN}', 'i'), false) OR coalesce(regexp_matches(ts_raw, '^\\s*\\d{{10,13}}\\s*$'), false))"
+        no_offset = f"NOT {has_offset}"
         with_offset, without_offset = con.execute(
             f"SELECT count(*) FILTER (WHERE NOT {no_offset}), count(*) FILTER (WHERE {no_offset}) "
             f"FROM raw_events WHERE {where} AND ts IS NOT NULL", params).fetchone()

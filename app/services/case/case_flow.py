@@ -155,35 +155,41 @@ def _attack_events(findings: list[dict], unreviewed: list[dict], step: dict) -> 
                                          "not decided yet")
 
 
+def _built_from(confirmed: list[dict], events: int) -> str:
+    """"3 confirmed groups and 2 events confirmed from a lead" (attack_tracking.md AT-D7)."""
+    parts = ([_plural(len(confirmed), 'confirmed group')] if confirmed else []) + \
+            ([_plural(events, 'event') + " confirmed from a lead"] if events else [])
+    return " and ".join(parts)
+
+
 def _attack_timeline(findings: list[dict], unreviewed: list[dict], confirmed: list[dict],
-                     step: dict) -> None:
-    """Built from the confirmed groups once every suggestion is decided - a
-    suggestion not decided is not proven either way (the user, 2026-10-28)."""
-    step.update(total=len(confirmed))
+                     step: dict, events: int = 0) -> None:
+    """Built from the confirmed groups - and the events confirmed from a lead - once every
+    suggestion is decided: a suggestion not decided is not proven either way (the user, 2026-10-28)."""
+    step.update(total=len(confirmed) + events)
     if unreviewed:
         # How many are left is the summary card's figure (said once on a page).
         step.update(state=NOT_STARTED, reason="Built once every suggestion is decided")
-    elif confirmed:
-        step.update(state=DONE, reason=f"{_plural(len(confirmed), 'confirmed group')} in time order - "
+    elif confirmed or events:
+        step.update(state=DONE, reason=f"{_built_from(confirmed, events)} in time order - "
                                        "gaps and hypotheses come in story 6")
     else:
         step.update(state=DONE, reason="No attack event was confirmed")
 
 
 def _attack_path(findings: list[dict], unreviewed: list[dict], confirmed: list[dict],
-                 step: dict) -> None:
+                 step: dict, events: int = 0) -> None:
     """The path is what the confirmed events show, drawn once every suggestion
     is decided (the user, 2026-10-28) - until then the graph is empty
     (case_views.attack_path) and the step waits."""
-    step.update(total=len(confirmed))
-    if not findings:
+    step.update(total=len(confirmed) + events)
+    if not findings and not events:
         step.update(state=DONE, reason="No finding - nothing to draw")
     elif unreviewed:
         # How many are left is the summary card's figure (said once on a page).
         step.update(state=NOT_STARTED, reason="Drawn once every suggestion is decided")
-    elif confirmed:
-        step.update(state=DONE, reason=f"Every suggestion decided; drawn from "
-                                       f"{_plural(len(confirmed), 'confirmed group')}")
+    elif confirmed or events:
+        step.update(state=DONE, reason=f"Every suggestion decided; drawn from {_built_from(confirmed, events)}")
     else:
         step.update(state=DONE, reason="No attack event was confirmed - there is no path to draw")
 
@@ -239,9 +245,10 @@ def build_task(company_id: str, project_id: str) -> dict:
     if any(case_views.holds_findings(m) for m in manifests):
         unreviewed = [f for f in findings if f["review"]["status"] == review.UNREVIEWED]
         confirmed = [f for f in findings if f["review"]["status"] in CONFIRMED]
+        events = sum(len(review.attack_events(m["case_id"])) for m in manifests if case_views.holds_findings(m))
         _attack_events(findings, unreviewed, steps["attack-events"])
-        _attack_timeline(findings, unreviewed, confirmed, steps["attack-timeline"])
-        _attack_path(findings, unreviewed, confirmed, steps["attack-path"])
+        _attack_timeline(findings, unreviewed, confirmed, steps["attack-timeline"], events)
+        _attack_path(findings, unreviewed, confirmed, steps["attack-path"], events)
         _report(findings, unreviewed, steps["report"],
                 {"company_id": company_id, "project_id": project_id})
 

@@ -685,33 +685,47 @@ function Tactics({ tactics }) {
 function TopRules({ rules, caseHref }) {
   return (
     <Section icon="findings" tone="info" title="Top rules"
-             sub="The rules that suggested most, and what analysts decided - many rejected is a rule worth re-tuning">
+             sub="The rules that suggested most, with precision split between Benign TP (authorised activity) and False Positive (rule error)">
       {!rules.length ? (
         <div className="empty">Nothing suggested yet</div>
       ) : (
         <div className="table-scroll">
           <table className="ui-rows">
             <thead>
-              <tr><th>#</th><th>Rule</th><th>Suggestions</th><th title="accepted or modified">Accepted</th>
-                <th>Rejected</th><th>Not decided</th></tr>
+              <tr><th>#</th><th>Rule</th><th>Suggestions</th><th title="Accepted or modified as true attack">Accepted</th>
+                <th title="Rejected as authorised or harmless (rule detected the behaviour accurately)">Benign TP</th>
+                <th title="Rejected for misinterpretation, insufficient evidence, better technique or other">False positive</th>
+                <th>Not decided</th>
+                <th title="Attack precision = Accepted / Decided (hover cell for behaviour accuracy including Benign TP)">Precision</th></tr>
             </thead>
             <tbody>
-              {rules.map((r, i) => (
-                <tr key={r.rid}>
-                  <td className="ui-n">{i + 1}</td>
-                  <td>
-                    <div className="ui-main">
-                      <a className="table-link mono" href={caseHref(r.case_id, 'attack-events')} title={r.rid}>
-                        {shortRid(r.rid)}
-                      </a> · {r.label}
-                    </div>
-                  </td>
-                  <td className="ui-count"><strong>{fmtNum(r.suggestions)}</strong></td>
-                  <td className="ui-count">{fmtNum(r.accepted + r.modified)}</td>
-                  <td className={`ui-count${r.rejected ? ' tone-warn ov-gap' : ''}`}>{fmtNum(r.rejected)}</td>
-                  <td className="ui-count">{fmtNum(r.undecided)}</td>
-                </tr>
-              ))}
+              {rules.map((r, i) => {
+                const benign = r.benign_tp ?? 0
+                const fp = r.false_positive ?? Math.max(0, (r.rejected || 0) - benign)
+                const prec = r.precision != null ? `${Math.round(r.precision * 100)}%` : '—'
+                const acc = r.behaviour_accuracy != null ? `${Math.round(r.behaviour_accuracy * 100)}%` : '—'
+                return (
+                  <tr key={r.rid}>
+                    <td className="ui-n">{i + 1}</td>
+                    <td>
+                      <div className="ui-main">
+                        <a className="table-link mono" href={caseHref(r.case_id, 'attack-events')} title={r.rid}>
+                          {shortRid(r.rid)}
+                        </a> · {r.label}
+                      </div>
+                    </td>
+                    <td className="ui-count"><strong>{fmtNum(r.suggestions)}</strong></td>
+                    <td className="ui-count">{fmtNum(r.accepted + r.modified)}</td>
+                    <td className="ui-count muted">{fmtNum(benign)}</td>
+                    <td className={`ui-count${fp ? ' tone-warn ov-gap' : ''}`}>{fmtNum(fp)}</td>
+                    <td className="ui-count">{fmtNum(r.undecided)}</td>
+                    <td className="ui-count mono"
+                        title={r.precision != null ? `Attack precision: ${prec} · Behaviour accuracy (incl. Benign TP): ${acc}` : 'No decided suggestions yet'}>
+                      {prec}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>

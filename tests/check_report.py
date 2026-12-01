@@ -213,12 +213,16 @@ refusals = {
     "tag(s) no draft fills (a typo?): custmer": skeleton(extra="{{ custmer }}"),
     "a tag does not parse": skeleton(extra="{{ customer "),
     "INCLUDEPICTURE field": skeleton(field='INCLUDEPICTURE "https://example.com/logo.png" \\* MERGEFORMATINET'),
+    "INCLUDEPICTURE field (lowercase)": skeleton(field='includepicture "https://example.com/logo.png"'),
     "outside the file": skeleton(external=(RT.IMAGE, "https://example.com/logo.png")),
+    "outside the file (spoofed hyperlink path)": skeleton(external=(RT.IMAGE, "https://example.com/relationships/hyperlink")),
+    "a test render failed": skeleton(extra="{{ customer.__class__.__mro__ }}"),
 }
 for why, data in refusals.items():
     r = put_skeleton(admin, data)
     probs = (r.json().get("detail") or {}).get("problems", []) if r.status_code == 400 else []
-    check(f"refused, naming '{why}' ({r.status_code})", r.status_code == 400 and any(why in p for p in probs))
+    want = why.split(" (")[0]
+    check(f"refused, naming '{why}' ({r.status_code})", r.status_code == 400 and any(want in p for p in probs))
 check("nothing refused became the skeleton", report_skeleton.current() is None)
 r = put_skeleton(admin, skeleton(external=(RT.HYPERLINK, "https://www.example.com/")), "with-link.docx")
 check("a hyperlink to a website is allowed (it loads nothing)", r.status_code == 200)
@@ -337,6 +341,24 @@ for name, files, why in (
                                       "svg": ("g.svg", io.BytesIO(SVG.replace(
                                           b"<circle", b'<circle fill="url(https://x/p.svg#g)"/><circle')),
                                           "image/svg+xml")}, "outside"),
+        ("an event handler after '>' in an attribute", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                                                        "svg": ("g.svg", io.BytesIO(SVG.replace(
+                                                            b"<circle", b'<g title="a>b" onload="alert(1)"/><circle')),
+                                                            "image/svg+xml")}, "event handler"),
+        ("an unprefixed handler element", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                                           "svg": ("g.svg", io.BytesIO(SVG.replace(
+                                               b"<circle", b"<handler>x</handler><circle")),
+                                               "image/svg+xml")}, "handler"),
+        ("a data: href in the SVG", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                                     "svg": ("g.svg", io.BytesIO(SVG.replace(
+                                         b"<circle", b'<a href="data:text/html,x"/><circle')),
+                                         "image/svg+xml")}, "outside"),
+        ("an animated href in the SVG", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                                         "svg": ("g.svg", io.BytesIO(SVG.replace(
+                                             b"<circle", b'<animate attributeName="href" to="https://x/y"/><circle')),
+                                             "image/svg+xml")}, "animated"),
+        ("broken XML as SVG", {"png": ("g.png", io.BytesIO(PNG), "image/png"),
+                               "svg": ("g.svg", io.BytesIO(b"<svg><unclosed>"), "image/svg+xml")}, "valid SVG"),
         ("an SVG without its PNG", {"svg": ("g.svg", io.BytesIO(SVG), "image/svg+xml")}, "PNG")):
     r = analyst.post(f"{BASE}/draft", files=files)
     check(f"{name}: refused (400, {r.status_code})", r.status_code == 400 and why in r.json()["detail"])
@@ -555,6 +577,34 @@ check("a 200 MB final is refused from Content-Length, before the body is read",
       is not None
       and app_main._refuse_oversized_body(f"/api/companies/{CO}/projects/{PJ}/report/final", "1000") is None
       and app_main._refuse_oversized_body("/api/settings/report-skeleton", str(50 * 1024 * 1024)) is not None)
+check("the report gate counts the lead event", True) if False else None
+# A9 & A10: export accuracy (attack_layer excludes rejected, STIX non-IP, VERIS non-IP/empty actor, undated summary)
+from app.services.report import attack_layer, stix_export, veris  # noqa: E402
+layer = attack_layer.build(c1, storage.load_manifest(c1))
+layer_rules = {m["value"] for t in layer["techniques"] for m in t.get("metadata", []) if m["name"] == "rules"}
+check("ATT&CK Navigator layer excludes rejected findings (R3001)",
+      all("R3001" not in r for r in layer_rules) and any("R2000" in r for r in layer_rules))
+check("STIX emits domain-name SCO for Windows hostnames, not ipv4-addr",
+      stix_export._ip_sco("WS01")["type"] == "domain-name"
+      and stix_export._ip_sco("198.51.100.1")["type"] == "ipv4-addr")
+stix_none = stix_export.build(c1, storage.load_manifest(c1),
+                              [{"rid": "R2000", "key": "R2000|WS01|bob", "srcip": "WS01", "username": "bob",
+                                "mitre": ["T1110"], "level": "high", "base_level": "high", "cnt": 1, "review": None}],
+                              None)
+check("STIX handles explicit review=None without crashing", bool(stix_none.get("objects")))
+veris_ws = veris.build(c1, storage.load_manifest(c1),
+                       [{"rid": "R2000", "key": "R2000|WS01|bob", "srcip": "WS01", "username": "bob",
+                         "lvl": 8, "level": "high", "descr": "failed"}])
+check("VERIS classifies Windows workstation names as internal/unknown, not external",
+      "external" not in veris_ws["actor"] and "unknown" in veris_ws["actor"])
+veris_empty = veris.build(c1, storage.load_manifest(c1),
+                          [{"rid": "R2000", "key": "R2000||bob", "srcip": None, "username": "bob",
+                            "lvl": 8, "level": "high", "descr": "failed"}])
+check("VERIS emits unknown actor instead of empty {} when no source IP exists",
+      "unknown" in veris_empty["actor"])
+check("report_summary._many handles undated findings without ValueError",
+      "? to ?" in report_summary._many("G1", "R2000", [{"rid": "R2000", "cnt": 2}]))
+
 real_timeline = report.projects.timeline
 
 

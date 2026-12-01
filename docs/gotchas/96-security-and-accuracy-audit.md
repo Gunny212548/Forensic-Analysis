@@ -1,0 +1,12 @@
+# Gotcha #96
+
+**96. Security & accuracy audit lessons — XML/SVG parsers, Jinja sandbox, throttle release, DuckDB regex escaping, rsyslog dedup (2026-11-30, branch `security-hardening`, `docs/specs/security_accuracy_attack_path.md`).** Found by auditing the full Python/React source tree directly (`f5c64d7`, `983bf69`):
+
+- **Never sanitize XML or SVG with regexes, and never render uploaded `.docx` templates in an unsandboxed Jinja environment.** `report_skeleton.py` and `report.py` now render through `ImmutableSandboxedEnvironment` (`sandbox_env()`), cap uncompressed DOCX reads at 100 MB, and parse both DOCX XML and SVGs via `lxml.etree` (`resolve_entities=False, no_network=True, load_dtd=False`). Keep `_instructions(body: bytes)` able to wrap namespace-less XML fragments so unit tests pass cleanly.
+- **`Throttle.release(key, token)` instead of clearing throttle state on failure.** Password-change failures (`AccountError`) previously wiped the throttle counter; releasing only the single token preserves lockout enforcement while avoiding double-counting valid retries.
+- **SSRF checks must reject numeric/hex/octal IP representations, link-local/cloud metadata (`169.254.169.254`, `fe80::/10`), and HTTP redirects (`follow_redirects=False`).** Never echo raw upstream error bodies back to callers (`llm_settings.py`, `llm.py`).
+- **Closed-project guards must run inside `PROJECT_LOCK` before downstream threshold checks.** Checking `lifecycle.tracked()` before `projects.closed_reason(manifest)` returned `400` instead of `409` on a closed project (`cases.py`). In `reprocess`, call `jobs.submit()` before appending the custody line so a rejected job does not leave an orphan custody entry.
+- **`rsyslog` `message repeated N times` duplicates finding rows in `BRUTE-1..4`.** `rules_auth.py` uses `QUALIFY row_number() OVER (PARTITION BY r.row_id ...) = 1` so expanded attempts never emit duplicate findings for the same `row_id`.
+- **Two subtle Python/DuckDB traps caught by tests:**
+  - In DuckDB regexes inside Python triple-quoted strings (not `r"""..."""`), `'^.*\\'` becomes `^.*\` and fails with `Invalid Input Error: trailing \`. Escape as `'^.*\\\\'` (and always parenthesize `OR` branches inside `AND` clauses, e.g., `(r.username LIKE '%$' OR r.username LIKE '%$@%')`).
+  - Python 3.12 marks RFC 5737 documentation ranges (`198.51.100.0/24`, TEST-NET-2) as `ip.is_private == True`, so `intel._clean_ip()` drops them by design (gotcha #67). Use a real routable test address (e.g., `1.2.3.4`) when unit-testing threat-intel feed ingestion.

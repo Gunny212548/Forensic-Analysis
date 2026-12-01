@@ -24,6 +24,7 @@ from ... import config
 from ..store import hashchain
 
 MAX_BYTES = 20 * 1024 * 1024
+MAX_UNCOMPRESSED = 100 * 1024 * 1024
 LOCK = threading.Lock()
 
 # Every top-level tag a draft fills, with what it holds - the Settings page lists them.
@@ -68,9 +69,19 @@ TAGS: dict[str, str] = {
 REQUIRED = ("customer", "project", "version", "date_be", "versions", "exec_summary",
             "attack_path_image", "confirmed")
 
-_LINKED_FIELD = re.compile(rb"\b(INCLUDEPICTURE|INCLUDETEXT|LINK|DDEAUTO|DDE|IMPORT)\b")
-_EXTERNAL_REL = re.compile(rb"<Relationship\b[^>]*TargetMode=\"External\"[^>]*>")
-_HYPERLINK = b"/relationships/hyperlink\""
+_LINKED_FIELD = re.compile(r"\b(INCLUDEPICTURE|INCLUDETEXT|LINK|DDEAUTO|DDE|IMPORT)\b", re.IGNORECASE)
+_HYPERLINK_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+
+
+def sandbox_env():
+    """Restricted Jinja2 environment for .docx templates: blocks dunder/unsafe attribute access
+    and object mutation (SSTI -> RCE). XML escaping stays on DocxTemplate.render(autoescape=True)."""
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    env = ImmutableSandboxedEnvironment(autoescape=False)
+    for helper in ("cycler", "joiner", "lipsum", "namespace"):
+        env.globals.pop(helper, None)
+    return env
 
 
 def directory() -> Path:
@@ -122,64 +133,132 @@ def sample_context(template) -> dict:
     return ctx
 
 
-_FIELD_TOKEN = re.compile(rb'<w:fldChar\b[^>]*w:fldCharType="(begin|separate|end)"|<w:instrText\b[^>]*>([^<]*)<')
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
-def _instructions(body: bytes) -> list[bytes]:
-    """Each complex field's whole instruction. Word splits one instruction over several
-    <w:instrText> runs ("INCLUDE" + "PICTURE ..."), so a run read alone hid the field -
-    code review, 2026-11-03. Text is gathered from a field's begin to its separate (or end),
-    a nested field's into its own instruction."""
-    done: list[bytes] = []
-    stack: list[list[bytes]] = []
-    for kind, text in _FIELD_TOKEN.findall(body):
-        if kind == b"begin":
-            stack.append([])
-        elif kind in (b"separate", b"end"):
+def _attr(el, name: str) -> str | None:
+    for k, v in el.attrib.items():
+        if _local(k) == name:
+            return v
+    return None
+
+
+def _instructions(body: bytes) -> list[str]:
+    """Parse Word XML (or a Word XML fragment) and return each field instruction."""
+    from lxml import etree
+
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+    try:
+        root = etree.fromstring(body, parser=parser)
+    except etree.XMLSyntaxError:
+        wrapped = (b'<root xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                   + body + b"</root>")
+        root = etree.fromstring(wrapped, parser=parser)
+    return _instructions_xml(root)
+
+
+def _instructions_xml(root) -> list[str]:
+    """Each complex and simple field's whole instruction from parsed Word XML. Word splits one
+    instruction across several <w:instrText> runs, so text is gathered from begin to separate/end."""
+    done: list[str] = []
+    stack: list[list[str]] = []
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        loc = _local(el.tag)
+        if loc == "fldChar":
+            kind = (_attr(el, "fldCharType") or "").strip().lower()
+            if kind == "begin":
+                stack.append([])
+            elif kind in ("separate", "end"):
+                if stack:
+                    parts = stack.pop()
+                    if parts:
+                        done.append("".join(parts))
+                    if kind == "separate":
+                        stack.append([])
+        elif loc == "instrText":
+            text = el.text or ""
             if stack:
-                parts = stack.pop()
-                if parts:
-                    done.append(b"".join(parts))
-                if kind == b"separate":
-                    stack.append([])      # the result part: nothing more to gather for it
-        elif stack:
-            stack[-1].append(text)
-        else:
-            done.append(text)             # an instruction outside any begin: read as it is
-    done += [b"".join(p) for p in stack if p]
+                stack[-1].append(text)
+            else:
+                done.append(text)
+        elif loc == "fldSimple":
+            instr = _attr(el, "instr")
+            if instr:
+                done.append(instr)
+    done += ["".join(p) for p in stack if p]
     return done
+
+
+def _read_limited(z: zipfile.ZipFile, info: zipfile.ZipInfo, budget: int) -> bytes:
+    """Read one zip member while enforcing the shared uncompressed byte budget (ZIP bomb defense)."""
+    chunks: list[bytes] = []
+    total = 0
+    with z.open(info, "r") as fh:
+        while chunk := fh.read(65536):
+            total += len(chunk)
+            if total > budget:
+                raise ValueError(f"uncompressed size exceeds {MAX_UNCOMPRESSED // (1024 * 1024)} MB")
+            chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def check(data: bytes) -> tuple[list[str], set[str]]:
     """(problems, tags used). No problem = the skeleton may be used."""
+    from lxml import etree
+
     problems: list[str] = []
     if len(data) > MAX_BYTES:
         return [f"larger than {MAX_BYTES // (1024 * 1024)} MB"], set()
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
-        names = set(z.namelist())
     except zipfile.BadZipFile:
         return ["not a Word file (.docx)"], set()
-    if "word/document.xml" not in names:
-        return ["not a Word file (.docx): no word/document.xml"], set()
-    for n in sorted(names):
-        if n.startswith("word/") and n.endswith(".xml"):
-            body = z.read(n)
-            for instr in _instructions(body) + re.findall(rb'w:instr="([^"]*)"', body):
-                m = _LINKED_FIELD.search(instr)
-                if m:
-                    problems.append(f"{n} has a {m.group(1).decode()} field - it loads something from "
-                                    "outside the file when Word updates fields; unlink it (Ctrl+Shift+F9)")
-        if n.endswith(".rels"):
-            for rel in _EXTERNAL_REL.findall(z.read(n)):
-                if _HYPERLINK not in rel:
-                    target = re.search(rb'Target="([^"]*)"', rel)
-                    problems.append(f"{n} links to {target.group(1).decode(errors='replace') if target else '?'} "
-                                    "outside the file")
+    with z:
+        infos = z.infolist()
+        names = {i.filename for i in infos}
+        if "word/document.xml" not in names:
+            return ["not a Word file (.docx): no word/document.xml"], set()
+        if sum(max(0, i.file_size) for i in infos) > MAX_UNCOMPRESSED:
+            return [f"uncompressed size exceeds {MAX_UNCOMPRESSED // (1024 * 1024)} MB"], set()
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+        remaining = MAX_UNCOMPRESSED
+        for info in sorted(infos, key=lambda i: i.filename):
+            n = info.filename
+            if not ((n.startswith("word/") and n.endswith(".xml")) or n.endswith(".rels")):
+                continue
+            try:
+                body = _read_limited(z, info, remaining)
+            except ValueError as exc:
+                return [str(exc)], set()
+            remaining -= len(body)
+            try:
+                root = etree.fromstring(body, parser=parser)
+            except etree.XMLSyntaxError:
+                problems.append(f"{n} is not valid XML")
+                continue
+            if n.startswith("word/") and n.endswith(".xml"):
+                for instr in _instructions_xml(root):
+                    m = _LINKED_FIELD.search(instr)
+                    if m:
+                        problems.append(f"{n} has a {m.group(1).upper()} field - it loads something from "
+                                        "outside the file when Word updates fields; unlink it (Ctrl+Shift+F9)")
+            if n.endswith(".rels"):
+                for el in root.iter():
+                    if not isinstance(el.tag, str) or _local(el.tag) != "Relationship":
+                        continue
+                    mode = (el.get("TargetMode") or "").strip().lower()
+                    rtype = (el.get("Type") or "").strip()
+                    if mode == "external" and rtype != _HYPERLINK_TYPE:
+                        target = el.get("Target") or "?"
+                        problems.append(f"{n} links to {target} outside the file")
+    env = sandbox_env()
     try:
         from docxtpl import DocxTemplate
         tpl = DocxTemplate(io.BytesIO(data))
-        used = set(tpl.get_undeclared_template_variables())
+        used = set(tpl.get_undeclared_template_variables(jinja_env=env))
     except Exception as exc:
         return problems + [f"a tag does not parse: {str(exc)[:300]}"], set()
     missing = [t for t in REQUIRED if t not in used]
@@ -191,7 +270,7 @@ def check(data: bytes) -> tuple[list[str], set[str]]:
     if not problems:
         try:
             tpl = DocxTemplate(io.BytesIO(data))
-            tpl.render(sample_context(tpl))
+            tpl.render(sample_context(tpl), jinja_env=env, autoescape=True)
             tpl.save(io.BytesIO())
         except Exception as exc:
             problems.append(f"a test render failed: {str(exc)[:300]}")

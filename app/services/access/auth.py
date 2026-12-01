@@ -253,6 +253,23 @@ class Throttle:
             except ValueError:
                 pass
 
+    def release(self, key: str, token: float) -> None:
+        """Undo just this one attempt (e.g. a malformed new password) without
+        clearing earlier failed attempts for the account."""
+        with self._lock:
+            hits = self._by_key.get(key)
+            if hits:
+                try:
+                    hits.remove(token)
+                except ValueError:
+                    pass
+                if not hits:
+                    self._by_key.pop(key, None)
+            try:
+                self._all.remove(token)
+            except ValueError:
+                pass
+
     def first_refusal(self, scope: str) -> bool:
         """True once per limit per window - the audit log records that a limit
         engaged, not every request turned away, or a flood of refused requests

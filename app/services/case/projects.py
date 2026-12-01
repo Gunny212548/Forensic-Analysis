@@ -24,7 +24,7 @@ from . import case_delete, case_views, overview
 from ..detection import rule_meta
 from ..findings import review
 from ..store import custody, hashchain, storage
-from . import graph_queries
+from . import graph_queries, tracking
 from ..detection.severity import level_of
 
 CONFIRMED = (review.ACCEPTED, review.MODIFIED)
@@ -282,7 +282,7 @@ def timeline(company_id: str, project_id: str) -> dict:
     order its first event happened, each naming its case - the case page's Attack
     timeline, project-wide - and how many suggestions are still not decided. Empty while
     any is: a suggestion not decided is not proven either way (the user, 2026-10-28)."""
-    rows, undecided, cases = [], 0, []
+    rows, undecided, cases, events = [], 0, [], []
     for m in _analysed(company_id, project_id):
         found = case_views.findings_view(m["case_id"], m, assign_ids=False)
         undecided += sum(1 for f in found if f["review"]["status"] == review.UNREVIEWED)
@@ -290,11 +290,14 @@ def timeline(company_id: str, project_id: str) -> dict:
                 for f in found if f["review"]["status"] in CONFIRMED]
         cases.append({"case_id": m["case_id"], "file": m.get("original_filename"), "confirmed": len(mine)})
         rows += mine
+        # The events the analyst confirmed while following a lead (attack_tracking.md AT-D7).
+        events += tracking.confirmed_events(m["case_id"], m)
     if undecided:
-        rows = []
+        rows, events = [], []
     # ts_first is zone-stamped text, so it sorts as written; a group with no time goes last.
     rows.sort(key=lambda f: (f.get("ts_first") or "\uffff", f["case_id"], f["key"]))
-    return {"findings": rows, "undecided": undecided, "cases": cases,
+    events.sort(key=lambda e: (e.get("ts") or "\uffff", e["case_id"], e["row_id"]))
+    return {"findings": rows, "events": events, "undecided": undecided, "cases": cases,
             "tactic_order": [{"id": t, "ta": ta, "name": n} for t, ta, n in rule_meta.TACTIC_ORDER]}
 
 
@@ -307,6 +310,7 @@ def graph(company_id: str, project_id: str) -> dict:
     edges: dict[tuple, dict] = {}
     tallies: dict[tuple, dict] = {}        # (from, to) -> account -> spelling -> events
     about: dict[str, dict] = {}
+    node_actions: dict[str, dict[str, dict]] = {}  # node_id -> rid -> merged host action
     risk: dict[str, dict] = {}
     cases = _analysed(company_id, project_id)
     decisions = {m["case_id"]: case_views.decided(m["case_id"]) for m in cases}
@@ -314,42 +318,68 @@ def graph(company_id: str, project_id: str) -> dict:
     confirmed = sum(len(keys) for keys, _ in decisions.values())
     if undecided:
         return {"graph": {"nodes": [], "edges": []}, "risk": {}, "undecided": undecided, "confirmed": confirmed}
+    # Cross-case IP <-> host ties + per-host log coverage in one attached DuckDB pass so
+    # firewall and host logs converge on the same node and missing host logs are flagged as gaps.
+    ties, host_cov = tracking.task_graph_context([m["case_id"] for m in cases])
     for m in cases:
         keys = decisions[m["case_id"]][0]
         # By id: two cases may carry the same file name (two exports both "log.csv").
         case = {"case_id": m["case_id"], "file": m.get("original_filename")}
-        graph = graph_queries.build_graph(m["case_id"], keys=keys, tally_out=True)
+        graph = graph_queries.build_graph(m["case_id"], limit=None, keys=keys, tally_out=True,
+                                          events=review.attack_events(m["case_id"]), extra_hosts=ties)
         # A node's facts (IAI-61): the case that says most - one where a feed lists the address,
         # or the node is a target (an account), beats one that does not.
         for node in graph["nodes"]:
             have = about.get(node["id"])
             if have is None or len(node.get("about") or "") > len(have.get("about") or ""):
                 about[node["id"]] = {k: node.get(k) for k in ("kind", "external", "listed_by", "about")}
+            for act in node.get("actions") or []:
+                bucket = node_actions.setdefault(node["id"], {})
+                refs = [{"case_id": m["case_id"], "key": k} for k in act.get("keys") or []]
+                prev = bucket.get(act["rid"])
+                times = [t for t in (act.get("first"), act.get("last"), (prev or {}).get("first"),
+                                     (prev or {}).get("last")) if t]
+                span = {"first": min(times), "last": max(times)} if times else {}
+                if prev is None:
+                    bucket[act["rid"]] = {
+                        **{k: v for k, v in act.items() if k != "keys"},
+                        "refs": refs, **span,
+                    }
+                else:
+                    prev["count"] += act["count"]
+                    if act["lvl"] > prev["lvl"]:
+                        prev["lvl"], prev["level"] = act["lvl"], act["level"]
+                    prev["mitre"] = list(dict.fromkeys((prev.get("mitre") or []) + (act.get("mitre") or [])))[:4]
+                    prev["refs"] = prev.get("refs", []) + refs
+                    prev.update(span)
         for e in graph["edges"]:
             k = (e["from"], e["to"])
             have = edges.get(k)
             # `keys` are one case's finding groups; the task's edge names each as (case, key) in
             # `refs` - the Explore panel lists them. Its first / last span every case.
-            refs = [{"case_id": m["case_id"], "key": k} for k in e.get("keys") or []]
+            refs = [{"case_id": m["case_id"], "key": fk} for fk in e.get("keys") or []]
             # Each account's spellings over every case, so the same account in two cases is one
             # (2026-11-24: it was the most severe case's accounts alone).
             joined = tallies.setdefault(k, {})
             for acct, spellings in (e.get("account_tally") or {}).items():
                 for name, n in spellings.items():
                     joined.setdefault(acct, {})[name] = joined.get(acct, {}).get(name, 0) + n
-            e = {x: v for x, v in e.items() if x not in ("keys", "account_tally")}
+            e = {x: v for x, v in e.items() if x not in ("keys", "account_tally", "step")}
             times = [t for t in (e.get("first"), e.get("last"), (have or {}).get("first"), (have or {}).get("last")) if t]
             span = {"first": min(times), "last": max(times)} if times else {}
+            merged_mitre = list(dict.fromkeys(((have or {}).get("mitre") or []) + (e.get("mitre") or [])))[:4]
             if have is None or e["lvl"] > have["lvl"]:
                 merged = {**e, "cases": (have or {}).get("cases", []),
                           "count": e["count"] + ((have or {}).get("count") or 0),
                           "rules": sorted(set(e["rules"]) | set((have or {}).get("rules", []))),
+                          "mitre": merged_mitre,
                           "refs": (have or {}).get("refs", []) + refs, **span}
                 edges[k] = merged
             else:
                 have["count"] += e["count"]
                 have["refs"] = have.get("refs", []) + refs
                 have["rules"] = sorted(set(have["rules"]) | set(e["rules"]))
+                have["mitre"] = merged_mitre
                 have.update(span)
             if case not in edges[k]["cases"]:
                 edges[k]["cases"].append(case)
@@ -363,6 +393,10 @@ def graph(company_id: str, project_id: str) -> dict:
                 r["rules"] |= set(i["rules"] or [])
                 r["cases"] += 1
     kept = sorted(edges.values(), key=lambda e: (-e["lvl"], -e["count"], e["from"], e["to"]))[:GRAPH_EDGES]
+    for step_no, e in enumerate(
+        sorted(kept, key=lambda x: (x.get("first") is None, x.get("first") or "", -x["lvl"], x["from"], x["to"])), 1
+    ):
+        e["step"] = step_no
     for e in kept:
         accounts = graph_queries.tally_accounts(tallies.get((e["from"], e["to"]), {}))
         e["accounts"], e["account_count"] = accounts[:10], len(accounts)
@@ -374,9 +408,84 @@ def graph(company_id: str, project_id: str) -> dict:
         for n in (e["from"], e["to"]):
             if n not in names:
                 names.append(n)
-    nodes = [{"id": n, "label": n, "type": "ip" if graph_queries._IP_LIKE.match(n) else "entity",
-              **about.get(n, {})} for n in names]
-    ranked = {role: sorted(({**r, "rules": sorted(r["rules"])} for r in by.values()),
+    for host in sorted(node_actions):
+        if host not in names:
+            names.append(host)
+    from datetime import date as _date, datetime as _dt, timedelta as _td
+    # Peer host reference end time (75th percentile when >= 2 hosts are logged): resists single-host
+    # clock skew while surfacing hosts whose logs stopped >= 24h early (e.g. ransomware encryption or
+    # disabled logging, NIST SP 800-92 §2.3 / SP 800-86 fn 107).
+    host_lasts = sorted(c["last"][:19] for c in host_cov.values() if c.get("last"))
+    ref_idx = 1 if len(host_lasts) == 2 else ((len(host_lasts) - 1) * 3) // 4
+    ref_end = host_lasts[ref_idx] if len(host_lasts) >= 2 else None
+    ref_end_dt = _dt.fromisoformat(ref_end) if ref_end else None
+    nodes = []
+    all_gaps: list[dict] = []
+    for n in names:
+        node = {"id": n, "label": n, "type": "ip" if graph_queries._IP_LIKE.match(n) else "entity",
+                **about.get(n, {})}
+        if node_actions.get(n):
+            node["actions"] = sorted(
+                node_actions[n].values(),
+                key=lambda a: (-a["lvl"], a.get("first") is None, a.get("first") or "", a["rid"]),
+            )
+        # Evidence gap awareness (NIST SP 800-92 §2.3): distinguish "no host log collected" or
+        # "log gap during attack window" from "nothing happened on this internal computer".
+        if not node.get("external") and node.get("kind") != "account":
+            short = n.split(".", 1)[0].lower()
+            cov = host_cov.get(short)
+            node_gaps: list[dict] = []
+            if cov is None:
+                node_gaps.append({
+                    "kind": "no_host_log",
+                    "reason": f"No host log uploaded for {n} in this task - activity on this computer cannot be seen",
+                })
+            else:
+                touching = [e for e in kept if e["from"] == n or e["to"] == n]
+                node_times = [t[:19] for e in touching for t in (e.get("first"), e.get("last")) if t]
+                node_times += [t[:19] for a in (node.get("actions") or []) for t in (a.get("first"), a.get("last")) if t]
+                if node_times and cov.get("first") and min(node_times) < cov["first"][:19]:
+                    node_gaps.append({
+                        "kind": "coverage_starts_late",
+                        "reason": f"Host log for {n} starts at {cov['first'][:16]}, after activity at {min(node_times)[:16]}",
+                    })
+                ended_before_activity = bool(node_times and cov.get("last") and max(node_times) > cov["last"][:19])
+                if ended_before_activity:
+                    node_gaps.append({
+                        "kind": "coverage_ends_early",
+                        "reason": f"Host log for {n} ends at {cov['last'][:16]}, before activity at {max(node_times)[:16]}",
+                    })
+                elif ref_end_dt and cov.get("last"):
+                    silence = ref_end_dt - _dt.fromisoformat(cov["last"][:19])
+                    if silence >= _td(hours=24):
+                        days_s = silence.days
+                        hours_s = int(silence.total_seconds() // 3600)
+                        gap_str = f"{days_s} day(s)" if days_s >= 2 else f"{hours_s} hour(s)"
+                        node_gaps.append({
+                            "kind": "coverage_ends_early",
+                            "reason": (f"Host log for {n} stops at {cov['last'][:16]}, {gap_str} before other host "
+                                       f"logs in this task end ({ref_end[:16]}) - later activity cannot be seen"),
+                        })
+                if node_times and cov.get("days"):
+                    d0, d1 = _date.fromisoformat(min(node_times)[:10]), _date.fromisoformat(max(node_times)[:10])
+                    if d1 > d0:
+                        present = set(cov["days"])
+                        missing = [_date.fromordinal(o).isoformat()
+                                   for o in range(d0.toordinal(), d1.toordinal() + 1)
+                                   if _date.fromordinal(o).isoformat() not in present]
+                        if missing:
+                            span = missing[0] if len(missing) == 1 else f"{missing[0]}..{missing[-1]}"
+                            node_gaps.append({
+                                "kind": "missing_days",
+                                "reason": f"Host log for {n} has {len(missing)} silent day(s) during the attack window ({span})",
+                            })
+            if node_gaps:
+                node["evidence_gaps"] = node_gaps
+                all_gaps.extend({"node": n, **g} for g in node_gaps)
+        nodes.append(node)
+    ranked = {role: sorted(({**r, "rules": sorted(r["rules"]), "max_level": graph_queries.level_of(r["max_lvl"])}
+                            for r in by.values()),
                            key=lambda r: (-r["score"], r["entity"]))[:8]
               for role, by in risk.items()}
-    return {"graph": {"nodes": nodes, "edges": kept}, "risk": ranked, "undecided": 0, "confirmed": confirmed}
+    return {"graph": {"nodes": nodes, "edges": kept, "gaps": all_gaps}, "risk": ranked,
+            "undecided": 0, "confirmed": confirmed}

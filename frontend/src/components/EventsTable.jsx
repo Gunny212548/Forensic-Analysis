@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { getEvents, getTaskEvents } from '../api.js'
 import { LEVEL_EN, SEV_CLASS, fmtNum } from '../format.js'
 import { Empty, MitreTags } from './common.jsx'
+import FollowPanel from './FollowPanel.jsx'
 import ProfilePanel from './ProfilePanel.jsx'
 import VirtualBody from './VirtualBody.jsx'
 import { useVirtualRows } from './useVirtualRows.js'
@@ -14,13 +15,21 @@ import { useVirtualRows } from './useVirtualRows.js'
  *  default, the rule matches one click away. `order` "time" is the Timeline step:
  *  every event by event time, then row, and the rule matches too (file order is
  *  "row", where the matches come most severe first). */
-export default function EventsTable({ caseId, task = null, order = 'row' }) {
+export default function EventsTable({ caseId, task = null, order = 'row', onChanged = null }) {
   const [flagged, setFlagged] = useState(false)
   // The behaviour profile open above the table, if any: { kind, value }.
   const [profile, setProfile] = useState(null)
   // The event-time window applied: { since, until }, GMT+7, '' = open at that end.
   const [win, setWin] = useState({ since: '', until: '' })
   const [winError, setWinError] = useState('')
+  // A walk started from one Timeline row (FollowPanel, attack_tracking.md AT-Q2), or null.
+  const [following, setFollowing] = useState(null)
+  const startFrom = task
+    ? (e) => setFollowing({
+        query: { start: { events: [{ case_id: e.case_id, row_id: e.row_id }] }, direction: 'forward', side: 'all' },
+        label: `${e.event || 'event'} at ${e.ts || e.ts_raw || ''} (${e.case_file || e.case_id})`,
+      })
+    : null
 
   // `task` ({ company_id, project_id }): the task's Timeline - every event of every case of it
   // in event time, each naming its file (docs/specs/task_flow.md); else one case's events.
@@ -127,7 +136,7 @@ export default function EventsTable({ caseId, task = null, order = 'row' }) {
         {/* One line a row; the box scrolls both ways and its scrollbar is the whole list. */}
         <div className="events-scroll" ref={v.box} onScroll={v.onScroll}>
           {flagged ? <FlaggedRows v={v} onProfile={showProfile} showFile={!!task} />
-            : <AllRows v={v} onProfile={showProfile} showFile={!!task} />}
+            : <AllRows v={v} onProfile={showProfile} showFile={!!task} onStart={startFrom} />}
         </div>
       </>
     )
@@ -138,6 +147,10 @@ export default function EventsTable({ caseId, task = null, order = 'row' }) {
       {toggle}
       {profile && (
         <ProfilePanel caseId={profile.caseId} kind={profile.kind} value={profile.value} onClose={() => setProfile(null)} />
+      )}
+      {following && (
+        <FollowPanel task={task} start={following.query} label={following.label} onClose={() => setFollowing(null)}
+                     onChanged={onChanged} />
       )}
       {body}
     </>
@@ -177,7 +190,7 @@ function SigmaMarks({ marks }) {
   )
 }
 
-function AllRows({ v, onProfile, showFile }) {
+function AllRows({ v, onProfile, showFile, onStart = null }) {
   return (
     <table className="events-table vlist">
       <thead>
@@ -199,7 +212,18 @@ function AllRows({ v, onProfile, showFile }) {
           <tr key={i} ref={ref} data-i={i}>
             {/* ts is the parsed GMT+7 event time; ts_raw is the source text,
                 shown only when nothing parsed (CLAUDE.md gotcha #21). */}
-            <td>{e.ts || e.ts_raw || ''}</td>
+            <td>
+              {e.ts || e.ts_raw || ''}
+              {/* A Check Point update log repeats a connection already logged: nothing to start from. */}
+              {onStart && e.row_id != null && e.action !== 'log_update' && (
+                <div>
+                  <button type="button" className="link-btn fl-start" title="Follow what this event led to"
+                          onClick={() => onStart(e)}>
+                    Start from here
+                  </button>
+                </div>
+              )}
+            </td>
             {showFile && <FileCell e={e} />}
             <WhoCells e={e} onProfile={onProfile} />
             {/* Layer A: the event type, named by the server (db.EVENT_TYPES)

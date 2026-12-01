@@ -200,10 +200,17 @@ def main() -> int:
         check("bob-a-new-password" not in auth.accounts_audit_path().read_text(encoding="utf-8"),
               "no password in the account log")
         auth.throttle.reset()
-        for _ in range(5):
+        for _ in range(4):
             pw("still-not-his", "bob-another-password-1")
+        check(pw("still-not-his", "short").status_code == 400,
+              "a short new password still returns 400")
+        check(pw("still-not-his", "bob-another-password-1").status_code == 403,
+              "and does not erase the 4 earlier failed attempts (5th attempt still counts)")
         check(pw("bob-a-new-password", "bob-another-password-1").status_code == 429,
               "wrong current passwords count against the sign-in throttle - no way around it")
+        check(any(e.get("event") == "password_change_throttled" and e.get("account") == BOB
+                  for e in hashchain.entries(auth.audit_path())),
+              "password-change throttling is recorded in the audit log")
         auth.throttle.reset()
         c.post("/api/auth/logout")
         check(c.post("/api/auth/password", json={"current": "x", "new": "y" * 12}).status_code == 401,

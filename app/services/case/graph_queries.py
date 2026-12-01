@@ -10,7 +10,7 @@ import json
 import re
 
 from ..detection.rules import RULE_LABELS
-from ..detection.severity import level_of
+from ..detection.severity import WEIGHT, level_of
 from ..store.db import _fmt_ts, connect, db_path, entity_sql
 from .event_queries import EVENT_TYPES, _listed
 
@@ -35,6 +35,22 @@ def _kept_sql(con, keys: list[str] | None) -> str:
             f" IN (SELECT k FROM kept_keys)")
 
 
+# An event the analyst confirmed from a lead (docs/specs/attack_tracking.md AT-D7) is drawn beside the
+# confirmed groups under this name. No rule rated it, so it carries the middle Sigma level: it
+# neither falls off a busy graph's edge budget first nor outranks a rule's high or critical.
+ANALYST_RID = "ANALYST"
+ANALYST_LABEL = "Confirmed from a lead"
+
+
+def _kept_events(con, events: list[int] | None) -> bool:
+    """`kept_events (row_id)` in the connection: the events the analyst confirmed. True when any."""
+    if not events:
+        return False
+    con.execute("CREATE OR REPLACE TEMP TABLE kept_events AS "
+                "SELECT unnest(from_json(?, '[\"BIGINT\"]')) AS row_id", [json.dumps(sorted(set(events)))])
+    return True
+
+
 def account_key(user: str) -> tuple[str, str]:
     """(the account, the spelling): Sysmon writes DOMAIN\\user, a 4769 user@REALM, the Security
     log the bare name - one account, keyed on the bare name in lower case."""
@@ -56,8 +72,9 @@ def accounts_label(accounts: list[str]) -> str:
     return f" · as {accounts[0]}" + (f" +{len(accounts) - 1} accounts" if len(accounts) > 1 else "")
 
 
-def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
-                tally_out: bool = False) -> dict:
+def build_graph(case_id: str, limit: int | None = 14, keys: list[str] | None = None,
+                tally_out: bool = False, events: list[int] | None = None,
+                extra_hosts: dict[str, str] | None = None) -> dict:
     """Build the attack graph directly from findings, in SQL.
 
     The graph is not interpretation - it is structure that already exists in
@@ -80,23 +97,35 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
     RDS01 -> FS01, the pivot it is, not two unrelated nodes.
 
     `tally_out` adds `account_tally` and `rule_label` to each edge, for joining cases.
+    `events`: rows the analyst confirmed from a lead, drawn as ANALYST_RID (AT-D7).
     """
-    if not db_path(case_id).exists() or keys == []:
+    if not db_path(case_id).exists() or (keys == [] and not events):
         return {"nodes": [], "edges": []}
 
     con = connect(case_id, read_only=True)
     listed: dict[str, str] = {}
+    action_rows: list = []
     try:
         kept = _kept_sql(con, keys)
-        own = _host_addresses(con)
+        with_events = _kept_events(con, events)
+        own = _host_addresses(con, extra_hosts=extra_hosts)
         rows = con.execute(
             f"""
             SELECT src, dst, dst_host, rid, username,
                    max(lvl), count(*), arg_min(mitre, row_id), min(row_id),
                    min(ts), max(ts), list(DISTINCT fkey ORDER BY fkey)
-            FROM ({_graph_rows_sql(con, kept)})
+            FROM ({_graph_rows_sql(con, kept, with_events)})
             GROUP BY src, dst, dst_host, rid, username
             ORDER BY 1, 2, 4, 5 NULLS FIRST
+            """
+        ).fetchall()
+        action_rows = con.execute(
+            f"""
+            SELECT host, rid, max(lvl), count(*), arg_min(mitre, row_id), min(row_id),
+                   min(ts), max(ts), list(DISTINCT fkey ORDER BY fkey)
+            FROM ({_host_actions_sql(con, kept, with_events)})
+            GROUP BY host, rid
+            ORDER BY 1, 3 DESC, 7 NULLS LAST, 2
             """
         ).fetchall()
         # Which feeds list each address, for the node's line under its name (IAI-61).
@@ -122,7 +151,8 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
             s[0] = ts_min
         if ts_max is not None and (s[1] is None or ts_max > s[1]):
             s[1] = ts_max
-        keys_of.setdefault((src, dst), set()).update(fkeys or [])
+        # Only finding groups: an event confirmed from a lead (`event|<row>`) is no finding to open.
+        keys_of.setdefault((src, dst), set()).update(k for k in fkeys or [] if not k.startswith("event|"))
         h = pairs.setdefault((src, dst), {}).setdefault(
             rid, {"rid": rid, "lvl": lvl, "n": 0, "mitre": list(mitre or []), "first": first})
         h["lvl"] = max(h["lvl"], lvl)
@@ -137,7 +167,8 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
     edges = []
     for (src, dst), by_rule in pairs.items():
         hits = sorted(by_rule.values(), key=lambda h: (-h["lvl"], -h["n"]))
-        parts = [f"{RULE_LABELS.get(h['rid'], h['rid'])} x{h['n']}" for h in hits[:2]]
+        parts = [f"{ANALYST_LABEL if h['rid'] == ANALYST_RID else RULE_LABELS.get(h['rid'], h['rid'])} "
+                 f"x{h['n']}" for h in hits[:2]]
         if len(hits) > 2:
             parts.append(f"+{len(hits) - 2} more")
         tally = accounts_of.get((src, dst), {})
@@ -175,47 +206,129 @@ def build_graph(case_id: str, limit: int = 14, keys: list[str] | None = None,
     # Most severe first, so if a busy case overflows the edge budget it is
     # the informational noise that falls off, never the attack.
     edges.sort(key=lambda e: (-e["lvl"], -e["count"]))
-    edges = edges[:limit]
+    if limit is not None:
+        edges = edges[:limit]
+    # Assign chronological step numbers (1, 2, ...) over the kept edges so analysts can read the
+    # sequence at a glance.
+    for step_no, e in enumerate(
+        sorted(edges, key=lambda x: (x["first"] is None, x["first"] or "", -x["lvl"], x["from"], x["to"])), 1
+    ):
+        e["step"] = step_no
+
+    # Host-local confirmed actions (e.g. LSASS dump, Defender tampered, PsExec process creation)
+    # that have no srcip or stay on one computer.
+    actions_by_host: dict[str, list[dict]] = {}
+    for host, rid, lvl, n, mitre, _first_row, ts_min, ts_max, fkeys in action_rows:
+        hosts.add(host)
+        actions_by_host.setdefault(host, []).append({
+            "rid": rid,
+            "label": ANALYST_LABEL if rid == ANALYST_RID else RULE_LABELS.get(rid, rid),
+            "lvl": lvl,
+            "level": level_of(lvl),
+            "count": n,
+            "mitre": [m for m in (mitre or []) if m][:4],
+            "first": _fmt_ts(ts_min) or None,
+            "last": _fmt_ts(ts_max) or None,
+            "keys": sorted(k for k in (fkeys or []) if not k.startswith("event|")),
+        })
 
     names: list[str] = []
     for e in edges:
         for n in (e["from"], e["to"]):
             if n not in names:
                 names.append(n)
+    for host in sorted(actions_by_host):
+        if host not in names:
+            names.append(host)
     targets = {e["to"] for e in edges}
     addresses: dict[str, list[str]] = {}
     for addr, host in sorted(own.items()):
         addresses.setdefault(host, []).append(addr)
-    nodes = [{"id": n, "label": n, "type": "ip" if _IP_LIKE.match(n) else "entity",
-              **node_facts(n, n in targets and n not in hosts, listed.get(n), addresses.get(n))}
-             for n in names]
+    nodes = []
+    for n in names:
+        node = {"id": n, "label": n, "type": "ip" if _IP_LIKE.match(n) else "entity",
+                **node_facts(n, n in targets and n not in hosts, listed.get(n), addresses.get(n))}
+        if actions_by_host.get(n):
+            node["actions"] = actions_by_host[n]
+        nodes.append(node)
     return {"nodes": nodes, "edges": edges}
 
 
-def _graph_rows_sql(con, kept: str) -> str:
+_NATDST_SQL = ("coalesce(nullif(regexp_extract(r.raw, '(?:^| )tranip=([0-9.]+)', 1), ''), "
+               "nullif(nullif(regexp_extract(r.raw, 'xlatedst:\"*([0-9.]+)', 1), ''), '0.0.0.0'))")
+
+
+def _graph_rows_sql(con, kept: str, events: bool = False) -> str:
     """One row per (finding, event) the attack graph draws, with the edge it belongs to: `src`
     and `dst` as build_graph names them (an address as its host when host_addr ties it to one,
-    gotcha #80) and the finding's key (`fkey`, finding_key's spelling). Needs host_addr
-    (_host_addresses) and, with `kept`, kept_keys (_kept_sql) in the connection."""
+    gotcha #80; DNAT translated destination when present) and the finding's key (`fkey`,
+    finding_key's spelling). Needs host_addr (_host_addresses) and, with `kept`, kept_keys
+    (_kept_sql) in the connection. With `events`, the analyst's confirmed events too
+    (kept_events, _kept_events), keyed `event|<row_id>`."""
     k_src, k_user = entity_sql(con)
+    analyst = f"""
+            UNION ALL
+            SELECT coalesce(hs.host, r.srcip),
+                   coalesce(hnat.host, hd.host, {_NATDST_SQL}, r.dstip, r.hostname, r.username),
+                   hnat.host IS NOT NULL OR hd.host IS NOT NULL
+                     OR ({_NATDST_SQL} IS NULL AND r.dstip IS NULL AND r.hostname IS NOT NULL),
+                   '{ANALYST_RID}', r.username, {WEIGHT['medium']}, []::VARCHAR[], r.row_id, r.ts,
+                   'event|' || r.row_id
+            FROM kept_events k
+            JOIN raw_events r USING (row_id)
+            LEFT JOIN host_addr hs ON hs.addr = r.srcip
+            LEFT JOIN host_addr hd ON hd.addr = r.dstip
+            LEFT JOIN host_addr hnat ON hnat.addr = {_NATDST_SQL}
+            WHERE r.srcip IS NOT NULL""" if events else ""
     return f"""
         SELECT * FROM (
             SELECT coalesce(hs.host, r.srcip)                           AS src,
-                   coalesce(hd.host, r.dstip, r.hostname, r.username)  AS dst,
-                   hd.host IS NOT NULL OR (r.dstip IS NULL AND r.hostname IS NOT NULL) AS dst_host,
+                   coalesce(hnat.host, hd.host, {_NATDST_SQL}, r.dstip, r.hostname, r.username) AS dst,
+                   hnat.host IS NOT NULL OR hd.host IS NOT NULL
+                     OR ({_NATDST_SQL} IS NULL AND r.dstip IS NULL AND r.hostname IS NOT NULL) AS dst_host,
                    f.rid, r.username, f.lvl, f.mitre, r.row_id, r.ts,
                    f.rid || '|' || coalesce({k_src}, '') || '|' || coalesce({k_user}, '') AS fkey
             FROM findings f
             JOIN raw_events r USING (row_id)
             LEFT JOIN host_addr hs ON hs.addr = r.srcip
             LEFT JOIN host_addr hd ON hd.addr = r.dstip
-            WHERE r.srcip IS NOT NULL{kept}
+            LEFT JOIN host_addr hnat ON hnat.addr = {_NATDST_SQL}
+            WHERE r.srcip IS NOT NULL{kept}{analyst}
         )
         WHERE dst IS NOT NULL AND src <> dst"""
 
 
+def _host_actions_sql(con, kept: str, events: bool = False) -> str:
+    """Confirmed findings and lead events that happened on a single computer (no srcip, or src = dst)
+    so host-local post-intrusion actions (LSASS dump, Defender tamper, PsExec process) stay visible
+    on their host node."""
+    k_src, k_user = entity_sql(con)
+    local_cond = (f"(r.srcip IS NULL OR coalesce(hs.host, r.srcip) = "
+                  f"coalesce(hnat.host, hd.host, {_NATDST_SQL}, r.dstip, r.hostname, r.username))")
+    analyst = f"""
+            UNION ALL
+            SELECT r.hostname AS host, '{ANALYST_RID}' AS rid, {WEIGHT['medium']} AS lvl,
+                   []::VARCHAR[] AS mitre, r.row_id, r.ts, 'event|' || r.row_id AS fkey
+            FROM kept_events k
+            JOIN raw_events r USING (row_id)
+            LEFT JOIN host_addr hs ON hs.addr = r.srcip
+            LEFT JOIN host_addr hd ON hd.addr = r.dstip
+            LEFT JOIN host_addr hnat ON hnat.addr = {_NATDST_SQL}
+            WHERE r.hostname IS NOT NULL AND {local_cond}""" if events else ""
+    return f"""
+        SELECT r.hostname AS host, f.rid, f.lvl, f.mitre, r.row_id, r.ts,
+               f.rid || '|' || coalesce({k_src}, '') || '|' || coalesce({k_user}, '') AS fkey
+        FROM findings f
+        JOIN raw_events r USING (row_id)
+        LEFT JOIN host_addr hs ON hs.addr = r.srcip
+        LEFT JOIN host_addr hd ON hd.addr = r.dstip
+        LEFT JOIN host_addr hnat ON hnat.addr = {_NATDST_SQL}
+        WHERE r.hostname IS NOT NULL AND {local_cond}{kept}{analyst}"""
+
+
 def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None,
-                with_accounts: bool = False) -> dict:
+                with_accounts: bool = False, events: list[int] | None = None,
+                extra_hosts: dict[str, str] | None = None) -> dict:
     """What happened on one edge of the attack graph (src -> dst as build_graph names them):
     each kind of event on it, in the order it first happened, with the programs, ports,
     accounts and verdicts it carried. With `keys`, only those finding groups (the confirmed
@@ -224,14 +337,16 @@ def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None,
     Accounts are counted as build_graph counts them (account_key: DOMAIN\\user and user@REALM
     are one; the edge's own target is not one of its accounts). `with_accounts` adds each
     step's `account_keys`, so a task can join cases without counting an account twice."""
-    if not db_path(case_id).exists() or keys == []:
+    if not db_path(case_id).exists() or (keys == [] and not events):
         return {"total": 0, "summary": []}
     con = connect(case_id, read_only=True)
     try:
         kept = _kept_sql(con, keys)
-        _host_addresses(con)
+        with_events = _kept_events(con, events)
+        _host_addresses(con, extra_hosts=extra_hosts)
         con.execute(
-            f"CREATE OR REPLACE TEMP TABLE edge_rows AS SELECT DISTINCT row_id FROM ({_graph_rows_sql(con, kept)}) "
+            "CREATE OR REPLACE TEMP TABLE edge_rows AS SELECT DISTINCT row_id FROM "
+            f"({_graph_rows_sql(con, kept, with_events)}) "
             "WHERE src = ? AND dst = ?", [src, dst])
         total = con.execute("SELECT count(*) FROM edge_rows").fetchone()[0]
         steps = con.execute(
@@ -262,7 +377,7 @@ def edge_events(case_id: str, src: str, dst: str, keys: list[str] | None = None,
     return {"total": total, "summary": summary}
 
 
-def _host_addresses(con) -> dict[str, str]:
+def _host_addresses(con, win: bool | None = None, extra_hosts: dict[str, str] | None = None) -> dict[str, str]:
     """address -> the computer it belongs to, as the Windows events say:
       - the computer's own Sysmon 3, its end of a connection - SourceIp when it opened it
         (Initiated true), DestinationIp when it took it;
@@ -271,9 +386,13 @@ def _host_addresses(con) -> dict[str, str]:
         name logged events in the case.
     Only an address one computer claims: a DHCP address two hosts held in turn stays an address,
     and so does a loopback. Also left in the connection as `host_addr`, for build_graph's join;
-    a case with no Windows events has none."""
+    a case with no Windows events has none. `win` says whether `win_events` exists, for a
+    connection where it is a view over several cases (tracking.py); None looks for the table.
+    `extra_hosts` adds cross-case ties for addresses not already mapped locally."""
     con.execute("CREATE OR REPLACE TEMP TABLE host_addr (addr VARCHAR, host VARCHAR)")
-    if con.execute("SELECT count(*) FROM duckdb_tables() WHERE table_name = 'win_events'").fetchone()[0]:
+    if win is None:
+        win = bool(con.execute("SELECT count(*) FROM duckdb_tables() WHERE table_name = 'win_events'").fetchone()[0])
+    if win:
         con.execute(
             """
             INSERT INTO host_addr
@@ -283,13 +402,15 @@ def _host_addresses(con) -> dict[str, str]:
                 FROM raw_events r
                 JOIN win_events w USING (row_id)
                 WHERE r.action = 'network_connection' AND r.hostname IS NOT NULL
+                  AND lower(trim(w.data['Initiated'])) IN ('true', 'false')
                 UNION ALL
                 SELECT r.srcip, h.hostname
                 FROM raw_events r
                 JOIN win_events w USING (row_id)
                 JOIN (SELECT DISTINCT hostname FROM raw_events WHERE hostname IS NOT NULL) h
-                  ON lower(split_part(h.hostname, '.', 1)) = lower(rtrim(r.username, '$'))
-                WHERE r.username LIKE '%$'
+                  ON lower(split_part(h.hostname, '.', 1)) =
+                     lower(rtrim(split_part(regexp_replace(r.username, '^.*\\\\', ''), '@', 1), '$'))
+                WHERE (r.username LIKE '%$' OR r.username LIKE '%$@%')
                   AND ((w.event_id = 4624 AND r.action = 'auth_success')
                        OR (w.event_id = 4768 AND trim(w.data['Status']) = '0x0'))
             )
@@ -297,10 +418,18 @@ def _host_addresses(con) -> dict[str, str]:
             FROM own
             WHERE addr IS NOT NULL AND addr NOT IN ('-', '::1', '0.0.0.0', '::') AND addr NOT LIKE '127.%'
             GROUP BY addr
-            HAVING count(DISTINCT host) = 1
+            HAVING count(DISTINCT lower(split_part(host, '.', 1))) = 1
             """
         )
-    return dict(con.execute("SELECT addr, host FROM host_addr").fetchall())
+    own = dict(con.execute("SELECT addr, host FROM host_addr").fetchall())
+    if extra_hosts:
+        by_short = {h.split(".", 1)[0].lower(): h for h in own.values()}
+        added = [(addr, by_short.get(host.split(".", 1)[0].lower(), host))
+                 for addr, host in extra_hosts.items() if addr and host and addr not in own]
+        if added:
+            con.executemany("INSERT INTO host_addr VALUES (?, ?)", added)
+            own.update(added)
+    return own
 
 
 # RFC 1918's private blocks, loopback and link-local. Not ipaddress.is_private: that also counts

@@ -9,7 +9,7 @@ merge across them is in Python. Decisions stay per case: the review log is the c
 (gotchas #19, #31), and the page sends each decision to the case its suggestion is in.
 """
 
-from . import case_views, projects
+from . import case_views, projects, tracking
 from ..detection import areas, rule_meta
 from ..findings import review
 from ..store import db, storage
@@ -160,11 +160,14 @@ def edge_story(company_id: str, project_id: str, src: str, dst: str) -> dict:
         return {"undecided": undecided, "total": 0, "summary": [], "cases": []}
     merged: dict = {}
     total, per_case = 0, []
+    ties = tracking.task_ties([m["case_id"] for m in cases])
     for m in cases:
         keys = decisions[m["case_id"]][0]
-        if not keys:
+        events = review.attack_events(m["case_id"])
+        if not keys and not events:
             continue
-        story = graph_queries.edge_events(m["case_id"], src, dst, keys=keys, with_accounts=True)
+        story = graph_queries.edge_events(m["case_id"], src, dst, keys=keys, with_accounts=True,
+                                          events=events, extra_hosts=ties)
         if not story["total"]:
             continue
         total += story["total"]

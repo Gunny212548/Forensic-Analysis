@@ -67,7 +67,12 @@ def _utc(value) -> str | None:
 
 
 def _ip_sco(value: str) -> dict:
-    kind = "ipv6-addr" if ":" in value else "ipv4-addr"
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(value)
+        kind = "ipv6-addr" if ip.version == 6 else "ipv4-addr"
+    except ValueError:
+        kind = "domain-name"
     return {"type": kind, "spec_version": "2.1", "id": _sco_id(kind, {"value": value}), "value": value}
 
 
@@ -132,7 +137,7 @@ def build(case_id: str, manifest: dict, findings: list[dict], created_at: str | 
                   f"level {f.get('level')}"
                   + (f" (raised from {f.get('base_level')})" if f.get("base_level") != f.get("level") else ""),
                   f"Admiralty {adm.get('code')}" if adm else "",
-                  f"review {f.get('review', {}).get('status')}",
+                  f"review {(f.get('review') or {}).get('status')}",
                   f"workflow {lc.get('status')}" if lc.get("tracked") else "not in workflow"]
         for tech in techniques:
             sighting = {
