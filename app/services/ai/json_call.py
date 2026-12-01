@@ -49,10 +49,18 @@ def call_json(system: str, user: str, schema: dict, max_tokens: int = 2000) -> t
                       "reason": "The active profile names no model - see the LLM page."}
 
     budget = min(int(max_tokens), llm_settings.max_tokens(active))
+    sys_prompt = system
+    if active.get("kind") == "openai" and schema:
+        # OpenAI-compatible /v1 endpoints strip `_schema` in llm._chat() and use plain
+        # json_object mode, so state the required JSON schema explicitly in the system prompt.
+        sys_prompt = (
+            f"{system}\n\nReturn ONLY a valid JSON object matching this exact JSON Schema:\n"
+            f"{json.dumps(schema, separators=(',', ':'), ensure_ascii=False)}"
+        )
     payload = {
         "model": active["model"],
         "messages": [
-            {"role": "system", "content": system},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user},
         ],
         "temperature": 0,
@@ -60,6 +68,8 @@ def call_json(system: str, user: str, schema: dict, max_tokens: int = 2000) -> t
         "response_format": {"type": "json_object"},
         "_schema": schema,
     }
+    if active.get("kind") == "openai" and active.get("think") is False:
+        payload["reasoning_effort"] = "none"
 
     async def _run():
         async with llm._client() as client:
