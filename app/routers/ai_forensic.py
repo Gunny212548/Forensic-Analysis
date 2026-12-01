@@ -7,8 +7,10 @@ so DuckDB and LLM I/O never block the event loop.
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from ..services.access import authz
-from ..services.ai import cluster_triage, command_analyzer, copilot, peer_review, rule_optimizer
-from ..services.store import storage
+from ..services.ai import cluster_triage, command_analyzer, copilot, parser_gen, peer_review, rule_optimizer
+from ..services.case import projects
+from ..services.ingest import custom_profiles
+from ..services.store import custody, jobs, storage
 
 router = APIRouter(prefix="/api")
 
@@ -125,3 +127,86 @@ def post_investigate(company_id: str, project_id: str, request: Request, body: d
         raise HTTPException(404, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+def _raw_file(case_id: str):
+    found = sorted(storage.case_dir(case_id, "raw").glob(f"{case_id}.*"))
+    return found[0] if found else None
+
+
+@router.post("/cases/{case_id}/parser/draft")
+def post_parser_draft(case_id: str, request: Request, body: dict = Body(default={})):
+    """Draft a declarative parser profile from the first 30 lines and dry-run it on 1,000 lines (#1)."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.REPROCESS, manifest.get("company_id"))
+    if manifest.get("file_kind") == "zip":
+        raise HTTPException(400, "Custom parser profiles apply to single log files, not zip archives")
+    raw = _raw_file(case_id)
+    if raw is None:
+        raise HTTPException(409, "The preserved original file is missing")
+    body = body or {}
+    # Allow re-testing an analyst-edited profile directly via dry-run
+    custom_profile = body.get("profile")
+    if custom_profile is not None:
+        try:
+            res = custom_profiles.dry_run(raw, custom_profile)
+            return {"case_id": case_id, "source": "edited", "dry_run": res,
+                    "ai_meta": {"status": "skipped", "reason": "dry-run of edited profile"}}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    use_llm = bool(body.get("use_llm", True))
+    try:
+        return parser_gen.draft_for_case(case_id, raw, use_llm=use_llm)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/cases/{case_id}/parser/apply")
+def post_parser_apply(case_id: str, request: Request, body: dict = Body(...)):
+    """Save an analyst-approved custom parser profile after mandatory dry-run and re-process (#1)."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.REPROCESS, manifest.get("company_id"))
+    if manifest.get("file_kind") == "zip":
+        raise HTTPException(400, "Custom parser profiles apply to single log files, not zip archives")
+    profile_in = (body or {}).get("profile")
+    if not isinstance(profile_in, dict):
+        raise HTTPException(400, "profile object is required")
+    raw = _raw_file(case_id)
+    if raw is None:
+        raise HTTPException(409, "The preserved original file is missing")
+    try:
+        dry = custom_profiles.dry_run(raw, profile_in)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if dry["parsed_rows"] == 0:
+        raise HTTPException(400, "Profile matched 0 rows in the 1,000-line dry-run; refusing to apply")
+
+    actor = request.state.user["email"]
+    # Project lock outer to case lock (S6): refuse Closed projects and serialize with reprocess.
+    with storage.PROJECT_LOCK, storage.case_lock(case_id):
+        manifest = storage.load_manifest(case_id)
+        if manifest is None:
+            raise HTTPException(404, "Evidence not found")
+        closed = projects.closed_reason(manifest)
+        if closed:
+            raise HTTPException(409, closed)
+        if manifest.get("status") in ("queued", "processing"):
+            raise HTTPException(409, "The evidence is already queued or processing")
+        saved = custom_profiles.save_profile(manifest["company_id"], dry["profile"], actor, case_id=case_id)
+        prev_status = manifest.get("status")
+        storage.update_case(case_id, custom_profile_id=saved["profile_id"])
+        try:
+            jobs.submit(case_id, raw, manifest["file_kind"])
+        except jobs.JobActive as exc:
+            raise HTTPException(409, str(exc))
+        custody.record(case_id, "custom_parser_applied", actor,
+                       profile_id=saved["profile_id"], profile_name=saved["name"], kind=saved["kind"])
+        if prev_status != "queued":
+            storage.update_status(case_id, "queued")
+    return {"profile": saved, "dry_run": dry, "manifest": storage.load_manifest(case_id)}

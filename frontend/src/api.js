@@ -616,3 +616,25 @@ export async function runCopilotInvestigate(companyId, projectId, start, { maxSt
     'Could not investigate attack chain',
   )
 }
+
+export async function draftParserProfile(caseId, { useLlm = true, profile = null } = {}) {
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/parser/draft`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile ? { profile } : { use_llm: useLlm }),
+    }),
+    'Could not draft parser profile',
+  )
+}
+
+export async function applyParserProfile(caseId, profile) {
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/parser/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile }),
+    }),
+    'Could not apply parser profile',
+  )
+}

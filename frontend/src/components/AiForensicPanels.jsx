@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import {
   analyzeRareCommands,
+  applyParserProfile,
+  draftParserProfile,
   postEventReview,
   runClusterTriage,
   runCopilotInvestigate,
@@ -497,6 +499,113 @@ export function RuleOptimizePanel({ companyId, rid, onClose }) {
               ))}
             </div>
           )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Wave 3 #1: LLM-Assisted Parser Profile Generator for unrecognized files (1,000-line dry-run gate). */
+export function ParserDraftPanel({ caseId, onApplied }) {
+  const [data, setData] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [applyBusy, setApplyBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
+
+  async function draft() {
+    setBusy(true)
+    setError('')
+    setMsg('')
+    try {
+      setData(await draftParserProfile(caseId, { useLlm: true }))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function apply() {
+    if (!data?.dry_run?.profile) return
+    setApplyBusy(true)
+    setError('')
+    try {
+      await applyParserProfile(caseId, data.dry_run.profile)
+      setMsg('Custom profile saved and file queued for re-processing.')
+      onApplied?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setApplyBusy(false)
+    }
+  }
+
+  const dr = data?.dry_run
+  return (
+    <div className="panel aif-panel">
+      <div className="aif-head">
+        <div>
+          <strong>Unrecognized log format — draft custom parser profile</strong>
+          <div className="cell-sub">
+            Drafts a declarative CSV/JSON/regex profile from the first 30 lines and dry-runs it on 1,000 lines before you approve.
+          </div>
+        </div>
+        <button type="button" className="secondary" disabled={busy || applyBusy} onClick={draft}>
+          {busy ? 'Drafting & dry-running...' : data ? 'Draft again' : 'Draft parser profile'}
+        </button>
+      </div>
+      {error && <div className="aif-err">{error}</div>}
+      {msg && <div className="rv-chain ev-ok">{msg}</div>}
+      {dr && (
+        <div className="aif-body">
+          <div className="aif-card-head">
+            <span className="aif-pill">{dr.profile.kind.toUpperCase()}</span>
+            <strong>{dr.profile.name}</strong>
+            <span className="aif-pill">
+              Parsed: {fmtNum(dr.parsed_rows)}/{fmtNum(dr.sample_lines)} ({dr.parsed_pct}%)
+            </span>
+            <span className="aif-pill">Timestamps: {dr.ts_non_null_pct}%</span>
+            {dr.ip_valid_pct != null && <span className="aif-pill">Valid IPs: {dr.ip_valid_pct}%</span>}
+          </div>
+          {dr.profile.regex && <div className="mono aif-cmd">{dr.profile.regex}</div>}
+          {dr.profile.field_map && (
+            <div className="cell-sub mono">
+              Fields: {Object.entries(dr.profile.field_map).map(([k, v]) => `${k}←${v}`).join(' · ')}
+            </div>
+          )}
+          {dr.preview?.length > 0 && (
+            <div className="table-scroll">
+              <table className="ui-rows">
+                <thead>
+                  <tr><th>Time</th><th>Source</th><th>Destination</th><th>User</th><th>Host</th><th>Action</th><th>Verdict</th></tr>
+                </thead>
+                <tbody>
+                  {dr.preview.map((row, i) => (
+                    <tr key={i}>
+                      <td className="mono">{row.ts || '—'}</td>
+                      <td className="mono">{row.srcip || '—'}</td>
+                      <td className="mono">{row.dstip ? `${row.dstip}${row.dstport ? `:${row.dstport}` : ''}` : '—'}</td>
+                      <td>{row.username || '—'}</td>
+                      <td>{row.hostname || '—'}</td>
+                      <td>{row.action || '—'}</td>
+                      <td>{row.verdict || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="aif-actions">
+            <button
+              type="button"
+              className="rv-btn rv-accept"
+              disabled={applyBusy || dr.parsed_rows === 0}
+              onClick={apply}
+            >
+              {applyBusy ? 'Saving...' : 'Save profile & Re-process'}
+            </button>
+          </div>
         </div>
       )}
     </div>

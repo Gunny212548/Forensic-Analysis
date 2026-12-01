@@ -52,3 +52,15 @@
 6. **#1 LLM-Assisted Parser Profile Generator** (`app/services/ai/parser_gen.py` + `app/services/ingest/custom_profiles.py`)
    - Routes: `POST /api/cases/{case_id}/parser/draft`, `POST /api/cases/{case_id}/parser/apply` (`authz.REPROCESS`)
    - Drafts declarative CSV/JSON/regex profile from first 30 lines, dry-runs on up to 1,000 lines with ReDoS guards, and applies only after explicit analyst approval (fallback after all built-in profiles).
+
+---
+
+## Verification Record (2026-12-01)
+
+- **Automated suite (`tests/check_ai_forensic_suite.py`, registered in `tests/run_checks.py`):** **43/43 ok** covering all 6 features, ReDoS rejection, IPv4/step grounding gates, customer isolation, RBAC `403`, Closed-project `409`, unverified copilot `row_id` dropping, hash-chained audit logs, and graceful LLM-off fallback.
+- **Core regression sweep (`run_checks.py` 12 suites incl. `ingest`, `identify`, `attack_path_benchmark`, `tracking`, `projects`, `workflow`, `report`, `authz`, `case_flow`, `llm_settings`, `customer_isolation`):** **12/12 PASS (807 ok lines)**.
+- **Frontend build (`npm run build`):** **PASS (222 ms, 92 modules)**.
+- **Real-scale 1-month corpora (`D:\mockup-logs\chain-A|B|C`):**
+  - **#3 Cluster Triage:** `chain-C` 269 → 15 clusters (**94.4% fewer LLM calls**, 0.29s), separating attacker (`follow_on_auth_success=True`) from zero-success SSH bots; `chain-B` 89 → 28 clusters (**68.5% fewer calls**, 0.26s).
+  - **#2 Semantic Command Analyzer:** 7.3k–7.6k rows → 28–30 rare templates in 0.22–0.43s; decoded `chain-B` PowerShell `-enc` (`IEX (New-Object Net.WebClient).DownloadString()`); surfaced unflagged Linux commands (`/usr/bin/cat /etc/shadow`, `/usr/bin/ls -la /home/deploy/.ssh`) in `chain-C` and all key commands (`procdump64`, `robocopy`, `schtasks`, `PsExec64`, `rclone`, cleanup `rmdir`/`del`) in `chain-A`.
+  - **#5 Adversarial Peer Reviewer:** flagged isolated `dc01.mekong.local` (`WIN-AUTH-1` validation-only) on `chain-A` and all 14 silent ransomware-encrypted hosts (`fs01`, `sql01`, `ws010`–`ws021`) in `limitations` on `chain-B`.
