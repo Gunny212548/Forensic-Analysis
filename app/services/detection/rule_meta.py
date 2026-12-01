@@ -1072,6 +1072,28 @@ RULE_META.update({
             "response": "High: verify whether the 2xx response exposed private Storage objects or bypassed access checks.",
         },
     },
+    "SUPA-SCAN-3": {
+        "id": "18e0f7a6-3c9d-4b4e-8a78-1d2f3e4a5b67",
+        "title": "Supabase: Storage bucket listing burst",
+        "status": "experimental",
+        "techniques": ["T1530"],
+        "category": "webserver", "log_sources": SUPABASE_SOURCES,
+        "falsepositives": ["Admin dashboards or batch synchronization jobs paginating a large Storage bucket"],
+        "ads": {
+            "goal": "Detect rapid or distributed enumeration of Storage bucket contents via /object/list/<bucket> (T1530).",
+            "strategy": "Counts 2xx /object/list/<bucket> requests within any 1-hour sliding window: flags a single IP "
+                        "above lines.evidence_line() (excluding Tukey extreme outliers, floor 10/hour) or >= 3 IPs in "
+                        "the same /24 subnet issuing >= max(20, 2*line) listings on the same bucket within 1 hour "
+                        "(grouped by /24 via entity_src).",
+            "technical_context": _SUPA_CTX,
+            "blind_spots": "Pagination prefixes live in POST request bodies, which HTTP access CSVs do not record; "
+                           "listing distributed across unrelated /24 subnets stays below per-subnet thresholds.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (single-IP burst and /24 distributed burst flagged; "
+                          "ordinary listing traffic not).",
+            "response": "Verify whether the source IP or /24 subnet is an authorized backend/admin tool; check whether "
+                        "listing was followed by object downloads (SUPA-DATA-1 / SUPA-DATA-2).",
+        },
+    },
     "SUPA-AUTH-1": {
         "id": "d4f6a3c2-9e5f-4d0a-9c34-7f8b9a0c1d23",
         "title": "Supabase: repeated 401/403 failures followed by 2xx access",
@@ -1117,14 +1139,38 @@ RULE_META.update({
         "falsepositives": ["Batch export jobs, migration scripts, or backend workers signing many user files from one IP"],
         "ads": {
             "goal": "Detect bulk scraping or harvesting of Supabase Storage objects from a single IP (T1530).",
-            "strategy": "Counts distinct 2xx Storage object paths (/object/..., /storage/v1/object/...) accessed by one IP "
-                        "within any 1-hour window. Line via lines.evidence_line() over non-probing TRW-benign sources "
-                        "excluding Tukey extreme outliers (Q3 + 3*IQR, or 5*Q3 when IQR = 0), with floor 10 distinct "
-                        "objects. Uses distinct object count because the CSV has no bytes_sent.",
+            "strategy": "Counts distinct 2xx Storage object paths (/object/public|sign|authenticated|info/..., "
+                        "/render/image/..., and direct /object/<bucket>/<path>) within any 1-hour window. Flags a single IP "
+                        "or >= 3 rotating IPs in the same /24 subnet targeting the same bucket above lines.evidence_line() "
+                        "(excluding Tukey extreme outliers, floor 10 distinct objects). Uses object count because the CSV "
+                        "has no bytes_sent; /24 campaigns roll up via entity_src.",
             "technical_context": _SUPA_CTX,
-            "blind_spots": "No response byte counts; slow harvesting under the hourly floor or distributed across many IPs.",
-            "validation": "Synthetic: tests/check_supabase_rules.py (bulk 2xx object harvester flagged; normal users not).",
+            "blind_spots": "No response byte counts; slow harvesting under the hourly floor or distributed across unrelated /24 subnets.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (single-IP and /24 distributed harvesters flagged; normal users not).",
             "response": "Inspect the accessed buckets and object paths to determine whether sensitive documents were read.",
+        },
+    },
+    "SUPA-DATA-2": {
+        "id": "29f1a8b7-4d0e-4c5f-9b89-2e3a4f5b6c78",
+        "title": "Supabase: private Storage bucket accessed via public endpoint",
+        "status": "experimental",
+        "techniques": ["T1530"],
+        "category": "webserver", "log_sources": SUPABASE_SOURCES,
+        "falsepositives": ["A bucket intentionally transitioned from private to public during the log window"],
+        "ads": {
+            "goal": "Detect misconfigured or exposed private Storage buckets serving 2xx responses on /object/public/ "
+                    "or /object/info/public/ endpoints (T1530).",
+            "strategy": "Data-driven bucket classification with no hardcoded bucket names: infers a bucket is private if "
+                        "the case contains /sign/ or /authenticated/ access to it, or 400/401/403 refusals on its /public/ "
+                        "endpoint. Flags every 2xx response on /object/public/<bucket>/... or /object/info/public/<bucket>/... "
+                        "for those buckets; >= 3 IPs from the same /24 roll up via entity_src.",
+            "technical_context": _SUPA_CTX,
+            "blind_spots": "A misconfigured bucket that was NEVER accessed via /sign/ or /authenticated/ and NEVER returned "
+                           "400/401/403 on /public/ during the log window looks indistinguishable from a genuinely public bucket.",
+            "validation": "Synthetic: tests/check_supabase_rules.py (private bucket 200 via /object/public/ flagged high; "
+                          "genuinely public bucket like public-assets produces 0 false positives).",
+            "response": "High: immediately verify Supabase Storage bucket public flag and RLS policies, and scope every "
+                        "object path served with 200 OK.",
         },
     },
     "SUPA-INTEL-1": {

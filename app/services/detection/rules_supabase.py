@@ -6,9 +6,11 @@ profile (`ip, method, status, timestamp, url` -> `srcip, category, program+verdi
 Rules:
   SUPA-SCAN-1   Path / object enumeration (TRW sequential test over distinct URL paths)
   SUPA-SCAN-2   Probe-then-access on the same resource or Storage object within 1 hour
+  SUPA-SCAN-3   Storage bucket listing burst (/object/list/<bucket>, single IP or /24 rotation)
   SUPA-AUTH-1   Repeated HTTP 401/403 responses followed by 2xx success within 1 hour
   SUPA-MAL-1    Web exploit, path traversal, or sensitive-path probe in URL
-  SUPA-DATA-1   Bulk Supabase Storage object harvesting (distinct 2xx objects in 1 hour)
+  SUPA-DATA-1   Bulk Supabase Storage object access (single IP or /24 rotation, distinct 2xx objects)
+  SUPA-DATA-2   Private Storage bucket accessed via public endpoint (/object/public or /object/info/public)
   SUPA-INTEL-1  Allowed HTTP request from a known-bad IP on threat-intel feeds (R3004)
 """
 
@@ -20,29 +22,61 @@ PRODUCT = "supabase"
 # Minimum floors (never below the behaviour's own definition; evidence_line raises them when
 # >= 20 benign sources exist in the evidence).
 SCAN2_MIN_RESOURCES = 1
+LIST_MIN_PER_HOUR = 10
+LIST_SUBNET_MIN_IPS = 3
+LIST_SUBNET_MIN_PER_HOUR = 20
 AUTH_MIN_FAILS = 3
 DATA_MIN_OBJECTS = 10
+DATA_SUBNET_MIN_IPS = 3
+PUBLIC_SUBNET_MIN_IPS = 3
 
 _PATH_EXPR = "split_part(coalesce(app, ''), '?', 1)"
 
-# Normalize Supabase Storage access paths (/object/public/<bucket>/<obj>, /object/sign/<bucket>/<obj>,
-# /object/authenticated/<bucket>/<obj>, /storage/v1/object/..., /render/image/...) onto the
-# underlying <bucket>/<obj> so probing `/object/public/...` (400) before `/object/sign/...` (200)
-# correlates on the same object.
-_RESOURCE_EXPR = (
-    "coalesce("
-    "nullif("
-    "regexp_extract("
-    "split_part(coalesce(app, ''), '?', 1), "
-    "'^/(?:storage/v1/)?(?:object|render/image)/(?:public|sign|authenticated|info/public|info/authenticated|info)/(.+)$', "
-    "1), ''), "
-    "split_part(coalesce(app, ''), '?', 1))"
+_NET24_EXPR = (
+    "CASE WHEN regexp_matches(coalesce(srcip, ''), '^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$') "
+    "THEN regexp_extract(srcip, '^([0-9]+\\.[0-9]+\\.[0-9]+)\\.', 1) || '.0/24' "
+    "ELSE NULL END"
 )
 
-_IS_STORAGE_OBJECT = (
-    "regexp_matches("
+# Normalize Supabase Storage object paths onto `<bucket>/<object_path>`:
+# - /object/(public|sign|authenticated|info/public|info/authenticated|info)/<bucket>/<path>
+# - /render/image/(public|sign|authenticated)/<bucket>/<path>
+# - direct /object/<bucket>/<path> (excluding reserved verbs list/info/sign/public/authenticated/move/copy)
+# All with optional `/storage/v1` prefix.
+_STORAGE_OBJ_EXPR = (
+    "coalesce("
+    "nullif(regexp_extract("
     "split_part(coalesce(app, ''), '?', 1), "
-    "'^/(?:storage/v1/)?(?:object|render/image)/(?:public|sign|authenticated)/.+')"
+    "'^/(?:storage/v1/)?(?:object|render/image)/(?:info/public|info/authenticated|public|sign|authenticated|info)/(.+)$', "
+    "1), ''), "
+    "nullif(CASE WHEN regexp_matches("
+    "split_part(coalesce(app, ''), '?', 1), "
+    "'^/(?:storage/v1/)?object/([^/]+)/(.+)$') "
+    "AND lower(regexp_extract(split_part(coalesce(app, ''), '?', 1), '^/(?:storage/v1/)?object/([^/]+)/', 1)) "
+    "NOT IN ('list', 'info', 'sign', 'public', 'authenticated', 'move', 'copy') "
+    "THEN regexp_extract(split_part(coalesce(app, ''), '?', 1), '^/(?:storage/v1/)?object/(.+)$', 1) "
+    "ELSE NULL END, ''))"
+)
+
+_RESOURCE_EXPR = f"coalesce({_STORAGE_OBJ_EXPR}, {_PATH_EXPR})"
+_IS_STORAGE_OBJECT = f"({_STORAGE_OBJ_EXPR} IS NOT NULL)"
+
+_LIST_BUCKET_EXPR = (
+    "nullif(regexp_extract("
+    "split_part(coalesce(app, ''), '?', 1), "
+    "'^/(?:storage/v1/)?object/list/([^/]+)', 1), '')"
+)
+
+_PUBLIC_BUCKET_EXPR = (
+    "nullif(regexp_extract("
+    "split_part(coalesce(app, ''), '?', 1), "
+    "'^/(?:storage/v1/)?(?:object|render/image)/(?:info/public|public)/([^/]+)/.+', 1), '')"
+)
+
+_PRIVATE_MODE_BUCKET_EXPR = (
+    "nullif(regexp_extract("
+    "split_part(coalesce(app, ''), '?', 1), "
+    "'^/(?:storage/v1/)?(?:object|render/image)/(?:info/authenticated|sign|authenticated)/([^/]+)/.+', 1), '')"
 )
 
 _EXPLOIT_URL_RE = (
@@ -99,19 +133,53 @@ _AUTH_FAIL_BEFORE_OK_SQL = """
       AND (program IN ('401', '403') OR verdict = 'allow')
 """
 
+_LIST_HOUR_SQL = f"""
+    WITH l AS (
+      SELECT row_id, srcip, {_NET24_EXPR} AS net24, ts, {_LIST_BUCKET_EXPR} AS bucket
+      FROM product_events
+      WHERE srcip IS NOT NULL AND ts IS NOT NULL
+        AND verdict = 'allow'
+        AND {_LIST_BUCKET_EXPR} IS NOT NULL
+    )
+    SELECT row_id, srcip, net24, ts, bucket,
+           count(*) OVER (
+               PARTITION BY srcip, bucket ORDER BY ts
+               RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING
+           ) AS lists_1h,
+           CASE WHEN net24 IS NOT NULL THEN count(*) OVER (
+               PARTITION BY net24, bucket ORDER BY ts
+               RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING
+           ) ELSE 0 END AS net_lists_1h,
+           CASE WHEN net24 IS NOT NULL THEN count(DISTINCT srcip) OVER (
+               PARTITION BY net24, bucket ORDER BY ts
+               RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING
+           ) ELSE 0 END AS net_ips_1h
+    FROM l
+"""
+
 _STORAGE_HOUR_SQL = f"""
     WITH s AS (
-      SELECT row_id, srcip, ts, {_RESOURCE_EXPR} AS obj
+      SELECT row_id, srcip, {_NET24_EXPR} AS net24, ts,
+             {_STORAGE_OBJ_EXPR} AS obj,
+             split_part({_STORAGE_OBJ_EXPR}, '/', 1) AS bucket
       FROM product_events
       WHERE srcip IS NOT NULL AND ts IS NOT NULL
         AND verdict = 'allow'
         AND {_IS_STORAGE_OBJECT}
     )
-    SELECT row_id, srcip, ts, obj,
+    SELECT row_id, srcip, net24, ts, obj, bucket,
            count(DISTINCT obj) OVER (
                PARTITION BY srcip ORDER BY ts
                RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING
-           ) AS objects_1h
+           ) AS objects_1h,
+           CASE WHEN net24 IS NOT NULL THEN count(DISTINCT obj) OVER (
+               PARTITION BY net24, bucket ORDER BY ts
+               RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING
+           ) ELSE 0 END AS net_objects_1h,
+           CASE WHEN net24 IS NOT NULL THEN count(DISTINCT srcip) OVER (
+               PARTITION BY net24, bucket ORDER BY ts
+               RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING
+           ) ELSE 0 END AS net_ips_1h
     FROM s
 """
 
@@ -149,6 +217,25 @@ def _params(rec: dict, unit_label: str) -> dict:
     return {"above": rec["above"], "minimum": rec["minimum"], "note": note}
 
 
+def _tukey_filtered(per_src_sql: str) -> str:
+    """Exclude Tukey extreme outliers (above Q3 + 3*IQR, or 5*Q3 when IQR is 0) before
+    measuring the 99th-percentile tail, so a single 2xx-only scraper in a 20-99 IP cohort
+    cannot inflate p99 and hide itself while a genuinely busy fleet still raises the line."""
+    return f"""
+        WITH per_src AS ({per_src_sql}),
+        q AS (
+          SELECT quantile_cont(v, 0.25) AS q1, quantile_cont(v, 0.75) AS q3
+          FROM per_src
+        )
+        SELECT p.v
+        FROM per_src p CROSS JOIN q
+        WHERE p.v <= CASE
+          WHEN (q.q3 - q.q1) > 0 THEN q.q3 + 3.0 * (q.q3 - q.q1)
+          ELSE greatest(q.q3, 1.0) * 5.0
+        END
+    """
+
+
 def _prepare_scan_1(con):
     return {}, _trw(con)
 
@@ -165,6 +252,23 @@ def _prepare_scan_2(con):
     rec = lines.evidence_line(
         con, benign_sql, SCAN2_MIN_RESOURCES,
         "TRW-benign sources; value = distinct probed resources (400/401/403/404) followed by 2xx within 1 hour",
+    )
+    return _params(rec, "sources"), rec
+
+
+def _prepare_scan_3(con):
+    _trw(con)
+    per_src_sql = f"""
+        SELECT t.srcip, coalesce(max(w.lists_1h), 0) AS v
+        FROM trw_{PRODUCT} t
+        LEFT JOIN ({_LIST_HOUR_SQL}) w ON w.srcip = t.srcip
+        WHERE t.decision = 'benign'
+        GROUP BY t.srcip
+    """
+    rec = lines.evidence_line(
+        con, _tukey_filtered(per_src_sql), LIST_MIN_PER_HOUR,
+        "TRW-benign sources (excluding Tukey extreme outliers); "
+        "value = most 2xx /object/list/<bucket> requests within 1 hour",
     )
     return _params(rec, "sources"), rec
 
@@ -188,32 +292,16 @@ def _prepare_auth_1(con):
 
 def _prepare_data_1(con):
     _trw(con)
-    # Exclude probe-then-access sources and Tukey extreme outliers (above Q3 + 3*IQR, or
-    # 5*Q3 when IQR is 0) before measuring the 99th-percentile tail, so a single 2xx-only
-    # Storage harvester in a 20-99 IP cohort cannot inflate p99 and hide itself while a
-    # genuinely busy fleet still raises the line naturally.
-    benign_sql = f"""
-        WITH per_src AS (
-          SELECT t.srcip, coalesce(max(w.objects_1h), 0) AS v
-          FROM trw_{PRODUCT} t
-          LEFT JOIN ({_STORAGE_HOUR_SQL}) w ON w.srcip = t.srcip
-          WHERE t.decision = 'benign'
-            AND t.srcip NOT IN (SELECT DISTINCT srcip FROM ({_PROBE_THEN_ACCESS_SQL}))
-          GROUP BY t.srcip
-        ),
-        q AS (
-          SELECT quantile_cont(v, 0.25) AS q1, quantile_cont(v, 0.75) AS q3
-          FROM per_src
-        )
-        SELECT p.v
-        FROM per_src p CROSS JOIN q
-        WHERE p.v <= CASE
-          WHEN (q.q3 - q.q1) > 0 THEN q.q3 + 3.0 * (q.q3 - q.q1)
-          ELSE greatest(q.q3, 1.0) * 5.0
-        END
+    per_src_sql = f"""
+        SELECT t.srcip, coalesce(max(w.objects_1h), 0) AS v
+        FROM trw_{PRODUCT} t
+        LEFT JOIN ({_STORAGE_HOUR_SQL}) w ON w.srcip = t.srcip
+        WHERE t.decision = 'benign'
+          AND t.srcip NOT IN (SELECT DISTINCT srcip FROM ({_PROBE_THEN_ACCESS_SQL}))
+        GROUP BY t.srcip
     """
     rec = lines.evidence_line(
-        con, benign_sql, DATA_MIN_OBJECTS,
+        con, _tukey_filtered(per_src_sql), DATA_MIN_OBJECTS,
         "non-probing TRW-benign sources (excluding Tukey extreme outliers); "
         "value = most distinct 2xx Storage objects accessed within 1 hour",
     )
@@ -242,6 +330,51 @@ RULES: list[tuple[str, str]] = [
         FROM ({_PROBE_THEN_ACCESS_SQL})
         WHERE probed_resources > $above AND probed_resources >= $minimum
     """),
+    ("SUPA-SCAN-3", f"""
+        INSERT INTO findings (row_id, rid, lvl, descr, mitre, entity_src, entity_user)
+        SELECT row_id, 'SUPA-SCAN-3', NULL, descr, ['T1530'], entity_src, NULL FROM (
+          WITH w AS ({_LIST_HOUR_SQL}),
+          net_hit AS (
+            SELECT * FROM w
+            WHERE net24 IS NOT NULL
+              AND net_ips_1h >= {LIST_SUBNET_MIN_IPS}
+              AND net_lists_1h >= greatest({LIST_SUBNET_MIN_PER_HOUR}, cast(ceil(2 * greatest($above, 0)) AS BIGINT))
+          ),
+          net_rows AS (
+            SELECT e.row_id, e.net24 AS entity_src, e.bucket,
+                   max(h.net_lists_1h) AS cnt, max(h.net_ips_1h) AS ips
+            FROM w e
+            JOIN net_hit h
+              ON h.net24 = e.net24 AND h.bucket = e.bucket
+             AND e.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
+            GROUP BY e.row_id, e.net24, e.bucket
+          ),
+          ip_hit AS (
+            SELECT * FROM w
+            WHERE lists_1h > $above AND lists_1h >= $minimum
+          ),
+          ip_rows AS (
+            SELECT e.row_id, e.srcip AS entity_src, e.bucket, max(h.lists_1h) AS cnt
+            FROM w e
+            JOIN ip_hit h
+              ON h.srcip = e.srcip AND h.bucket = e.bucket
+             AND e.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
+            WHERE e.row_id NOT IN (SELECT row_id FROM net_rows)
+            GROUP BY e.row_id, e.srcip, e.bucket
+          )
+          SELECT row_id,
+                 'Distributed bucket listing burst on ' || bucket || ' from ' || entity_src ||
+                 ' (' || cnt || ' 2xx /object/list requests across ' || ips || ' IPs within 1 hour; ' || $note || ')' AS descr,
+                 entity_src
+          FROM net_rows
+          UNION ALL
+          SELECT row_id,
+                 'Bucket listing burst on ' || bucket || ' from ' || entity_src ||
+                 ' (' || cnt || ' 2xx /object/list requests within 1 hour; ' || $note || ')' AS descr,
+                 entity_src
+          FROM ip_rows
+        )
+    """),
     ("SUPA-AUTH-1", f"""
         INSERT INTO findings
         SELECT row_id, 'SUPA-AUTH-1', NULL,
@@ -265,28 +398,103 @@ RULES: list[tuple[str, str]] = [
           AND regexp_matches(lower(app), '{_EXPLOIT_URL_RE}')
     """),
     ("SUPA-DATA-1", f"""
-        INSERT INTO findings
-        SELECT * FROM (
+        INSERT INTO findings (row_id, rid, lvl, descr, mitre, entity_src, entity_user)
+        SELECT row_id, 'SUPA-DATA-1', NULL, descr, ['T1530'], entity_src, NULL FROM (
           WITH w AS ({_STORAGE_HOUR_SQL}),
-          hit AS (SELECT * FROM w WHERE objects_1h > $above AND objects_1h >= $minimum)
-          SELECT e.row_id, 'SUPA-DATA-1', NULL,
-                 'Bulk Storage object access from ' || e.srcip || ' (' || max(h.objects_1h) ||
-                 ' distinct 2xx objects within 1 hour; ' || $note || ')',
-                 ['T1530']
-          FROM w e
-          JOIN hit h
-            ON h.srcip = e.srcip
-           AND e.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
-          GROUP BY e.row_id, e.srcip
+          net_hit AS (
+            SELECT * FROM w
+            WHERE net24 IS NOT NULL
+              AND net_ips_1h >= {DATA_SUBNET_MIN_IPS}
+              AND net_objects_1h > $above
+              AND net_objects_1h >= $minimum
+          ),
+          net_rows AS (
+            SELECT e.row_id, e.net24 AS entity_src, e.bucket,
+                   max(h.net_objects_1h) AS cnt, max(h.net_ips_1h) AS ips
+            FROM w e
+            JOIN net_hit h
+              ON h.net24 = e.net24 AND h.bucket = e.bucket
+             AND e.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
+            GROUP BY e.row_id, e.net24, e.bucket
+          ),
+          ip_hit AS (
+            SELECT * FROM w
+            WHERE objects_1h > $above AND objects_1h >= $minimum
+          ),
+          ip_rows AS (
+            SELECT e.row_id, e.srcip AS entity_src, max(h.objects_1h) AS cnt
+            FROM w e
+            JOIN ip_hit h
+              ON h.srcip = e.srcip
+             AND e.ts BETWEEN h.ts AND h.ts + INTERVAL 1 HOUR
+            WHERE e.row_id NOT IN (SELECT row_id FROM net_rows)
+            GROUP BY e.row_id, e.srcip
+          )
+          SELECT row_id,
+                 'Distributed bulk Storage object access on ' || bucket || ' from ' || entity_src ||
+                 ' (' || cnt || ' distinct 2xx objects across ' || ips || ' IPs within 1 hour; ' || $note || ')' AS descr,
+                 entity_src
+          FROM net_rows
+          UNION ALL
+          SELECT row_id,
+                 'Bulk Storage object access from ' || entity_src || ' (' || cnt ||
+                 ' distinct 2xx objects within 1 hour; ' || $note || ')' AS descr,
+                 entity_src
+          FROM ip_rows
+        )
+    """),
+    ("SUPA-DATA-2", f"""
+        INSERT INTO findings (row_id, rid, lvl, descr, mitre, entity_src, entity_user)
+        SELECT * FROM (
+          WITH private_buckets AS (
+            -- A bucket is inferred private when it also uses /sign/ or /authenticated/ endpoints
+            -- in the same evidence, or returned 400/401/403 on its /public/ endpoint.
+            SELECT DISTINCT {_PRIVATE_MODE_BUCKET_EXPR} AS bucket
+            FROM product_events
+            WHERE {_PRIVATE_MODE_BUCKET_EXPR} IS NOT NULL
+            UNION
+            SELECT DISTINCT {_PUBLIC_BUCKET_EXPR} AS bucket
+            FROM product_events
+            WHERE {_PUBLIC_BUCKET_EXPR} IS NOT NULL
+              AND program IN ('400', '401', '403')
+          ),
+          pub_ok AS (
+            SELECT row_id, srcip, {_NET24_EXPR} AS net24, app,
+                   {_PUBLIC_BUCKET_EXPR} AS bucket
+            FROM product_events
+            WHERE srcip IS NOT NULL
+              AND verdict = 'allow'
+              AND {_PUBLIC_BUCKET_EXPR} IN (SELECT bucket FROM private_buckets)
+          ),
+          net_cnt AS (
+            SELECT net24, bucket, count(DISTINCT srcip) AS ips, count(*) AS hits
+            FROM pub_ok
+            WHERE net24 IS NOT NULL
+            GROUP BY net24, bucket
+          )
+          SELECT p.row_id, 'SUPA-DATA-2', NULL,
+                 'Private Storage bucket ''' || p.bucket || ''' accessed via public endpoint (' ||
+                 substr(p.app, 1, 140) || ')' ||
+                 CASE WHEN coalesce(n.ips, 0) >= {PUBLIC_SUBNET_MIN_IPS}
+                      THEN ' [' || n.hits || ' hits across ' || n.ips || ' IPs in ' || p.net24 || ']'
+                      ELSE '' END,
+                 ['T1530'],
+                 CASE WHEN coalesce(n.ips, 0) >= {PUBLIC_SUBNET_MIN_IPS} THEN p.net24 ELSE p.srcip END,
+                 NULL
+          FROM pub_ok p
+          LEFT JOIN net_cnt n ON n.net24 = p.net24 AND n.bucket = p.bucket
         )
     """),
 ]
 
 FROM_GENERIC: tuple = (("SUPA-INTEL-1", "R3004"),)
 
+ENTITY = ("SUPA-SCAN-3", "SUPA-DATA-1", "SUPA-DATA-2")
+
 PREPARE = {
     "SUPA-SCAN-1": _prepare_scan_1,
     "SUPA-SCAN-2": _prepare_scan_2,
+    "SUPA-SCAN-3": _prepare_scan_3,
     "SUPA-AUTH-1": _prepare_auth_1,
     "SUPA-DATA-1": _prepare_data_1,
 }
@@ -294,42 +502,50 @@ PREPARE = {
 LEVEL = {
     "SUPA-SCAN-1": "low",
     "SUPA-SCAN-2": "high",
+    "SUPA-SCAN-3": "medium",
     "SUPA-AUTH-1": "high",
     "SUPA-MAL-1": "high",
     "SUPA-DATA-1": "medium",
+    "SUPA-DATA-2": "high",
     "SUPA-INTEL-1": "medium",
 }
 
 LABELS = {
     "SUPA-SCAN-1": "path / object enumeration",
     "SUPA-SCAN-2": "probe then access",
+    "SUPA-SCAN-3": "bucket listing burst",
     "SUPA-AUTH-1": "401/403 then access",
     "SUPA-MAL-1": "web exploit probe",
     "SUPA-DATA-1": "bulk storage access",
+    "SUPA-DATA-2": "private bucket public access",
     "SUPA-INTEL-1": "known-bad source (allowed)",
 }
 
 FAMILY = {
     "SUPA-SCAN-1": "R2",
     "SUPA-SCAN-2": "R2",
+    "SUPA-SCAN-3": "R2",
     "SUPA-AUTH-1": "R2",
     "SUPA-MAL-1": "R3",
     "SUPA-DATA-1": "R3",
+    "SUPA-DATA-2": "R3",
     "SUPA-INTEL-1": "R3",
 }
 
 EQUIVALENT = {
     "SUPA-SCAN-1": "R2003",
     "SUPA-SCAN-2": "R2004",
+    "SUPA-SCAN-3": "R2003",
     "SUPA-AUTH-1": "R2008",
     "SUPA-DATA-1": "R3001",
+    "SUPA-DATA-2": "R3001",
     "SUPA-INTEL-1": "R3004",
 }
 
 # Generic rules superseded on Supabase rows: SUPA-* covers HTTP scanning, probe-then-access,
-# 401/403-then-2xx auth, exploit probes, bulk Storage access, and inbound threat-intel;
-# account-based generic rules (R2000/R2005/R2006/R2008/R2009) cannot match the 5-column CSV
-# (no username/JWT sub) and are superseded so they do not appear as generic rules in the matrix.
+# bucket listing bursts, 401/403-then-2xx auth, exploit probes, bulk / exposed Storage access,
+# and inbound threat-intel; account-based generic rules (R2000/R2005/R2006/R2008/R2009) cannot
+# match the 5-column CSV (no username/JWT sub) and are superseded so they do not appear in the matrix.
 SUPERSEDES = (
     "R2000", "R2002", "R2003", "R2004", "R2005", "R2006", "R2007", "R2008", "R2009",
     "R3001", "R3002", "R3003", "R3004", "R3005",
