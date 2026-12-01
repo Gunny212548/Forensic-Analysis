@@ -1,5 +1,12 @@
-import { useState } from 'react'
-import { analyzeRareCommands, runClusterTriage, runPeerReview } from '../api.js'
+import { useEffect, useState } from 'react'
+import {
+  analyzeRareCommands,
+  postEventReview,
+  runClusterTriage,
+  runCopilotInvestigate,
+  runPeerReview,
+  runRuleOptimize,
+} from '../api.js'
 import { LEVEL_EN, fmtNum } from '../format.js'
 import { MitreTags } from './common.jsx'
 
@@ -301,6 +308,195 @@ export function RareCommandsPanel({ companyId, projectId, onFollowEvent }) {
               )
             })}
           </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Wave 2 #4: Tool-Calling Forensic Copilot panel (read-only draft; analyst confirms hops). */
+export function CopilotPanel({ task, start, label, onClose, onChanged }) {
+  const [data, setData] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [selected, setSelected] = useState(() => new Set())
+  const [doneMsg, setDoneMsg] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    setBusy(true)
+    setError('')
+    setDoneMsg('')
+    setSelected(new Set())
+    runCopilotInvestigate(task.company_id, task.project_id, start, { maxSteps: 6, useLlm: true })
+      .then((res) => {
+        if (!alive) return
+        setData(res)
+        setSelected(new Set((res.proposed_chain || []).map((h) => h.step)))
+      })
+      .catch((err) => alive && setError(err.message))
+      .finally(() => alive && setBusy(false))
+    return () => {
+      alive = false
+    }
+  }, [task.company_id, task.project_id, start])
+
+  async function confirmSelected() {
+    if (!data?.proposed_chain?.length || !selected.size) return
+    setConfirmBusy(true)
+    setError('')
+    try {
+      const byCase = new Map()
+      for (const hop of data.proposed_chain) {
+        if (!selected.has(hop.step)) continue
+        for (const ev of hop.events || []) {
+          if (!byCase.has(ev.case_id)) byCase.set(ev.case_id, new Set())
+          byCase.get(ev.case_id).add(ev.row_id)
+        }
+      }
+      let totalRows = 0
+      for (const [cid, rows] of byCase) {
+        const list = [...rows]
+        totalRows += list.length
+        await postEventReview(cid, list, 'attack', { source: 'copilot', from: label })
+      }
+      setDoneMsg(`Confirmed ${fmtNum(totalRows)} event(s) from ${selected.size} hop(s) as Attack events.`)
+      onChanged?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
+
+  return (
+    <div className="panel aif-panel">
+      <div className="aif-head">
+        <div>
+          <strong>AI Investigation Copilot — {label}</strong>
+          <div className="cell-sub">
+            Proposed Attack Chain Draft (read-only). Every hop cites verified database rows; nothing is confirmed until you approve.
+          </div>
+        </div>
+        <button type="button" className="rv-btn" onClick={onClose}>Close</button>
+      </div>
+      {busy && <div className="cell-sub">Running read-only forensic tools...</div>}
+      {error && <div className="aif-err">{error}</div>}
+      {doneMsg && <div className="rv-chain ev-ok">{doneMsg}</div>}
+      {data && (
+        <div className="aif-body">
+          <div className="cell-sub">
+            {data.summary} ({(data.trace || []).length} tool call(s) logged).
+            {data.ai_meta?.status && data.ai_meta.status !== 'ok' && ` AI: ${data.ai_meta.reason || data.ai_meta.status} (deterministic walk used).`}
+          </div>
+          {data.warnings?.length > 0 && (
+            <div className="aif-warn">{data.warnings.join(' · ')}</div>
+          )}
+          <div className="aif-list">
+            {(data.proposed_chain || []).map((h) => (
+              <div key={h.step} className="aif-card">
+                <div className="aif-card-head">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(h.step)}
+                    onChange={(e) => {
+                      const next = new Set(selected)
+                      if (e.target.checked) next.add(h.step)
+                      else next.delete(h.step)
+                      setSelected(next)
+                    }}
+                  />
+                  <span className="mono">#{h.step}</span>
+                  <strong>{h.title}</strong>
+                  {h.account && <span className="aif-pill">{h.account}</span>}
+                  {h.first && <span className="cell-sub mono">{h.first}</span>}
+                  <span className="aif-pill">{(h.events || []).length} verified row(s)</span>
+                </div>
+                <div className="cell-sub">{h.rationale}</div>
+              </div>
+            ))}
+          </div>
+          {(data.proposed_chain || []).length > 0 && (
+            <div className="aif-actions">
+              <button
+                type="button"
+                className="rv-btn rv-accept"
+                disabled={confirmBusy || !selected.size}
+                onClick={confirmSelected}
+              >
+                {confirmBusy ? 'Confirming...' : `Confirm ${selected.size} selected hop(s) as Attack events`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Wave 2 #6: Closed-Loop Rule & Filter Optimizer panel (manager/admin, mandatory dry-run proof). */
+export function RuleOptimizePanel({ companyId, rid, onClose }) {
+  const [data, setData] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    setBusy(true)
+    setError('')
+    runRuleOptimize(companyId, rid, true)
+      .then((res) => alive && setData(res))
+      .catch((err) => alive && setError(err.message))
+      .finally(() => alive && setBusy(false))
+    return () => {
+      alive = false
+    }
+  }, [companyId, rid])
+
+  return (
+    <div className="panel aif-panel">
+      <div className="aif-head">
+        <div>
+          <strong>Filter proposals for <span className="mono">{rid}</span></strong>
+          <div className="cell-sub">
+            Dry-run verified against this customer&apos;s decided groups. Filters that would hide any accepted attack are marked unsafe.
+          </div>
+        </div>
+        <button type="button" className="rv-btn" onClick={onClose}>Close</button>
+      </div>
+      {busy && <div className="cell-sub">Running TP/noise dry-run...</div>}
+      {error && <div className="aif-err">{error}</div>}
+      {data && (
+        <div className="aif-body">
+          <div className="cell-sub">
+            Evaluated on {data.summary.tp_groups} accepted TP, {data.summary.benign_tp_groups} benign TP,{' '}
+            {data.summary.false_positive_groups} false positive group(s).
+          </div>
+          {data.ai_analysis && <div className="aif-prose">{data.ai_analysis}</div>}
+          {!(data.proposals || []).length ? (
+            <div className="cell-sub">No safe declarative exclusion found without touching accepted attacks.</div>
+          ) : (
+            <div className="aif-list">
+              {data.proposals.map((p, i) => (
+                <div key={i} className="aif-card">
+                  <div className="aif-card-head">
+                    <span className={`aif-pill ${p.dry_run.safe ? '' : 'aif-pill-warn'}`}>
+                      {p.dry_run.safe ? 'Safe (0 TP lost)' : `UNSAFE (${p.dry_run.tp_hidden_count} TP hidden)`}
+                    </span>
+                    <span className="mono">{p.field} {p.op} [{(p.values || []).join(', ')}]</span>
+                    <span className="aif-pill">
+                      Noise reduced: {p.dry_run.noise_eliminated}/{p.dry_run.noise_total} ({p.dry_run.noise_eliminated_pct}%)
+                    </span>
+                    <span className="aif-pill">
+                      TP preserved: {p.dry_run.tp_preserved}/{p.dry_run.tp_total} ({p.dry_run.tp_preserved_pct}%)
+                    </span>
+                  </div>
+                  <div className="cell-sub">{p.rationale}</div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

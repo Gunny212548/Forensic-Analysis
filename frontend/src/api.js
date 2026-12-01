@@ -594,3 +594,25 @@ export async function runClusterTriage(companyId, projectId, useLlm = true) {
     'Could not group undecided suggestions',
   )
 }
+
+export async function runRuleOptimize(companyId, rid, useLlm = true) {
+  return jsonOrThrow(
+    await fetch(`/api/companies/${encodeURIComponent(companyId)}/ai/rule-optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rid, use_llm: useLlm }),
+    }),
+    'Could not suggest rule filters',
+  )
+}
+
+export async function runCopilotInvestigate(companyId, projectId, start, { maxSteps = 6, useLlm = true } = {}) {
+  return jsonOrThrow(
+    await fetch(projectUrl(companyId, projectId, '/ai/investigate'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start, max_steps: maxSteps, use_llm: useLlm }),
+    }),
+    'Could not investigate attack chain',
+  )
+}

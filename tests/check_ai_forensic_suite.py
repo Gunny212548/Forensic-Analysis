@@ -28,10 +28,10 @@ sys.path.insert(0, args.repo)
 
 from fastapi.testclient import TestClient  # noqa: E402
 from app.services.access import auth  # noqa: E402
-from app.services.ai import cluster_triage, command_analyzer, json_call, peer_review  # noqa: E402
+from app.services.ai import cluster_triage, command_analyzer, copilot, json_call, peer_review, rule_optimizer  # noqa: E402
 from app.services.findings import finding_queries, review  # noqa: E402
 from app.services.ingest import pipeline  # noqa: E402
-from app.services.store import storage  # noqa: E402
+from app.services.store import hashchain, storage  # noqa: E402
 
 failures = 0
 
@@ -329,6 +329,104 @@ with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
           c.post(f"/api/cases/{cid_win}/ai/explain-command", json={"row_id": -5}).status_code == 400)
     check("POST /ai/peer-review on unknown task -> 404",
           c.post(f"/api/companies/{co_a}/projects/pj-000000000000/ai/peer-review").status_code == 404)
+
+# --------------------------------------------------------------------------- 7. Wave 2: #6 Rule & Filter Optimizer
+opt = rule_optimizer.optimize_rule(co_a, "LNX-BRUTE-1", use_llm=False)
+check(f"rule_optimizer finds safe zero-TP-loss exclusion candidates ({len(opt['proposals'])})",
+      opt["summary"]["tp_groups"] >= 1 and opt["summary"]["benign_tp_groups"] >= 4
+      and any(p["dry_run"]["safe"] and p["dry_run"]["tp_preserved_pct"] == 100.0
+              and p["dry_run"]["noise_eliminated"] >= 4 for p in opt["proposals"]))
+
+# Stand-in LLM proposing an UNSAFE filter that would hide the accepted attacker IP -> dry-run MUST mark safe=False!
+try:
+    def _fake_opt_llm(system, user, schema, max_tokens=1400):
+        return {
+            "analysis": "Exclude attacker IP by mistake",
+            "filters": [
+                {"field": "srcip", "op": "equals", "values": ["198.51.100.45"], "rationale": "bad suggestion"},
+            ],
+        }, {"status": "ok", "model": "fake-32b", "provider": "ollama"}
+    json_call.call_json = _fake_opt_llm
+    opt_ai = rule_optimizer.optimize_rule(co_a, "LNX-BRUTE-1", use_llm=True)
+    bad_flt = next((p for p in opt_ai["proposals"] if "198.51.100.45" in p["values"]), None)
+    check("rule_optimizer dry-run gate flags TP-hiding LLM filter as unsafe (safe=False)",
+          bad_flt is not None and bad_flt["dry_run"]["safe"] is False
+          and bad_flt["dry_run"]["tp_hidden_count"] >= 1)
+finally:
+    json_call.call_json = orig_call
+
+# Customer isolation: Beta Corp has no decided groups -> must see 0 Alpha proposals
+opt_beta = rule_optimizer.optimize_rule(co_b, "LNX-BRUTE-1", use_llm=False)
+check("rule_optimizer enforces customer isolation (Beta sees 0 Alpha data)",
+      opt_beta["summary"]["tp_groups"] == 0 and opt_beta["proposals"] == [])
+
+# --------------------------------------------------------------------------- 8. Wave 2: #4 Tool-Calling Forensic Copilot
+# Deterministic walk + stand-in LLM tool-calling + unverified-hop rejection gate + hash-chained audit log
+cop_det = copilot.investigate(
+    co_a, PJ, {"case_id": cid_win, "key": f"WIN-AUTH-1|198.51.100.45|deploy"} if False
+    else {"events": [{"case_id": cid_win, "row_id": int(r_in)}]},
+    actor="analyst@aif.test", max_steps=4, use_llm=False,
+)
+check("copilot deterministic walk logs tool calls and hash-chained audit trail",
+      len(cop_det["trace"]) >= 1
+      and hashchain.verify(copilot._audit_path(co_a, PJ))["intact"])
+
+# Stand-in LLM invoking search_events then returning 1 verified hop + 1 fabricated hop (row_id 999999)
+call_seq = {"n": 0}
+try:
+    def _fake_cop_llm(system, user, schema, max_tokens=1600):
+        call_seq["n"] += 1
+        if call_seq["n"] == 1:
+            return {
+                "decision": "call_tool",
+                "tool": "search_events",
+                "arguments": {"host": "dc01", "account": "adm.it", "limit": 5},
+            }, {"status": "ok", "model": "fake-32b", "provider": "ollama"}
+        return {
+            "decision": "finish",
+            "summary": "Found lateral logon to dc01 as adm.it",
+            "proposed_chain": [
+                {
+                    "title": "Lateral logon ws01 -> dc01 as adm.it",
+                    "link": "sign-in", "from": "ws01.corp.local", "to": "dc01.corp.local",
+                    "account": "adm.it", "rationale": "Verified from search_events",
+                    "events": [{"case_id": cid_win, "row_id": int(r_out)}],
+                },
+                {
+                    "title": "Hallucinated hop to 9.9.9.9",
+                    "link": "connection", "from": "dc01", "to": "9.9.9.9",
+                    "rationale": "Fabricated row id",
+                    "events": [{"case_id": cid_win, "row_id": 999999}],
+                },
+            ],
+        }, {"status": "ok", "model": "fake-32b", "provider": "ollama"}
+    json_call.call_json = _fake_cop_llm
+    cop_ai = copilot.investigate(
+        co_a, PJ, {"events": [{"case_id": cid_win, "row_id": int(r_in)}]},
+        actor="analyst@aif.test", max_steps=4, use_llm=True,
+    )
+    check("copilot tool-calling loop keeps verified hop and drops fabricated row_id 999999",
+          len(cop_ai["proposed_chain"]) == 1
+          and cop_ai["proposed_chain"][0]["to"] == "dc01.corp.local"
+          and any("Dropped unverified hop" in w for w in cop_ai["warnings"]))
+finally:
+    json_call.call_json = orig_call
+
+# RBAC check on Wave 2 routes: analyst (not manager/admin) -> 403 on rule-optimize, 200 on investigate
+auth.create_account("setup", "junior@aif.test", "Junior", "analyst", "correct horse battery")
+with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
+    c.post("/api/auth/login", json={"email": "junior@aif.test", "password": "correct horse battery"})
+    check("analyst gets 403 on POST /ai/rule-optimize (manager/admin only)",
+          c.post(f"/api/companies/{co_a}/ai/rule-optimize", json={"rid": "LNX-BRUTE-1", "use_llm": False}).status_code == 403)
+    check("analyst gets 200 on POST /ai/investigate",
+          c.post(f"/api/companies/{co_a}/projects/{PJ}/ai/investigate",
+                 json={"start": {"events": [{"case_id": cid_win, "row_id": int(r_in)}]}, "use_llm": False}).status_code == 200)
+    c.post("/api/auth/login", json={"email": "analyst@aif.test", "password": "correct horse battery"})
+    check("admin gets 200 on POST /ai/rule-optimize",
+          c.post(f"/api/companies/{co_a}/ai/rule-optimize", json={"rid": "LNX-BRUTE-1", "use_llm": False}).status_code == 200)
+    check("POST /ai/investigate bad max_steps -> 400",
+          c.post(f"/api/companies/{co_a}/projects/{PJ}/ai/investigate",
+                 json={"start": {"events": [{"case_id": cid_win, "row_id": int(r_in)}]}, "max_steps": 99}).status_code == 400)
 
 if not args.scratch:
     shutil.rmtree(scratch, ignore_errors=True)
