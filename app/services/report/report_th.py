@@ -110,9 +110,11 @@ RULE = {
     "WIN-INTEL-2": "Windows: การเข้าสู่ระบบจากที่อยู่อันตรายที่รู้จัก",
     "SUPA-SCAN-1": "Supabase: การสแกนไล่หาพาธหรืออ็อบเจกต์",
     "SUPA-SCAN-2": "Supabase: ถูกปฏิเสธแล้วเข้าถึงทรัพยากรเดิมได้สำเร็จ (2xx)",
+    "SUPA-SCAN-3": "Supabase: การเรียกดูรายการไฟล์ใน Storage Bucket ถี่ผิดปกติ",
     "SUPA-AUTH-1": "Supabase: ถูกปฏิเสธสิทธิ์ 401/403 ซ้ำแล้วเข้าถึงได้สำเร็จ (2xx)",
     "SUPA-MAL-1": "Supabase: พบรูปแบบการโจมตีเว็บหรือการสแกนไฟล์สำคัญใน URL",
     "SUPA-DATA-1": "Supabase: การเข้าถึงไฟล์ใน Storage จำนวนมากผิดปกติ",
+    "SUPA-DATA-2": "Supabase: Bucket ส่วนตัวถูกเข้าถึงได้ผ่าน Public Endpoint (2xx)",
     "SUPA-INTEL-1": "Supabase: การเรียกใช้งานที่สำเร็จจากไอพีอันตรายที่รู้จัก",
 }
 

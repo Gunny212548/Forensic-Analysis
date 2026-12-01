@@ -26,14 +26,14 @@ AREAS: list[dict] = [
      "about": "Port scans, service sweeps, traffic allowed despite many blocks",
      "rids": ("R2002", "R2003", "R2004", "PAN-SCAN-1", "PAN-SCAN-2", "PAN-SCAN-3",
               "CP-SCAN-1", "CP-SCAN-2", "CP-SCAN-3", "FGT-SCAN-1", "FGT-SCAN-2", "FGT-SCAN-3",
-              "SUPA-SCAN-1", "SUPA-SCAN-2")},
+              "SUPA-SCAN-1", "SUPA-SCAN-2", "SUPA-SCAN-3")},
     {"id": "malware-c2", "name": "Malware & C2",
      "about": "Malware-category traffic, regular beaconing to external addresses, Defender detections",
      "rids": ("R2007", "R3002", "PAN-MAL-1", "PAN-MAL-2", "CP-MAL-1", "CP-MAL-2", "FGT-MAL-1",
               "WIN-MAL-1", "WIN-MAL-2", "SUPA-MAL-1")},
     {"id": "data-apps", "name": "Data transfer",
      "about": "Large outbound transfers; data sent to a destination few internal hosts reach",
-     "rids": ("R3001", "PAN-DATA-1", "CP-DATA-1", "FGT-DATA-1", "SUPA-DATA-1")},
+     "rids": ("R3001", "PAN-DATA-1", "CP-DATA-1", "FGT-DATA-1", "SUPA-DATA-1", "SUPA-DATA-2")},
     # Host areas (docs/specs/windows_rules.md W-D3, Q83): what a host's own log shows.
     {"id": "lateral-movement", "name": "Lateral movement",
      "about": "Uncommon RDP followed by commands, remote services and tasks, files copied to admin shares "
