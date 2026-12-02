@@ -23,7 +23,7 @@ from . import report_skeleton, report_summary, report_th
 from ..case import case_flow, case_views, projects
 from ..detection import intel, rule_meta
 from ..findings import review
-from ..ingest import products
+from ..ingest import products, universal
 from ..store import custody, hashchain, storage
 
 TZ = timezone(timedelta(hours=7))
@@ -153,11 +153,16 @@ def gate(company_id: str, project_id: str) -> dict:
         reasons.append("the task holds no processed case")
     # A case still queued, processing, failed or refused for integrity would be left out of the
     # draft without a word - the same rule as closing the project (gotcha #75).
-    not_ready = [m for m in projects.cases_of(company_id, project_id) if m.get("status") != "ready"]
+    all_cases = projects.cases_of(company_id, project_id)
+    not_ready = [m for m in all_cases if m.get("status") != "ready"]
     if not_ready:
         m = not_ready[0]
         reasons.append(f"{len(not_ready)} case(s) not processed ({m.get('original_filename')}, "
                        f"{m.get('status')}) - wait, re-process or delete")
+    inferred = universal.inferred_in_task(all_cases)
+    if inferred:
+        reasons.append(f"{len(inferred)} evidence item(s) have an unconfirmed inferred mapping "
+                       f"({inferred[0]}) - confirm or reject before reporting")
     if t["undecided"]:
         reasons.append(f"{t['undecided']} suggestion(s) not decided")
     # The question is not part of the gate (the user, 2026-11-03): a draft without one says "-".
@@ -228,7 +233,10 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
                 "silent_days": f"{gaps} วัน" if gaps else "-",
                 "size": _size(mem.get("bytes")), "sha256": ev.get("sha256") or "-",
                 "sha256_short": (ev.get("sha256") or "-")[:16],
-                "read_as": report_th.read_as((mem.get("mapping") or {}).get("name")),
+                "read_as": report_th.read_as_with_basis(
+                    (mem.get("mapping") or {}).get("name"),
+                    universal.item_basis(mem.get("mapping")),
+                ),
                 "rows_read": f"{mem.get('rows') or 0:,}",
                 "rows_not_read": f"{((mem.get('mapping') or {}).get('coverage') or {}).get('not_loaded') or 0:,}",
                 "verified": _local(verified), "received": _local(ev.get("recorded_at")),

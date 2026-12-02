@@ -432,6 +432,14 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
           >
             Confidence: {f.confidence}
           </span>
+          {f.mapping_basis === 'inferred' && (
+            <span
+              className="rv-flag"
+              title="Read using an automatically inferred column mapping that has not been confirmed by an analyst yet (Admiralty grade D). Confirm or correct on the Evidence panel before reporting."
+            >
+              Inferred mapping
+            </span>
+          )}
           {(f.flags || []).map((x) => (
             <span className="rv-flag" key={x} title={FLAG_TEXT[x]?.[1] || x}>
               {FLAG_TEXT[x]?.[0] || x}

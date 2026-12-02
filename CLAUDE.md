@@ -45,11 +45,13 @@ Formats exercised against real data so far: VMware ESXi `auth.log`,
 Palo Alto CSV exports, Check Point SmartLog CSV exports, Check Point Log Exporter
 records in a ManageEngine EventLog Analyzer export (gotcha #59), Windows Security and
 Sysmon event XML, .evtx, Splunk WinEventLog text and Winlogbeat / NXLog JSON (lab captures, gotcha #60), Entra ID sign-in
-CSV exports and their Azure Monitor JSON export (gotcha #39), FortiGate traffic logs (a customer's FortiGate-200F, gotcha #90). Every file is
-identified before it is read (gotcha #53, IAI-92, merged): a documented
-format is read through its profile, anything else is kept as evidence and not
-analysed - **nothing is guessed** (gotcha #7 shows what guessing columns cost).
-A manifest from before IAI-92 can still say its columns were guessed.
+CSV exports and their Azure Monitor JSON export (gotcha #39), FortiGate traffic logs (a customer's FortiGate-200F, gotcha #90). Every file is identified before it is read (`identify.py`, gotcha #53). Built-in documented/observed
+formats run unchanged; any other structured log (CSV/TSV, JSON/NDJSON, KV, XML, ECS, CEF, LEEF,
+Splunk/Elastic/Wazuh/Graylog/ManageEngine envelopes, or syslog/free text) enters **Universal Ingest**
+(`docs/specs/universal_ingest.md`, gotcha #101): customer-confirmed fingerprints reuse as `confirmed`
+(Admiralty C), generic schemas as `documented`, and newly inferred logs as `inferred` (Admiralty D,
+generic rules only, all 7 report/export/close gates blocked, AI triage and FD-ID minting suppressed
+until an analyst confirms or rejects). Binary or unstructured files stay `unreadable` and unanalysed.
 
 It started as a spinoff of a separate project (`D:\Wazuh\wazuh-docker`'s
 `forensic-webapp`, which fed uploaded logs through a real Wazuh manager).
@@ -343,7 +345,8 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #61 Every row carries its product (`products.py`, written after ingest - readers insert positionally); a product rule (`rules.RULE_PRODUCT`) reads `product_events` only; n/a per product and area with its reason; the period each evidence item covers (`period.py`). Story 1 of `docs/specs/per_product_rules.md`.
 - #60 Windows events (`winevent.py`): event XML read whole (an event spans lines), the event as written in `win_events` (MAP of its own item names, for SigmaHQ), the timeline row in `raw_events`; 4625/4624 feed the sign-in rules. W2 .evtx via the `evtx` library: records counted against the chunk headers (it drops damage silently), GUID/FILETIME/SYSTEMTIME values put in Windows' form from the record's Binary XML types; W3 Splunk WinEventLog text: items named from Windows' own message templates (`app/data/windows`, `tools/export_win_templates.ps1`), values as rendered. W4 Winlogbeat / NXLog JSON (`json_shape`): Winlogbeat writes rendered values and leaves out empty items; NXLog's own fields set aside by its documented list, but a template-named item always kept.
 - #59 Check Point Log Exporter records inside a ManageEngine EventLog Analyzer search export (`checkpoint_le.py`): record documented, wrapper observed; fields via `regexp_extract_all`; update logs sharing a `loguid` are `log_update` rows with no verdict; epoch `time` states its zone.
-- #53 Every file is identified before it is read, in Sigma logsource terms (`identify.py`); no column is guessed; a format without a reader, or none, is kept as evidence and not analysed. A file's name proves nothing - JSON-lines arrive as `.log`, exports start with a blank line.
+- #53 Every file is identified before it is read, in Sigma logsource terms (`identify.py`); built-in formats run unchanged; unstructured/binary files are kept as evidence and not analysed (`unreadable`). Structured unknown formats now enter Universal Ingest (#101).
+- #101 Universal Ingest (`docs/specs/universal_ingest.md`, `universal.py`, `sniff.py`, `infer.py`, `fingerprint.py`, `generic_schemas.py`, `envelopes.py`, `templates.py`, `mapping_actions.py`): fallback after `identify.py` runs customer fingerprint -> ECS/CEF/LEEF (before envelopes so ECS keeps structured columns) -> streaming Splunk/Wazuh/Elastic/Graylog/ManageEngine unwrap -> hardened inference v2 (negative tokens, specificity ranking, coalesce lists, composite `date`+`time`, DuckDB SQL fast path) -> in-house Drain + labeled phrases; AST-based ReDoS guard + streaming JSON OOM fix; `inferred` items get Admiralty D (no Credibility 1), suppress `finding_ids.ensure` & `triage.enqueue`, and block all 7 server report/export/close/MCP gates until analyst Confirm (`confirmed` -> Admiralty C, generic rules only, per-zip-member & customer-isolated fingerprints, `tests/check_universal_ingest.py`).
 
 **Time**
 - #21 Every timestamp is normalised to GMT+7 (offset converted, no offset assumed GMT+7). A re-process is required after any change; old cases do not say they are stale.

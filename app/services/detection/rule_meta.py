@@ -63,6 +63,8 @@ TACTICS = {
     "t1003": ["credential_access"],
     # Story 5f - T1685's Tactic field (content v20.0, read 2026-10-28).
     "t1685": ["defense_impairment"],
+    # P2 WIN-HOST-4 - T1070.001 Clear Windows Event Logs (Stealth / Defense Evasion, TA0005).
+    "t1070": ["defense_evasion"],
     # Supabase Storage bulk access - T1530 Data from Cloud Storage (Collection, TA0009).
     "t1530": ["collection"],
 }

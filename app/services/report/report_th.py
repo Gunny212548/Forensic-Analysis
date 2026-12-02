@@ -190,7 +190,26 @@ FORMAT = {
         "บันทึก Check Point Log Exporter (รูปแบบ syslog) ในไฟล์ส่งออกจาก ManageEngine EventLog Analyzer",
     "Supabase HTTP / Storage access log (CSV export)":
         "บันทึกการเข้าถึง HTTP / Storage ของ Supabase (ไฟล์ CSV)",
+    "Elastic Common Schema (ECS) JSON log":
+        "บันทึก JSON ตามมาตรฐาน Elastic Common Schema (ECS)",
+    "ArcSight Common Event Format (CEF)":
+        "บันทึกรูปแบบมาตรฐาน ArcSight CEF",
+    "IBM QRadar Log Event Extended Format (LEEF)":
+        "บันทึกรูปแบบมาตรฐาน IBM QRadar LEEF",
 }
+BASIS_TH = {
+    "documented": "",
+    "observed": " (รูปแบบที่สังเกตจากไฟล์จริง)",
+    "confirmed": " (ยืนยันการแมปคอลัมน์โดยผู้วิเคราะห์)",
+    "inferred": " (อนุมานคอลัมน์อัตโนมัติ - ยังไม่ยืนยัน)",
+    "unreadable": " (ไม่สามารถอ่านโครงสร้างได้)",
+}
+
+
+def read_as_with_basis(name: str | None, basis: str | None) -> str:
+    base = read_as(name)
+    suffix = BASIS_TH.get(basis or "", "")
+    return f"{base}{suffix}" if base != "-" else base
 _FORMAT = [
     (re.compile(r"^Windows event log \((.+)\)$"), "บันทึกเหตุการณ์ Windows ({})"),
     (re.compile(r"^(.+) traffic log(.*)$"), "บันทึกทราฟฟิกของ {}{}"),

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from ..services.access import authz
 from ..services.ai import cluster_triage, command_analyzer, copilot, enrichment, parser_gen, peer_review, rule_optimizer
 from ..services.case import projects
-from ..services.ingest import custom_profiles
+from ..services.ingest import custom_profiles, mapping_actions
 from ..services.store import custody, jobs, storage
 
 router = APIRouter(prefix="/api")
@@ -156,7 +156,13 @@ def post_parser_draft(case_id: str, request: Request, body: dict = Body(default=
                     "ai_meta": {"status": "skipped", "reason": "dry-run of edited profile"}}
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-    use_llm = bool(body.get("use_llm", True))
+    use_llm = bool(body.get("use_llm", False))
+    if use_llm and not body.get("confirm_external_llm"):
+        raise HTTPException(
+            409,
+            "Sending sample log values to an external LLM requires explicit confirmation "
+            "(set confirm_external_llm=true, gotcha #93 / U13)",
+        )
     try:
         return parser_gen.draft_for_case(case_id, raw, use_llm=use_llm)
     except LookupError as exc:
@@ -210,6 +216,125 @@ def post_parser_apply(case_id: str, request: Request, body: dict = Body(...)):
         if prev_status != "queued":
             storage.update_status(case_id, "queued")
     return {"profile": saved, "dry_run": dry, "manifest": storage.load_manifest(case_id)}
+
+
+# ----------------------------------------- Universal Ingest: Confirm / Correct / Reject / Profiles
+
+@router.post("/cases/{case_id}/mapping/confirm")
+def post_mapping_confirm(case_id: str, request: Request, body: dict = Body(default={})):
+    """Confirm an `inferred` mapping -> `confirmed` customer profile + fingerprint (U9)."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.REPROCESS, manifest.get("company_id"))
+    body = body or {}
+    try:
+        return mapping_actions.confirm(
+            case_id,
+            request.state.user["email"],
+            member=body.get("member"),
+            name=body.get("name"),
+            save_for_customer=bool(body.get("save_for_customer", True)),
+        )
+    except mapping_actions.ActionError as exc:
+        raise HTTPException(exc.status_code, exc.detail)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/cases/{case_id}/mapping/correct")
+def post_mapping_correct(case_id: str, request: Request, body: dict = Body(...)):
+    """Edit/correct an inferred mapping or apply a near-match profile and re-process (U10)."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.REPROCESS, manifest.get("company_id"))
+    body = body or {}
+    try:
+        if body.get("profile_id"):
+            return mapping_actions.apply_existing(
+                case_id, request.state.user["email"], str(body["profile_id"]), member=body.get("member"),
+            )
+        return mapping_actions.correct(
+            case_id,
+            request.state.user["email"],
+            body.get("profile") or {},
+            member=body.get("member"),
+            save_for_customer=bool(body.get("save_for_customer", True)),
+        )
+    except mapping_actions.ActionError as exc:
+        raise HTTPException(exc.status_code, exc.detail)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/cases/{case_id}/mapping/reject")
+def post_mapping_reject(case_id: str, request: Request, body: dict = Body(default={})):
+    """Reject an `inferred` mapping: drop findings (zero burned FD-IDs) and keep file as evidence (U10)."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.REPROCESS, manifest.get("company_id"))
+    body = body or {}
+    try:
+        return mapping_actions.reject(
+            case_id,
+            request.state.user["email"],
+            member=body.get("member"),
+            reason=str(body.get("reason") or ""),
+        )
+    except mapping_actions.ActionError as exc:
+        raise HTTPException(exc.status_code, exc.detail)
+
+
+@router.get("/companies/{company_id}/custom-profiles")
+def list_customer_profiles(company_id: str, request: Request, include_revoked: bool = False):
+    """List saved customer profiles & fingerprints for `company_id` (customer-isolated, #40)."""
+    _authorize(request, authz.READ, company_id)
+    if storage.load_company(company_id) is None:
+        raise HTTPException(404, "Company not found")
+    return {"company_id": company_id, "profiles": custom_profiles.list_profiles(company_id, include_revoked=include_revoked)}
+
+
+@router.delete("/companies/{company_id}/custom-profiles/{profile_id}")
+def delete_customer_profile(company_id: str, profile_id: str, request: Request, reason: str = ""):
+    """Revoke a customer profile so future uploads stop matching its fingerprint (manager/admin)."""
+    _authorize(request, authz.CUSTOMERS, company_id)
+    if storage.load_company(company_id) is None:
+        raise HTTPException(404, "Company not found")
+    rec = custom_profiles.revoke_profile(company_id, profile_id, request.state.user["email"], reason=reason)
+    if rec is None:
+        raise HTTPException(404, "Customer profile not found")
+    return {"revoked": True, "profile": rec}
+
+
+@router.post("/cases/{case_id}/mapping/ask-ai")
+def post_mapping_ask_ai(case_id: str, request: Request, body: dict = Body(default={})):
+    """Ask the active LLM to disambiguate low-confidence columns using <= 20 samples/column (U13-U15)."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.REPROCESS, manifest.get("company_id"))
+    body = body or {}
+    if not body.get("confirm_external_llm"):
+        raise HTTPException(
+            409,
+            "Sending up to 20 sample values per ambiguous column to the external LLM requires "
+            "explicit confirmation (confirm_external_llm=true, gotcha #93 / U13)",
+        )
+    raw = _raw_file(case_id)
+    if raw is None:
+        raise HTTPException(409, "The preserved original file is missing")
+    try:
+        mp, mem_idx = mapping_actions._find_target_mapping(manifest, body.get("member"))
+    except mapping_actions.ActionError as exc:
+        raise HTTPException(exc.status_code, exc.detail)
+    if mem_idx is not None:
+        raise HTTPException(400, "Ask-AI disambiguation currently supports single-file evidence items")
+    try:
+        return parser_gen.disambiguate_ambiguous(case_id, raw, mp, max_samples=20)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 # ----------------------------------------- External Threat Enrichment (VT / AbuseIPDB)

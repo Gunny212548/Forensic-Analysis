@@ -127,9 +127,11 @@ JSON_CHUNK = 1 << 20
 JSON_ELEMENT_MAX = 64 << 20
 # Keys a log export wraps its records in. Only a list of objects counts.
 WRAPPER_KEYS = ("Records", "value", "records", "events", "Events", "logs", "data",
-                "items", "results", "entries")
+                "items", "results", "entries", "hits")
 FLATTEN_DEPTH = 4
 UNPARSEABLE_SAMPLES = 3
+# Upper bound for non-streamable pretty-printed single JSON documents.
+PRETTY_OBJECT_MAX = 64 << 20
 
 _decoder = json.JSONDecoder()
 
@@ -170,6 +172,13 @@ def flatten(obj: dict, prefix: str = "", out: dict | None = None, depth: int = 0
 
 def _wrapped(obj) -> tuple[str | None, list | None]:
     if isinstance(obj, dict):
+        # Elastic Search API response: {"hits": {"hits": [{"_source": {...}}, ...]}}
+        hits = obj.get("hits")
+        if isinstance(hits, dict) and isinstance(hits.get("hits"), list) and hits["hits"]:
+            inner = hits["hits"]
+            if all(isinstance(x, dict) for x in inner):
+                unwrapped = [x["_source"] if isinstance(x.get("_source"), dict) else x for x in inner]
+                return "hits.hits", unwrapped
         for k in WRAPPER_KEYS:
             v = obj.get(k)
             if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
@@ -219,22 +228,43 @@ def _lines(head: str, fh) -> Iterator[str]:
         yield buf
 
 
+def _find_wrapper_array(head: str) -> tuple[str, int] | None:
+    """Locate the `[` opening a top-level wrapper array of objects (e.g.
+    `{"Records": [{...` or `{"hits": {"hits": [{...`) inside `head`, so multi-GB
+    wrapped JSON exports stream via `_iter_array` without reading the whole file
+    into RAM."""
+    import re
+    # Elastic nested wrapper first: "hits" : { ... (may include "total": {...}) ... "hits" : [ {
+    m_es = re.search(r'"hits"\s*:\s*\{(?:[^{}\[\]]|\{[^{}]*\})*"hits"\s*:\s*\[', head[:65536])
+    if m_es and head[m_es.end():].lstrip().startswith("{"):
+        return "hits.hits", m_es.end() - 1
+    keys_pat = "|".join(re.escape(k) for k in WRAPPER_KEYS)
+    for m in re.finditer(rf'"({keys_pat})"\s*:\s*\[', head[:65536]):
+        if head[m.end():].lstrip().startswith("{"):
+            return m.group(1), m.end() - 1
+    return None
+
+
 def iter_json(path: Path, progress=None, stats: dict | None = None,
-              flat: bool = True) -> Iterator[dict]:
+              flat: bool = True, max_bytes: int | None = None) -> Iterator[dict]:
     """JSON-lines, a top-level array or a top-level object - see above.
     `stats` (a dict, filled in place) says which layout was read and how many
     records could not be. `flat=False` gives each record as decoded, nested
-    and with its empty values (Windows events, winevent.py)."""
+    and with its empty values (Windows events, winevent.py).
+    `max_bytes`, when given, caps how many characters are read from the file
+    (used by head-only identification / sniffing so a multi-GB pretty-printed
+    JSON never loads into memory)."""
     st = _JsonStats(stats if stats is not None else {}, flat)
     report = _reporter(path, progress)
+    chunk_size = min(JSON_CHUNK, max_bytes) if max_bytes is not None else JSON_CHUNK
     with open_text(path) as fh:
-        head = fh.read(JSON_CHUNK)
+        head = fh.read(chunk_size)
         start = head.lstrip()
         if not start:
             return
         if start[0] == "[":
             st.s["layout"] = "array"
-            yield from _iter_array(head, fh, st, report)
+            yield from _iter_array(head, _Empty() if max_bytes is not None else fh, st, report)
             return
         first_line = start.split("\n", 1)[0].strip()
         # Pretty-printed only when the first line opens a structure and stops
@@ -242,9 +272,31 @@ def iter_json(path: Path, progress=None, stats: dict | None = None,
         # a JSON-lines file with one bad line - reading it as one document
         # would pull a 10 GB file into memory to find that out.
         if start[0] == "{" and first_line.endswith(("{", "[")) and not _parses(first_line):
-            # A pretty-printed object: the only layout that cannot stream.
+            # Stream wrapped arrays (`{"Records": [...]}` / `{"hits": {"hits": [...]}}`)
+            # directly via `_iter_array` so multi-GB wrapped JSON exports keep flat memory!
+            wrap = _find_wrapper_array(head)
+            if wrap is not None:
+                wkey, arr_pos = wrap
+                st.s["layout"] = "object"
+                st.s["wrapper"] = wkey
+                src_fh = _Empty() if max_bytes is not None else fh
+                if wkey == "hits.hits":
+                    for rec in _iter_array(head[arr_pos:], src_fh, _JsonStats({}, flat=False), report):
+                        if "_raw" in rec:
+                            yield rec
+                        else:
+                            inner = rec.get("_source") if isinstance(rec.get("_source"), dict) else rec
+                            st.s["records"] += 1
+                            yield st.shape(inner)
+                else:
+                    yield from _iter_array(head[arr_pos:], src_fh, st, report)
+                return
+            # A pretty-printed non-wrapped object (or concatenated pretty objects):
+            # cap read size so a malformed/multi-GB file can never OOM the worker.
             st.s["layout"] = "object"
-            text = head + fh.read()
+            read_limit = (max(0, max_bytes - len(head)) if max_bytes is not None
+                          else max(0, PRETTY_OBJECT_MAX - len(head)))
+            text = head + (fh.read(read_limit) if read_limit else "")
             try:
                 obj = json.loads(text)
             except json.JSONDecodeError:
@@ -259,13 +311,14 @@ def iter_json(path: Path, progress=None, stats: dict | None = None,
             # file refused.
             st.s["layout"] = "concatenated"
             rest = yield from _iter_concat(text, st)
-            if rest:
+            if rest and max_bytes is None:
                 # Line numbers stay those of the file, not of the tail.
                 first = text.count("\n", 0, len(text) - len(rest)) + 1
                 yield from _iter_lines_json(_lines(rest, _Empty()), st, None, fh, first)
             return
         st.s["layout"] = "lines"
-        yield from _iter_lines_json(_lines(head, fh), st, report, fh)
+        src_fh = _Empty() if max_bytes is not None else fh
+        yield from _iter_lines_json(_lines(head, src_fh), st, report, fh)
 
 
 class _Empty:

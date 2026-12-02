@@ -97,10 +97,13 @@ async def merge_cases(body: dict, actor: str) -> dict:
     # binary .evtx / XML, CSV tables (.txt) and JSON logs (.log) would corrupt if
     # joined with newlines.
     def _unmergeable(m: dict) -> bool:
+        from . import universal
         if m.get("file_kind") != "log" or m.get("compression"):
             return True
+        if universal.has_inferred(m):
+            return True
         mp = m.get("mapping") or {}
-        if mp.get("read_as") in ("csv", "json"):
+        if mp.get("read_as") in ("csv", "json") or mp.get("structure") in ("csv", "headerless_csv", "json", "xml"):
             return True
         if str(mp.get("profile") or "").startswith("windows-"):
             return True

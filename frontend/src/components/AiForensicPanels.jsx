@@ -2,8 +2,12 @@ import { useEffect, useState } from 'react'
 import {
   analyzeRareCommands,
   applyParserProfile,
+  askAiInferredMapping,
+  confirmInferredMapping,
+  correctInferredMapping,
   draftParserProfile,
   postEventReview,
+  rejectInferredMapping,
   runClusterTriage,
   runCopilotInvestigate,
   runPeerReview,
@@ -519,6 +523,8 @@ export function ParserDraftPanel({ caseId, onApplied }) {
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
   const [applyBusy, setApplyBusy] = useState(false)
+  const [useLlm, setUseLlm] = useState(false)
+  const [confirmExt, setConfirmExt] = useState(false)
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
 
@@ -527,7 +533,7 @@ export function ParserDraftPanel({ caseId, onApplied }) {
     setError('')
     setMsg('')
     try {
-      setData(await draftParserProfile(caseId, { useLlm: true }))
+      setData(await draftParserProfile(caseId, { useLlm, confirmExternalLlm: confirmExt }))
     } catch (err) {
       setError(err.message)
     } finally {
@@ -557,12 +563,33 @@ export function ParserDraftPanel({ caseId, onApplied }) {
         <div>
           <strong>Unrecognized log format — draft custom parser profile</strong>
           <div className="cell-sub">
-            Drafts a declarative CSV/JSON/regex profile from the first 30 lines and dry-runs it on 1,000 lines before you approve.
+            Drafts a declarative CSV/JSON/regex profile deterministically (or with the active LLM after confirmation) and dry-runs it on 1,000 lines before you approve.
           </div>
         </div>
-        <button type="button" className="secondary" disabled={busy || applyBusy} onClick={draft}>
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy || applyBusy || (useLlm && !confirmExt)}
+          onClick={draft}
+        >
           {busy ? 'Drafting & dry-running...' : data ? 'Draft again' : 'Draft parser profile'}
         </button>
+      </div>
+      <div className="cell-sub" style={{ marginTop: 6, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <input
+            type="checkbox"
+            checked={useLlm}
+            onChange={(e) => { setUseLlm(e.target.checked); if (!e.target.checked) setConfirmExt(false) }}
+          />
+          Use active LLM
+        </label>
+        {useLlm && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <input type="checkbox" checked={confirmExt} onChange={(e) => setConfirmExt(e.target.checked)} />
+            Confirm sending 30 sample lines to external LLM
+          </label>
+        )}
       </div>
       {error && <div className="aif-err">{error}</div>}
       {msg && <div className="rv-chain ev-ok">{msg}</div>}
@@ -617,6 +644,305 @@ export function ParserDraftPanel({ caseId, onApplied }) {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+const CANONICAL_ORDER = [
+  'ts', 'srcip', 'dstip', 'dstport', 'username', 'action', 'verdict',
+  'hostname', 'program', 'app', 'category', 'bytes_sent',
+]
+
+/** Universal Ingest: review, confirm, correct, ask-AI, or reject an `inferred` mapping (U8-U15). */
+export function InferredMappingPanel({ caseId, manifest, canEdit, onUpdated }) {
+  const items = (manifest?.members?.length
+    ? manifest.members
+        .filter((m) => (m.mapping?.basis || m.mapping?.method) === 'inferred')
+        .map((m) => ({ member: m.name, mapping: m.mapping }))
+    : ((manifest?.mapping?.basis || manifest?.mapping?.method) === 'inferred'
+        ? [{ member: null, mapping: manifest.mapping }]
+        : []))
+
+  if (!items.length) return null
+
+  return (
+    <>
+      {items.map(({ member, mapping }) => (
+        <InferredItemCard
+          key={member || 'single'}
+          caseId={caseId}
+          member={member}
+          mapping={mapping}
+          canEdit={canEdit}
+          onUpdated={onUpdated}
+        />
+      ))}
+    </>
+  )
+}
+
+function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
+  const initFields = mapping.inferred_profile?.field_map || mapping.fields || {}
+  const [editedMap, setEditedMap] = useState(() => {
+    const out = {}
+    for (const k of CANONICAL_ORDER) {
+      const v = initFields[k]
+      out[k] = Array.isArray(v) ? v.join(', ') : (v || '')
+    }
+    return out
+  })
+  const [editing, setEditing] = useState(false)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
+  const [confirmExt, setConfirmExt] = useState(false)
+  const [aiResult, setAiResult] = useState(null)
+
+  const conf = mapping.inferred_confidence || {}
+  const ev = mapping.inferred_evidence || {}
+  const low = mapping.low_candidates || {}
+  const near = mapping.near_match
+  const templates = mapping.templates || []
+  const header = mapping.header || []
+  const canCorrect = mapping.kind && ['csv', 'json', 'kv', 'xml'].includes(mapping.kind)
+
+  async function doConfirm() {
+    setBusy('confirm'); setError(''); setMsg('')
+    try {
+      await confirmInferredMapping(caseId, { member, saveForCustomer: true })
+      setMsg('Mapping confirmed and saved for this customer.')
+      onUpdated?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function doCorrect() {
+    setBusy('correct'); setError(''); setMsg('')
+    try {
+      const field_map = {}
+      for (const k of CANONICAL_ORDER) {
+        const raw = (editedMap[k] || '').trim()
+        if (!raw) continue
+        const parts = raw.split(',').map((s) => s.trim()).filter(Boolean)
+        field_map[k] = parts.length > 1 ? parts : parts[0]
+      }
+      const base = mapping.inferred_profile || { name: mapping.name, kind: mapping.kind }
+      await correctInferredMapping(caseId, {
+        member,
+        profile: { ...base, field_map },
+        saveForCustomer: true,
+      })
+      setMsg('Corrected mapping saved; re-processing started.')
+      setEditing(false)
+      onUpdated?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function doApplyNear() {
+    if (!near?.profile_id) return
+    setBusy('near'); setError(''); setMsg('')
+    try {
+      await correctInferredMapping(caseId, { member, profileId: near.profile_id })
+      setMsg(`Applied customer profile "${near.name}"; re-processing started.`)
+      onUpdated?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function doReject() {
+    setBusy('reject'); setError(''); setMsg('')
+    try {
+      await rejectInferredMapping(caseId, { member, reason: 'Analyst rejected inferred mapping' })
+      setMsg('Inferred mapping rejected; file kept as evidence without findings.')
+      onUpdated?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function doAskAi() {
+    setBusy('ai'); setError(''); setMsg('')
+    try {
+      const res = await askAiInferredMapping(caseId, { member, confirmExternalLlm: confirmExt })
+      setAiResult(res)
+      if (res.accepted && Object.keys(res.accepted).length) {
+        setEditedMap((prev) => {
+          const next = { ...prev }
+          for (const [k, info] of Object.entries(res.accepted)) next[k] = info.column
+          return next
+        })
+        setEditing(true)
+      }
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const mappedEntries = CANONICAL_ORDER.filter((k) => initFields[k] != null)
+  const lowEntries = Object.entries(low).filter(([, list]) => Array.isArray(list) && list.length > 0)
+
+  return (
+    <div className="panel aif-panel">
+      <div className="aif-head">
+        <div>
+          <strong>
+            Inferred mapping awaiting confirmation{member ? ` — ${member}` : ''}
+          </strong>
+          <div className="cell-sub">
+            Structure: {(mapping.structure || mapping.kind || 'unknown').toUpperCase()}
+            {mapping.log_class ? ` · class: ${mapping.log_class}` : ''}
+            {' · '}Admiralty grade D until confirmed · Reports & exports blocked
+          </div>
+        </div>
+      </div>
+
+      {error && <div className="aif-err">{error}</div>}
+      {msg && <div className="rv-chain ev-ok">{msg}</div>}
+
+      {near && canEdit && (
+        <div className="map-note" style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <span>
+            Looks like existing customer profile <strong>{near.name}</strong> ({Math.round((near.similarity || 0) * 100)}% column match).
+          </span>
+          <button type="button" className="secondary" disabled={!!busy} onClick={doApplyNear}>
+            {busy === 'near' ? 'Applying...' : 'Use this profile'}
+          </button>
+        </div>
+      )}
+
+      <div className="aif-body">
+        <div className="table-wrap">
+          <table className="tbl">
+            <thead>
+              <tr><th>Canonical field</th><th>Source column(s)</th><th>Confidence</th><th>Sample values</th></tr>
+            </thead>
+            <tbody>
+              {mappedEntries.map((k) => {
+                const col = Array.isArray(initFields[k]) ? initFields[k].join(' -> ') : initFields[k]
+                const samples = ev[k]?.samples || []
+                return (
+                  <tr key={k}>
+                    <td className="mono">{k}</td>
+                    <td className="mono">{col}</td>
+                    <td><span className="aif-pill">{conf[k] || 'medium'}</span></td>
+                    <td className="cell-sub">{samples.slice(0, 3).join(', ') || '—'}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {lowEntries.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <div className="cell-sub"><strong>Unmapped / low-confidence candidates (never guessed):</strong></div>
+            {lowEntries.map(([field, cands]) => (
+              <div className="cell-sub" key={field}>
+                <span className="mono">{field}</span>:{' '}
+                {cands.map((c) => `${c.column} (${c.reason}${c.samples?.length ? `: ${c.samples.slice(0, 2).join(', ')}` : ''})`).join('; ')}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {templates.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <div className="cell-sub"><strong>Top mined free-text templates ({templates.length}):</strong></div>
+            {templates.slice(0, 5).map((t, i) => (
+              <div className="cell-sub mono" key={i}>{t.count}x: {t.template}</div>
+            ))}
+          </div>
+        )}
+
+        {editing && canCorrect && (
+          <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border)', borderRadius: 6 }}>
+            <div className="cell-sub" style={{ marginBottom: 6 }}>
+              <strong>Edit column mapping</strong> (comma-separate multiple columns for coalesce order)
+              {header.length > 0 && <> · Available: <span className="mono">{header.slice(0, 25).join(', ')}</span></>}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8 }}>
+              {CANONICAL_ORDER.map((k) => (
+                <label key={k} className="cell-sub" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span className="mono">{k}</span>
+                  <input
+                    type="text"
+                    value={editedMap[k] || ''}
+                    onChange={(e) => setEditedMap((p) => ({ ...p, [k]: e.target.value }))}
+                    placeholder="column name"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {aiResult && (
+          <div className="map-note" style={{ marginTop: 8 }}>
+            <strong>AI disambiguation ({aiResult.ai_status}{aiResult.model ? ` · ${aiResult.model}` : ''}):</strong>{' '}
+            {Object.keys(aiResult.accepted || {}).length
+              ? `Suggested (medium): ${Object.entries(aiResult.accepted).map(([k, v]) => `${k} <- ${v.column}`).join(', ')}`
+              : aiResult.ai_meta?.reason || 'No additional fields passed value verification.'}
+            {(aiResult.dropped || []).length > 0 && (
+              <div className="map-sub">
+                Dropped by value/safety check: {aiResult.dropped.map((d) => `${d.field}<-${d.column} (${d.reason})`).join('; ')}
+              </div>
+            )}
+          </div>
+        )}
+
+        {canEdit && (
+          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="aif-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="rv-btn rv-accept" disabled={!!busy} onClick={doConfirm}>
+                {busy === 'confirm' ? 'Confirming...' : 'Confirm mapping'}
+              </button>
+              {canCorrect && !editing && (
+                <button type="button" className="secondary" disabled={!!busy} onClick={() => setEditing(true)}>
+                  Correct columns
+                </button>
+              )}
+              {editing && (
+                <>
+                  <button type="button" className="rv-btn rv-accept" disabled={!!busy} onClick={doCorrect}>
+                    {busy === 'correct' ? 'Saving...' : 'Save correction & Re-process'}
+                  </button>
+                  <button type="button" className="secondary" disabled={!!busy} onClick={() => setEditing(false)}>
+                    Cancel edit
+                  </button>
+                </>
+              )}
+              <button type="button" className="rv-btn rv-reject" disabled={!!busy} onClick={doReject}>
+                {busy === 'reject' ? 'Rejecting...' : 'Reject (keep as evidence)'}
+              </button>
+            </div>
+            {!member && canCorrect && (
+              <div className="cell-sub" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <input type="checkbox" checked={confirmExt} onChange={(e) => setConfirmExt(e.target.checked)} />
+                  Confirm sending up to 20 sample values per ambiguous column to the active external LLM
+                </label>
+                <button type="button" className="secondary" disabled={!!busy || !confirmExt} onClick={doAskAi}>
+                  {busy === 'ai' ? 'Asking AI...' : 'Ask AI on ambiguous fields'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

@@ -29,8 +29,9 @@ CHUNK = 1024 * 1024
 # ticket, a screenshot, a nested zip) is skipped and listed, not decoded as
 # garbage lines.
 # .xml and .evtx: Windows event logs (winevent.py) - read, or identified and
-# kept, like any other log.
-_LOG_EXTS = {".csv", ".json", ".jsonl", ".ndjson", ".log", ".txt", ".xml", ".evtx", ""}
+# kept, like any other log. .tsv/.cef/.leef/.syslog: universal ingest formats.
+_LOG_EXTS = {".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".log", ".txt", ".xml", ".evtx",
+             ".cef", ".leef", ".syslog", ""}
 
 
 def detect(filename: str) -> tuple[str, str | None]:

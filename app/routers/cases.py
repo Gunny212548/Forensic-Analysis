@@ -117,6 +117,9 @@ def get_attack_layer(case_id: str):
     # would hand on findings the tool itself no longer stands behind.
     if manifest.get("status") != "ready":
         raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
+    from ..services.ingest import universal
+    if universal.has_inferred(manifest):
+        raise HTTPException(409, "Column mapping is inferred and not confirmed yet - confirm or reject before exporting")
     return JSONResponse(
         attack_layer.build(case_id, manifest),
         headers={"Content-Disposition": f'attachment; filename="{case_id}-attack-layer.json"'},
@@ -132,6 +135,9 @@ def get_stix(case_id: str):
         raise HTTPException(404, "Evidence not found")
     if manifest.get("status") != "ready":
         raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
+    from ..services.ingest import universal
+    if universal.has_inferred(manifest):
+        raise HTTPException(409, "Column mapping is inferred and not confirmed yet - confirm or reject before exporting")
     bundle = stix_export.build(case_id, manifest, case_views.findings_view(case_id, manifest),
                                case_views.created_at(case_id, manifest))
     return JSONResponse(
@@ -149,6 +155,9 @@ def get_veris(case_id: str):
         raise HTTPException(404, "Evidence not found")
     if manifest.get("status") != "ready":
         raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
+    from ..services.ingest import universal
+    if universal.has_inferred(manifest):
+        raise HTTPException(409, "Column mapping is inferred and not confirmed yet - confirm or reject before exporting")
     record = veris.build(case_id, manifest, case_views.findings_view(case_id, manifest))
     if record is None:
         raise HTTPException(409, "No high or critical finding - there is no incident to classify")
@@ -455,9 +464,13 @@ def get_case_findings(case_id: str):
         "classifications": lifecycle.CLASSIFICATIONS,
         "assignees": [{"email": u["email"], "name": u.get("name") or u["email"], "role": u.get("role")}
                       for u in _case_workers()],
-        # FR-5.6: the export gate reads exactly this - nothing may be left
-        # Unreviewed when a final report is produced.
-        "ready_for_report": counts.get(review.UNREVIEWED, 0) == 0 and bool(findings),
+        # FR-5.6 + universal_ingest.md U8: nothing may be left Unreviewed and no item may
+        # remain with an unconfirmed `inferred` mapping when a final report is produced.
+        "ready_for_report": (
+            counts.get(review.UNREVIEWED, 0) == 0
+            and bool(findings)
+            and not __import__("app.services.ingest.universal", fromlist=["has_inferred"]).has_inferred(manifest)
+        ),
         "reason_codes": review.REASON_CODES,
         # The Attack timeline's stages: ATT&CK's Enterprise tactics, in its order.
         "tactic_order": [{"id": t, "ta": ta, "name": n} for t, ta, n in rule_meta.TACTIC_ORDER],

@@ -60,11 +60,14 @@ def feeds() -> list[dict]:
 
 def record(mappings: list[dict], time_applied: list[dict]) -> dict:
     """The `method` block of a `processed` custody line."""
+    from . import universal
     return {
         "app_code_sha256": code_digest(),
         "rules_sha256": rules_digest(),
         "rules": len(rules.RULES),
         "profiles": sorted({m.get("profile") or m.get("method") or "none" for m in mappings}),
+        "bases": sorted({universal.item_basis(m) for m in mappings}),
+        "ai_assisted": any(bool(m.get("ai_assisted")) for m in mappings),
         "intel_feeds": feeds(),
         "duckdb": duckdb.__version__,
         "time_applied": time_applied,

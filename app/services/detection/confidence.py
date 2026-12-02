@@ -107,15 +107,26 @@ def reliability(mapping: dict | None, evidence: dict | None,
                 last_check: str | None) -> tuple[str, list[str]]:
     """`last_check` is the action of the latest integrity check in the
     custody log (verified / unverified / integrity_failed), if any."""
+    from ..ingest import universal
     if last_check == "integrity_failed":
         return "E", ["the preserved file failed its last integrity check"]
     if not mapping:
         return "F", ["no record of how this file's columns were read (processed before that was kept)"]
     method = mapping.get("method")
-    if method == "heuristic":
-        return "D", ["columns were guessed from their names, not mapped from documentation"]
-    if method == "unrecognised":
-        return "F", ["no documented log format was recognised in this file"]
+    basis = universal.item_basis(mapping)
+    if method == "heuristic" or basis == universal.BASIS_INFERRED:
+        return "D", ["columns were inferred automatically and have not been confirmed by an analyst"]
+    if method in ("unrecognised", "no_reader") or basis == universal.BASIS_UNREADABLE:
+        return "F", ["no readable log format was recognised in this file"]
+    if basis == universal.BASIS_CONFIRMED or method == "custom_profile":
+        why = ["read with an analyst-confirmed customer profile"]
+        if not evidence or not evidence.get("sha256"):
+            why.append("no acquisition digest - the file cannot be shown to be the one handed over")
+        elif evidence.get("retroactive"):
+            why.append("integrity attested only since the digest was recorded retroactively")
+        else:
+            why.append("digest recorded at acquisition and verified")
+        return "C", why
     why = []
     grade = "B"
     if mapping.get("heuristic_fields"):
@@ -139,6 +150,7 @@ def annotate(manifest: dict, custody_entries: list[dict], findings: list[dict],
     """Add the Admiralty rating to each collapsed finding in place.
     `entity_members` maps an entity to the indexes of the zip members it
     appears in (empty for a single-file case)."""
+    from ..ingest import universal
     checks = [e["action"] for e in custody_entries
               if e.get("action") in ("verified", "unverified", "integrity_failed")]
     last_check = checks[-1] if checks else None
@@ -153,8 +165,15 @@ def annotate(manifest: dict, custody_entries: list[dict], findings: list[dict],
         grade, c_why = f.get("credibility", 3), list(f.get("credibility_reasons") or [])
         entity = f.get("srcip") or f.get("username")
         seen_in = entity_members.get(entity) or set()
-        if grade <= 3 and len(seen_in) >= 2:
-            names = [members[i]["name"] for i in sorted(seen_in) if i < len(members)]
+        # An unconfirmed `inferred` zip member must never promote another source's finding
+        # to Credibility 1 ("Confirmed by other sources") (universal_ingest.md U8).
+        reliable_seen = [
+            i for i in sorted(seen_in)
+            if i < len(members)
+            and universal.item_basis(members[i].get("mapping")) != universal.BASIS_INFERRED
+        ]
+        if grade <= 3 and len(reliable_seen) >= 2 and universal.item_basis(mapping) != universal.BASIS_INFERRED:
+            names = [members[i]["name"] for i in reliable_seen]
             grade, c_why = 1, [f"{entity} also appears in another log source of this case: "
                                + ", ".join(names)]
 

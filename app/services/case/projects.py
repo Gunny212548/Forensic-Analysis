@@ -23,6 +23,7 @@ the same node in every case of one customer (one network).
 from . import case_delete, case_views, overview
 from ..detection import rule_meta
 from ..findings import review
+from ..ingest import universal
 from ..store import custody, hashchain, storage
 from . import graph_queries, tracking
 from ..detection.severity import level_of
@@ -46,7 +47,7 @@ def _facts(manifests: list[dict]) -> dict:
     """What the project's cases hold: cases, processed, suggestions and those not
     decided, the worst not decided, and the cases that are not processed."""
     out = {"cases": len(manifests), "ready": 0, "reviewable": 0, "unreviewed": 0,
-           "open_max_lvl": None, "not_ready": []}
+           "open_max_lvl": None, "not_ready": [], "inferred": universal.inferred_in_task(manifests)}
     for m in manifests:
         if m.get("status") == "ready":
             out["ready"] += 1
@@ -74,7 +75,8 @@ def summary(company_id: str) -> list[dict]:
                                                "closed_at", "closed_by")},
                      "status": storage.project_status(p),
                      "cases": f["cases"], "ready": f["ready"], "reviewable": f["reviewable"],
-                     "unreviewed": f["unreviewed"], "highest": level_of(f["open_max_lvl"]),
+                     "unreviewed": f["unreviewed"], "inferred_count": len(f.get("inferred") or []),
+                     "highest": level_of(f["open_max_lvl"]),
                      "can_close": _close_blocker(f) is None, "close_blocker": _close_blocker(f),
                      # The Tasks page's columns (2026-11-23): what the investigation asks, and when
                      # anything last happened to it - its newest upload, or its own creation.
@@ -98,11 +100,16 @@ def summary_all() -> list[dict]:
 
 
 def _close_blocker(f: dict) -> str | None:
-    """Why the project cannot close now, or None (Q110)."""
+    """Why the project cannot close now, or None (Q110 + universal_ingest.md U8)."""
     if f["not_ready"]:
         n = len(f["not_ready"])
         return f"{n} {'evidence item is' if n == 1 else 'evidence items are'} not processed ({f['not_ready'][0]['file']}, " \
                f"{f['not_ready'][0]['status']}) - wait, re-process or delete {'it' if n == 1 else 'them'}"
+    inferred = f.get("inferred") or []
+    if inferred:
+        n = len(inferred)
+        return (f"{n} {'evidence item has' if n == 1 else 'evidence items have'} an unconfirmed inferred mapping "
+                f"({inferred[0]}) - confirm or reject before closing")
     if f["unreviewed"]:
         n = f["unreviewed"]
         return f"{n} {'suggestion is' if n == 1 else 'suggestions are'} not decided"
@@ -283,7 +290,9 @@ def timeline(company_id: str, project_id: str) -> dict:
     timeline, project-wide - and how many suggestions are still not decided. Empty while
     any is: a suggestion not decided is not proven either way (the user, 2026-10-28)."""
     rows, undecided, cases, events = [], 0, [], []
-    for m in _analysed(company_id, project_id):
+    analysed = _analysed(company_id, project_id)
+    inferred = universal.inferred_in_task(analysed)
+    for m in analysed:
         found = case_views.findings_view(m["case_id"], m, assign_ids=False)
         undecided += sum(1 for f in found if f["review"]["status"] == review.UNREVIEWED)
         mine = [{**f, "case_id": m["case_id"], "case_file": m.get("original_filename")}
@@ -292,12 +301,13 @@ def timeline(company_id: str, project_id: str) -> dict:
         rows += mine
         # The events the analyst confirmed while following a lead (attack_tracking.md AT-D7).
         events += tracking.confirmed_events(m["case_id"], m)
-    if undecided:
+    if undecided or inferred:
         rows, events = [], []
     # ts_first is zone-stamped text, so it sorts as written; a group with no time goes last.
     rows.sort(key=lambda f: (f.get("ts_first") or "\uffff", f["case_id"], f["key"]))
     events.sort(key=lambda e: (e.get("ts") or "\uffff", e["case_id"], e["row_id"]))
     return {"findings": rows, "events": events, "undecided": undecided, "cases": cases,
+            "inferred_blocked": inferred,
             "tactic_order": [{"id": t, "ta": ta, "name": n} for t, ta, n in rule_meta.TACTIC_ORDER]}
 
 
@@ -313,11 +323,13 @@ def graph(company_id: str, project_id: str) -> dict:
     node_actions: dict[str, dict[str, dict]] = {}  # node_id -> rid -> merged host action
     risk: dict[str, dict] = {}
     cases = _analysed(company_id, project_id)
+    inferred = universal.inferred_in_task(cases)
     decisions = {m["case_id"]: case_views.decided(m["case_id"]) for m in cases}
     undecided = sum(n for _, n in decisions.values())
     confirmed = sum(len(keys) for keys, _ in decisions.values())
-    if undecided:
-        return {"graph": {"nodes": [], "edges": []}, "risk": {}, "undecided": undecided, "confirmed": confirmed}
+    if undecided or inferred:
+        return {"graph": {"nodes": [], "edges": []}, "risk": {}, "undecided": undecided,
+                "confirmed": confirmed, "inferred_blocked": inferred}
     # Cross-case IP <-> host ties + per-host log coverage in one attached DuckDB pass so
     # firewall and host logs converge on the same node and missing host logs are flagged as gaps.
     ties, host_cov = tracking.task_graph_context([m["case_id"] for m in cases])
