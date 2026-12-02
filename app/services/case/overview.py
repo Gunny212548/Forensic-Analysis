@@ -232,12 +232,17 @@ def attention_reason(mapping: dict | None) -> str | None:
     as the Ingest step's Files read (Mapping.jsx needsAttention); change both."""
     if not mapping:
         return None
+    from ..ingest import universal
     method = mapping.get("method")
+    basis = universal.item_basis(mapping)
+    if basis == universal.BASIS_INFERRED or method == "inferred":
+        return "mapping inferred - confirm before reporting"
     if method == "no_reader":
         return "no reader - kept, not analysed"
     if method == "unrecognised":
         return "not recognised - not analysed"
-    if method != "documented" and not mapping.get("line_profiles"):
+    if basis not in (universal.BASIS_DOCUMENTED, universal.BASIS_OBSERVED, universal.BASIS_CONFIRMED) \
+            and method != "documented" and not mapping.get("line_profiles"):
         return "columns guessed"
     if mapping.get("heuristic_fields"):
         return "columns guessed"
@@ -734,7 +739,7 @@ def task_stage(row: dict) -> str:
         return "closed"
     if not row.get("cases"):
         return "no-evidence"
-    if (row.get("ready") or 0) < row["cases"]:
+    if (row.get("ready") or 0) < row["cases"] or (row.get("inferred_count") or 0) > 0:
         return "evidence"
     if row.get("unreviewed"):
         return "deciding"

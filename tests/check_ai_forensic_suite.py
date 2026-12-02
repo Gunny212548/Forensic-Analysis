@@ -437,7 +437,20 @@ try:
 except ValueError:
     check("custom_profiles rejects nested-quantifier ReDoS regex", True)
 
-# Upload an unrecognized custom JSON-lines app log (initially 0 rows, method=unrecognised)
+# Upload an unstructured plain text note -> stays unreadable with 0 rows (universal_ingest.md UI-D1)
+p_note = scratch / "unstructured-note.log"
+p_note.write_text("Plain prose note.\nNot a log file.\nNothing structured here.\n", encoding="utf-8")
+cid_note = storage.create_case("unstructured-note.log", "log", p_note.stat().st_size,
+                               company_id=co_a, company_name="Alpha Corp", project=pj)["case_id"]
+raw_note = storage.raw_path(cid_note, "log")
+shutil.copy(p_note, raw_note)
+pipeline.process_case(cid_note, raw_note, "log")
+m_note = storage.load_manifest(cid_note)
+check("unstructured plain prose stays unreadable with 0 rows",
+      m_note["status"] == "ready" and m_note["total_rows"] == 0
+      and m_note["mapping"]["basis"] == "unreadable")
+
+# Upload a structured custom JSON-lines app log (auto-inferred under universal_ingest.md UI-D1)
 custom_lines = [
     json.dumps({"event_time": f"2026-10-15T03:1{i}:00+07:00", "client_ip": "198.51.100.88",
                 "server_ip": "10.0.5.5", "dest_port": "8443", "actor": "svc.api",
@@ -452,9 +465,9 @@ raw_cust = storage.raw_path(cid_cust, "log")
 shutil.copy(p_cust, raw_cust)
 pipeline.process_case(cid_cust, raw_cust, "log")
 m_before = storage.load_manifest(cid_cust)
-check("unrecognized custom log initially kept with 0 rows (nothing guessed, gotcha #53)",
-      m_before["status"] == "ready" and m_before["total_rows"] == 0
-      and m_before["mapping"]["method"] == "unrecognised")
+check("structured unknown custom log auto-inferred with 6 rows and basis=inferred (UI-D1)",
+      m_before["status"] == "ready" and m_before["total_rows"] == 6
+      and m_before["mapping"]["basis"] == "inferred")
 
 # Draft profile + 1,000-line dry-run via stand-in LLM
 try:

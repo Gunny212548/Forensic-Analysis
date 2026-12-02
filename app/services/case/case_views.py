@@ -11,8 +11,8 @@ from . import investigation
 from ..ai import triage
 from ..detection import areas, confidence, rule_meta
 from ..findings import finding_ids, lifecycle, related, review
-from ..ingest import provenance
-from ..store import custody, db
+from ..ingest import provenance, universal
+from ..store import custody, db, storage
 from ..findings import finding_queries
 from . import graph_queries
 
@@ -99,6 +99,8 @@ def ingest_warnings(manifest: dict) -> list[str]:
         if p.get("rows_without_time"):
             out.append(f"{p['item']}: {p['rows_without_time']:,} events carry no time - they fall "
                        "on no day and in no rule's window")
+    for item in universal.inferred_items(manifest):
+        out.append(f"{item}: column mapping was inferred automatically - confirm or correct before reporting")
     return out
 
 
@@ -121,12 +123,18 @@ def findings_view(case_id: str, manifest: dict, assign_ids: bool = True) -> list
     flow = lifecycle.state(case_id)
     # FD-YYYY-nnnn for the findings that enter the workflow (finding_ids.py),
     # and the other findings of the same attack chain (related.py).
-    ids = finding_ids.ensure(case_id, manifest, findings) if assign_ids else finding_ids.lookup(case_id)
+    # Suppressed while ANY item is `inferred` (universal_ingest.md U8) so Reject
+    # never leaves permanently burned IDs in ids.jsonl.
+    has_inf = universal.has_inferred(manifest)
+    ids = finding_ids.ensure(case_id, manifest, findings) if (assign_ids and not has_inf) else finding_ids.lookup(case_id)
     chains = related.chains(finding_queries.finding_edges(case_id))
     ai = triage.load(case_id)
     ai_items, ai_failed = ai.get("items") or {}, ai.get("failed") or {}
+    members = manifest.get("members") or []
     for f in findings:
         f["fd"] = ids.get(f["key"])
+        mem = confidence._member_of(f.get("sample_row_id"), members)
+        f["mapping_basis"] = universal.item_basis(mem.get("mapping") if mem else manifest.get("mapping"))
         rel = chains.get(f["key"])
         f["related"] = rel["related"] if rel else []
         f["related_count"] = rel["related_count"] if rel else 0
@@ -173,24 +181,28 @@ def decided(case_id: str) -> tuple[list[str], int]:
 def attack_path(case_id: str) -> dict:
     """The attack graph and risk ranking of the confirmed groups - empty while a
     suggestion is not decided (the user, 2026-10-28: the path waits for every
-    decision), with how many are left."""
+    decision) or while any item's mapping is still `inferred` (U8)."""
+    manifest = storage.load_manifest(case_id)
     confirmed, undecided = decided(case_id)
-    if undecided:
+    if undecided or universal.has_inferred(manifest):
         return {"graph": {"nodes": [], "edges": []}, "risk": graph_queries.risk_scores(case_id, keys=[]),
-                "undecided": undecided, "confirmed": len(confirmed)}
+                "undecided": undecided, "confirmed": len(confirmed),
+                "inferred_blocked": universal.has_inferred(manifest)}
     events = review.attack_events(case_id)
     return {"graph": graph_queries.build_graph(case_id, keys=confirmed, events=events),
             "risk": graph_queries.risk_scores(case_id, keys=confirmed),
-            "undecided": 0, "confirmed": len(confirmed)}
+            "undecided": 0, "confirmed": len(confirmed), "inferred_blocked": False}
 
 
 def edge_story(case_id: str, src: str, dst: str) -> dict:
     """What happened on one edge of the attack path, by kind of event (graph_queries.edge_events) - of the
     confirmed groups only, as the graph is drawn. `undecided` while a suggestion is not
     decided, and nothing then (the path waits for every decision)."""
+    manifest = storage.load_manifest(case_id)
     confirmed, undecided = decided(case_id)
-    if undecided:
-        return {"undecided": undecided, "total": 0, "summary": []}
+    if undecided or universal.has_inferred(manifest):
+        return {"undecided": undecided, "total": 0, "summary": [],
+                "inferred_blocked": universal.has_inferred(manifest)}
     return {"undecided": 0, "from": src, "to": dst,
             **graph_queries.edge_events(case_id, src, dst, keys=confirmed, events=review.attack_events(case_id))}
 

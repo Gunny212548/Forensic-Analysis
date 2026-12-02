@@ -192,3 +192,130 @@ def draft_for_case(case_id: str, raw_file: Path, use_llm: bool = True) -> dict:
         "dry_run": result,
         "ai_meta": ai_meta,
     }
+
+
+_DISAMBIGUATE_SYSTEM = (
+    "You are a forensic log schema analyst. Given ONLY a list of already-mapped fields and a small "
+    "set of ambiguous/unmapped columns (with at most 20 sample values each), suggest which canonical "
+    "field each ambiguous column represents ONLY when clearly supported. Leave uncertain fields out. "
+    "Allowed canonical fields: ts, srcip, dstip, dstport, username, program, hostname, action, "
+    "verdict, app, category, bytes_sent. Reply with JSON matching the schema."
+)
+
+_DISAMBIGUATE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "suggestions": {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+        },
+        "rationale": {"type": "string"},
+    },
+    "required": ["suggestions", "rationale"],
+}
+
+
+def disambiguate_ambiguous(case_id: str, raw_file: Path, mapping: dict, *, max_samples: int = 20) -> dict:
+    """Bounded AI helper for Universal Ingest Step 6 (universal_ingest.md U13-U15).
+
+    Sends ONLY header/keys + <= 20 sample values per ambiguous/unmapped candidate column
+    (never raw log lines). Every AI suggestion is checked by `infer.validate_ai_suggestion()`
+    and capped at `medium` confidence; the evidence item stays `inferred` (`ai_assisted=True`).
+    """
+    from ..ingest import infer, sniff
+
+    sniffed = sniff.sniff(raw_file)
+    records = sniffed.get("records") or []
+    if not records:
+        raise ValueError("no structured records available for field disambiguation")
+
+    current_map = dict(mapping.get("fields") or {})
+    mapped_cols = set()
+    for v in current_map.values():
+        if isinstance(v, str):
+            mapped_cols.add(v)
+        elif isinstance(v, list):
+            mapped_cols.update(v)
+
+    all_cols = list(dict.fromkeys(k for r in records for k in r if k))
+    low = mapping.get("low_candidates") or {}
+    ambiguous_cols = list(dict.fromkeys(
+        [c["column"] for cands in low.values() for c in cands if isinstance(c, dict) and c.get("column")]
+        + [c for c in all_cols if c not in mapped_cols]
+    ))[:30]
+
+    candidate_samples: dict[str, list[str]] = {}
+    for col in ambiguous_cols:
+        vals = list(dict.fromkeys(
+            str(r.get(col)).strip()[:120]
+            for r in records
+            if r.get(col) is not None and str(r.get(col)).strip() not in ("", "-", "null", "None", "N/A")
+        ))[:max_samples]
+        if vals:
+            candidate_samples[col] = vals
+
+    if not candidate_samples:
+        return {
+            "case_id": case_id,
+            "ai_status": "skipped",
+            "accepted": {},
+            "dropped": [],
+            "suggested_field_map": current_map,
+            "ai_meta": {"status": "skipped", "reason": "no ambiguous columns to disambiguate"},
+        }
+
+    prompt_payload = {
+        "already_mapped": current_map,
+        "ambiguous_columns": candidate_samples,
+    }
+    parsed, ai_meta = json_call.call_json(
+        _DISAMBIGUATE_SYSTEM,
+        "Disambiguate only the unmapped/ambiguous columns:\n" + json.dumps(prompt_payload, ensure_ascii=False),
+        _DISAMBIGUATE_SCHEMA,
+        max_tokens=600,
+    )
+    if parsed is None:
+        return {
+            "case_id": case_id,
+            "ai_status": ai_meta.get("status", "off"),
+            "accepted": {},
+            "dropped": [],
+            "suggested_field_map": current_map,
+            "ai_meta": ai_meta,
+        }
+
+    raw_sugg = parsed.get("suggestions") or {}
+    accepted: dict[str, dict] = {}
+    dropped: list[dict] = []
+    merged_map = dict(current_map)
+    has_user = ("username" in merged_map) or ("username" in raw_sugg and raw_sugg.get("username") in all_cols)
+
+    for canon, col in raw_sugg.items():
+        if not isinstance(col, str) or col not in all_cols:
+            dropped.append({"field": canon, "column": str(col), "reason": "column not present in file"})
+            continue
+        if canon in current_map:
+            dropped.append({"field": canon, "column": col, "reason": "field already mapped deterministically"})
+            continue
+        ok, why = infer.validate_ai_suggestion(records, canon, col, has_username=has_user)
+        if not ok:
+            dropped.append({"field": canon, "column": col, "reason": f"failed value/safety check: {why}"})
+            continue
+        # U14: AI can raise a field to `medium` at most, never `high`.
+        accepted[canon] = {"column": col, "confidence": "medium", "evidence": why}
+        merged_map[canon] = col
+
+    return {
+        "case_id": case_id,
+        "ai_status": "ok",
+        "ai_assisted": True,
+        "model": ai_meta.get("model"),
+        "rationale": str(parsed.get("rationale") or "")[:400],
+        "columns_sent": len(candidate_samples),
+        "max_samples_per_column": max_samples,
+        "accepted": accepted,
+        "dropped": dropped,
+        "suggested_field_map": merged_map,
+        "ai_meta": ai_meta,
+    }

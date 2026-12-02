@@ -276,9 +276,16 @@ def _attack_path(case_id: str) -> dict:
             "graph": p["graph"], "ranking": p["risk"]}
 
 
+def _require_confirmed_mapping(m: dict) -> None:
+    from .services.ingest import universal
+    if universal.has_inferred(m):
+        raise ToolError("Column mapping is inferred and not confirmed yet - confirm or reject before reading confirmed outputs.")
+
+
 def tool_get_risk_ranking(args: dict) -> dict:
     m = _case(args.get("case_id"))
     _ready(m)
+    _require_confirmed_mapping(m)
     p = _attack_path(m["case_id"])
     return {"case_id": m["case_id"], "method": "sum over rules of level weight x (1 + ln rows); "
             "an ordering, not a probability (docs/STANDARDS.md)",
@@ -289,6 +296,7 @@ def tool_get_risk_ranking(args: dict) -> dict:
 def tool_get_attack_graph(args: dict) -> dict:
     m = _case(args.get("case_id"))
     _ready(m)
+    _require_confirmed_mapping(m)
     p = _attack_path(m["case_id"])
     return {"case_id": m["case_id"], "source": "derived in SQL from findings, not by a model",
             "confirmed": p["confirmed"], "undecided": p["undecided"], "scope": p["scope"],
@@ -305,6 +313,7 @@ def tool_get_veris(args: dict) -> dict:
     from .services.case.case_views import findings_view as _findings_view
     m = _case(args.get("case_id"))
     _ready(m)
+    _require_confirmed_mapping(m)
     record = veris.build(m["case_id"], m, _findings_view(m["case_id"], m, assign_ids=False))
     return {"case_id": m["case_id"], "veris": record,
             "note": None if record else "No high or critical finding - no incident record."}
@@ -379,6 +388,7 @@ def tool_list_confirmed(args: dict) -> dict:
     from .services.case.case_views import findings_view as _findings_view
     m = _case(args.get("case_id"))
     _ready(m)
+    _require_confirmed_mapping(m)
     findings = _findings_view(m["case_id"], m, assign_ids=False)
     status = lambda f: (f.get("review") or {}).get("status")  # noqa: E731
     confirmed = [f for f in findings if status(f) in (review.ACCEPTED, review.MODIFIED)]

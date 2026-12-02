@@ -289,6 +289,41 @@ function One({ mapping, name }) {
     )
   }
 
+  if (mapping.basis === 'confirmed' || mapping.method === 'custom_profile') {
+    return (
+      <>
+        {identity}
+        <div className="map-note">
+          {label}Read with analyst-confirmed customer profile: <strong>{mapping.name}</strong>
+          {mapping.fingerprint_matched ? ' (matched automatically by structure fingerprint)' : ''}.
+          {(mapping.notes || []).map((n) => (
+            <div className="map-sub" key={n}>{n}</div>
+          ))}
+        </div>
+        {notes}
+      </>
+    )
+  }
+
+  if (mapping.basis === 'inferred' || mapping.method === 'inferred') {
+    return (
+      <>
+        {identity}
+        <div className="map-note map-warn">
+          {label}
+          <strong>Inferred mapping (awaiting confirmation):</strong> {mapping.name}
+          {mapping.log_class ? ` · class: ${mapping.log_class}` : ''}. Generic detection rules ran
+          automatically, but reports and exports stay blocked until an analyst confirms or rejects
+          this mapping.
+          {(mapping.notes || []).map((n) => (
+            <div className="map-sub" key={n}>{n}</div>
+          ))}
+        </div>
+        {notes}
+      </>
+    )
+  }
+
   if (mapping.method === 'documented') {
     // Cases processed before IAI-92 may still carry a guessed field.
     const guessed = mapping.heuristic_fields || []
@@ -344,6 +379,11 @@ function One({ mapping, name }) {
  *  not be read. Exactly the cases One() draws as a warning. */
 export function needsAttention(m) {
   if (!m) return false
+  if (m.basis === 'inferred' || m.method === 'inferred') return true
+  if (m.basis === 'confirmed' || m.method === 'custom_profile') {
+    if (m.json && (m.json.unparseable || m.json.broken_at_byte != null)) return true
+    return !!(m.coverage && (m.coverage.not_loaded > 0 || m.coverage.time_unparsed > 0))
+  }
   if (m.method !== 'documented' && !m.line_profiles) return true // no reader, unrecognised, guessed
   if ((m.heuristic_fields || []).length || (m.missing_fields || []).length) return true
   if (m.json && (m.json.unparseable || m.json.broken_at_byte != null)) return true

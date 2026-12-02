@@ -617,14 +617,78 @@ export async function runCopilotInvestigate(companyId, projectId, start, { maxSt
   )
 }
 
-export async function draftParserProfile(caseId, { useLlm = true, profile = null } = {}) {
+export async function draftParserProfile(caseId, { useLlm = false, confirmExternalLlm = false, profile = null } = {}) {
   return jsonOrThrow(
     await fetch(`/api/cases/${encodeURIComponent(caseId)}/parser/draft`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(profile ? { profile } : { use_llm: useLlm }),
+      body: JSON.stringify(
+        profile ? { profile } : { use_llm: useLlm, confirm_external_llm: confirmExternalLlm },
+      ),
     }),
     'Could not draft parser profile',
+  )
+}
+
+export async function confirmInferredMapping(caseId, { member = null, name = null, saveForCustomer = true } = {}) {
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/mapping/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ member, name, save_for_customer: saveForCustomer }),
+    }),
+    'Could not confirm inferred mapping',
+  )
+}
+
+export async function correctInferredMapping(caseId, { member = null, profile = null, profileId = null, saveForCustomer = true } = {}) {
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/mapping/correct`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ member, profile, profile_id: profileId, save_for_customer: saveForCustomer }),
+    }),
+    'Could not update mapping',
+  )
+}
+
+export async function rejectInferredMapping(caseId, { member = null, reason = '' } = {}) {
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/mapping/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ member, reason }),
+    }),
+    'Could not reject inferred mapping',
+  )
+}
+
+export async function askAiInferredMapping(caseId, { member = null, confirmExternalLlm = false } = {}) {
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/mapping/ask-ai`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ member, confirm_external_llm: confirmExternalLlm }),
+    }),
+    'Could not ask AI to disambiguate fields',
+  )
+}
+
+export async function listCustomerProfiles(companyId, { includeRevoked = false } = {}) {
+  const q = includeRevoked ? '?include_revoked=true' : ''
+  return jsonOrThrow(
+    await fetch(`/api/companies/${encodeURIComponent(companyId)}/custom-profiles${q}`),
+    'Could not load customer profiles',
+  )
+}
+
+export async function revokeCustomerProfile(companyId, profileId, reason = '') {
+  const q = reason ? `?reason=${encodeURIComponent(reason)}` : ''
+  return jsonOrThrow(
+    await fetch(`/api/companies/${encodeURIComponent(companyId)}/custom-profiles/${encodeURIComponent(profileId)}${q}`, {
+      method: 'DELETE',
+    }),
+    'Could not revoke customer profile',
   )
 }
 

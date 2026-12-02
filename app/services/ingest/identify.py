@@ -201,7 +201,8 @@ def _json(path: Path) -> dict:
     windows = _windows_json(path)
     if windows:
         return windows
-    head = [r for r in islice(parsers.iter_rows(path, "json"), JSON_RECORDS) if "_raw" not in r]
+    head = [r for r in islice(parsers.iter_json(path, max_bytes=SAMPLE_BYTES), JSON_RECORDS)
+            if "_raw" not in r]
     if not head:
         return _result(UNRECOGNISED, None, None, "no JSON record could be read")
     keys = list(dict.fromkeys(k for r in head for k in r))

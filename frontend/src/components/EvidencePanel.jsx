@@ -10,7 +10,7 @@ import Reprocess, { Method } from './Reprocess.jsx'
 import { Detection, Lines, Periods, Sigma } from './Period.jsx'
 import Veris from './Veris.jsx'
 import DeleteCase from './DeleteCase.jsx'
-import { ParserDraftPanel } from './AiForensicPanels.jsx'
+import { InferredMappingPanel, ParserDraftPanel } from './AiForensicPanels.jsx'
 import { useAccess } from '../permissions.js'
 
 // While a file is processed the panel polls its manifest.
@@ -102,8 +102,17 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
                   <div className="ing-body"><MappingNote manifest={manifest} /></div>
                 </Section>
               )}
+              {ready && (
+                <InferredMappingPanel
+                  caseId={caseId}
+                  manifest={manifest}
+                  canEdit={can('case:reprocess')}
+                  onUpdated={() => { reload(); onChanged?.() }}
+                />
+              )}
               {ready && manifest.file_kind !== 'zip'
                 && (manifest.mapping?.method === 'unrecognised' || manifest.mapping?.method === 'no_reader')
+                && manifest.mapping?.basis !== 'inferred'
                 && can('case:reprocess') && (
                 <ParserDraftPanel caseId={caseId} onApplied={() => { reload(); onChanged?.() }} />
               )}

@@ -20,6 +20,7 @@ and only a standard that was read is relied on).
 
 from . import case_views
 from ..findings import review
+from ..ingest import universal
 from ..store import custody
 
 DONE, ACTIVE, BLOCKED, NOT_STARTED, OPTIONAL = "done", "active", "blocked", "not_started", "optional"
@@ -90,7 +91,8 @@ def build(case_id: str, manifest: dict) -> dict:
         _attack_events(findings, unreviewed, steps["attack-events"])
         _attack_timeline(findings, unreviewed, confirmed, steps["attack-timeline"])
         _attack_path(findings, unreviewed, confirmed, steps["attack-path"])
-        _report(findings, unreviewed, steps["report"], manifest)
+        _report(findings, unreviewed, steps["report"], manifest,
+                inferred=universal.inferred_items(manifest))
 
     ordered = [steps[i] for i in STEP_IDS]
     recommended = next((s["id"] for s in ordered if s["state"] in (ACTIVE, BLOCKED, NOT_STARTED)),
@@ -114,20 +116,38 @@ def logsource_label(found: dict) -> str:
 def _ingest(case_id: str, manifest: dict, step: dict) -> None:
     status = manifest.get("status")
     found = identified(manifest)
-    read = [f for f in found if f["status"] == "supported"]
-    if status == "ready" and found and not read:
-        # Kept as evidence, not analysed (Q8): say what it is, or that it is nothing known.
+    items = universal.manifest_items(manifest)
+    inferred = universal.inferred_items(manifest)
+    read_items = [
+        (name, mp) for name, mp in items
+        if universal.item_basis(mp) in (
+            universal.BASIS_DOCUMENTED, universal.BASIS_OBSERVED,
+            universal.BASIS_CONFIRMED, universal.BASIS_INFERRED,
+        )
+    ]
+    read_supported = [f for f in found if f["status"] == "supported"]
+    if status == "ready" and found and not read_supported and not read_items:
+        # Kept as evidence, not analysed (unreadable / rejected): say what it is, or that it is nothing known.
         f = found[0]
         what = (f"Identified as {f['name']} ({logsource_label(f)}) - no reader for it yet"
                 if f["status"] == "no_reader" else "Not a log format this tool can identify")
         step.update(state=BLOCKED, reason=f"{what}; the file is kept as evidence and was not analysed")
     elif status == "ready":
         problem = custody.problem(case_id)
-        names = ", ".join(dict.fromkeys(f["name"] for f in read))
-        skipped = len(found) - len(read)
+        names = ", ".join(dict.fromkeys(
+            (mp.get("name") or (mp.get("logsource") or {}).get("name") or "")
+            for _, mp in read_items if (mp.get("name") or (mp.get("logsource") or {}).get("name"))
+        ))
+        skipped = max(0, len(items) - len(read_items))
         prefix = (f"{names} - " if names else "") + (f"{skipped} file(s) not analysed - " if skipped else "")
         if problem:
             step.update(state=BLOCKED, reason=f"Evidence cannot be relied on: {problem}")
+        elif inferred:
+            step.update(
+                state=ACTIVE,
+                reason=f"{prefix}{manifest.get('total_rows', 0):,} events read with inferred mapping - "
+                       f"confirm or correct ({inferred[0]}) before reporting",
+            )
         elif not manifest.get("evidence"):
             step.update(state=DONE, reason=f"{prefix}processed; no acquisition digest was recorded for this file")
         else:
@@ -194,9 +214,13 @@ def _attack_path(findings: list[dict], unreviewed: list[dict], confirmed: list[d
         step.update(state=DONE, reason="No attack event was confirmed - there is no path to draw")
 
 
-def _report(findings: list[dict], unreviewed: list[dict], step: dict, manifest: dict | None = None) -> None:
+def _report(findings: list[dict], unreviewed: list[dict], step: dict,
+            manifest: dict | None = None, *, inferred: list[str] | None = None) -> None:
     step.update(total=len(findings), remaining=len(unreviewed))
-    if not findings:
+    if inferred:
+        more = f" (+{len(inferred) - 1} more)" if len(inferred) > 1 else ""
+        step.update(state=BLOCKED, reason=f"Gate closed: inferred mapping not confirmed ({inferred[0]}{more})")
+    elif not findings:
         step.update(state=ACTIVE, reason="No findings - nothing to report beyond the exports")
     elif unreviewed:
         step.update(state=BLOCKED, reason=f"Gate closed: {len(unreviewed)} "
@@ -250,7 +274,8 @@ def build_task(company_id: str, project_id: str) -> dict:
         _attack_timeline(findings, unreviewed, confirmed, steps["attack-timeline"], events)
         _attack_path(findings, unreviewed, confirmed, steps["attack-path"], events)
         _report(findings, unreviewed, steps["report"],
-                {"company_id": company_id, "project_id": project_id})
+                {"company_id": company_id, "project_id": project_id},
+                inferred=universal.inferred_in_task(manifests))
 
     ordered = [steps[i] for i in TASK_STEP_IDS]
     # A task with no evidence yet, or with a file still being read, opens on its Cases.

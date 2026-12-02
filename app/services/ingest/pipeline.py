@@ -27,7 +27,7 @@ from pathlib import Path
 
 from ... import config
 from . import (archive, checkpoint_le, custom_profiles, decode, identify, logsources, parsers, period, products,
-    provenance, repro, winevent)
+    provenance, repro, universal, winevent)
 from ..detection import intel, profiles, rules, severity, sigma
 from ..findings import finding_ids
 from ..store import custody, db, storage
@@ -386,7 +386,8 @@ def _next_row_id(con) -> int:
 
 # Canonical mapped field -> the raw_events column it lands in.
 _FIELD_COLUMN = {"ts": "ts", "srcip": "srcip", "dstip": "dstip", "dstport": "dstport",
-                 "username": "username", "verdict": "verdict", "app": "app", "risk": "risk",
+                 "username": "username", "program": "program", "hostname": "hostname",
+                 "action": "action", "verdict": "verdict", "app": "app", "risk": "risk",
                  "bytes_sent": "bytes_sent", "category": "category", "auth_status": "action"}
 
 
@@ -429,27 +430,28 @@ def _file_notes(mapping: dict, encoding: str | None, read_as: str | None, found:
 
 
 def _ingest_file(con, case_id: str, path: Path, kind: str, start: int,
-                 report=_noop, expected_bytes: int | None = None) -> tuple[int, bool, dict]:
+                 report=_noop, expected_bytes: int | None = None,
+                 member: str | None = None) -> tuple[int, bool, dict]:
     """Decode one file into raw_events with row ids from `start`.
     `report(fraction, estimated)` gets this file's progress (FR-2.5).
     Returns (rows added, truncated, how its columns were mapped - logsources.py)."""
-    # What the file is, decided before a row is read (identify.py, IAI-92). A
-    # file that is not a documented format this tool reads is kept as evidence
-    # and not analysed - nothing is guessed from it.
+    # What the file is, decided before a row is read (identify.py, IAI-92).
+    # Supported built-in profiles run unchanged (exact parity); anything else enters
+    # Universal Ingest (docs/specs/universal_ingest.md Rev 2: confirmed customer
+    # fingerprint -> ECS/CEF/LEEF -> streaming envelope -> hardened inference v2 -> unreadable).
     found = identify.identify(path, kind)
     read_as = found.get("read_as")
     if read_as:
         kind = read_as
     if found["status"] != identify.SUPPORTED:
-        custom = custom_profiles.for_case(case_id)
-        if custom is not None:
-            added, truncated, mapping = custom_profiles.ingest(con, path, start, custom, report)
-            _file_notes(mapping, parsers.detect_encoding(path), f"custom:{custom['kind']}", found)
+        added, truncated, mapping = universal.resolve_and_ingest(
+            con, case_id, path, kind, start, found, report, member=member,
+        )
+        if added > 0:
+            _file_notes(mapping, parsers.detect_encoding(path), mapping.get("read_as"),
+                        mapping.get("logsource") or found)
             return _coverage(con, start, added, mapping), truncated, mapping
-        report(1.0)
-        return 0, False, {"method": found["status"], "profile": None, "name": found["name"],
-                          "fields": {}, "heuristic_fields": [], "docs": [], "notes": [],
-                          "logsource": found}
+        return 0, False, mapping
     if found.get("profile") in _WIN_CONTAINERS:
         # Windows event XML (W1), Splunk's WinEventLog text (W3) or Winlogbeat /
         # NXLog JSON (W4): timeline rows and the native win_events rows.
@@ -717,7 +719,8 @@ def _ingest_zip(con, case_id: str, path: Path, report=_noop) -> tuple[bool, list
             start = _next_row_id(con)
             added, cut, mapping = _ingest_file(
                 con, case_id, tmp, m.kind, start,
-                report=lambda f, est=False, base=base, width=width: report(base + f * width, est))
+                report=lambda f, est=False, base=base, width=width: report(base + f * width, est),
+                member=m.name)
             truncated = truncated or cut
         finally:
             tmp.unlink(missing_ok=True)
@@ -920,14 +923,15 @@ def process_case(case_id: str, path: Path, kind: str) -> None:
         con = None
 
         total_rows, flagged = db.counts(case_id)
+        case_has_inferred = universal.has_inferred(extra)
         # An id for every finding that enters the workflow (finding_ids.py) -
-        # before the case reads `ready`, so nothing that waits for `ready` finds
-        # it half-done. A failure here is not the case's failure: the ids are
-        # handed out again on first read.
-        try:
-            finding_ids.ensure(case_id)
-        except Exception:  # noqa: BLE001
-            log.exception("case %s: could not assign finding ids", case_id)
+        # suppressed while any item is `inferred` (universal_ingest.md U8) so rejecting
+        # an inferred mapping never burns permanent FD-YYYY-nnnn entries in ids.jsonl.
+        if not case_has_inferred:
+            try:
+                finding_ids.ensure(case_id)
+            except Exception:  # noqa: BLE001
+                log.exception("case %s: could not assign finding ids", case_id)
         storage.update_case(
             case_id,
             status="ready",
@@ -952,12 +956,13 @@ def process_case(case_id: str, path: Path, kind: str) -> None:
         mappings = [m.get("mapping") or {} for m in extra.get("members") or []] or [extra.get("mapping") or {}]
         custody.record(case_id, "processed", "system", rows=total_rows, flagged=flagged,
                        rules=matched, method=repro.record(mappings, time_applied))
-        log.info("case %s ready: %s rows, %s flagged", case_id, total_rows, flagged)
-        # The AI reviews every suggestion, after the case is ready (docs/specs/ai_review_coverage.md
-        # C-D1 / C-D2, Q101 - it was before, Q78): one review at a time in the background, the
-        # count on the manifest's `ai_review`; never fails the case.
+        log.info("case %s ready: %s rows, %s flagged%s", case_id, total_rows, flagged,
+                 " (inferred - awaiting confirmation)" if case_has_inferred else "")
+        # The AI reviews every suggestion, after the case is ready (docs/specs/ai_review_coverage.md).
+        # Suppressed while ANY item is `inferred` (universal_ingest.md U8 / UI-D2 / gotcha #93):
+        # no unconfirmed customer log data leaves this PC automatically.
         from ..ai import triage
-        if flagged:
+        if flagged and not case_has_inferred:
             triage.enqueue(case_id)
         else:
             triage.path(case_id).unlink(missing_ok=True)
