@@ -13,42 +13,78 @@ directory; anything with an IP per line, or a CSV with an IP column, is
 picked up by intel.load_indicators().
 """
 
+import io
+import os
 import sys
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.detection import intel  # noqa: E402
 
+# Keyless public threat-intel feeds (all 4 IOC types: IP, domain, URL, hash).
 FEEDS = {
-    # abuse.ch Feodo Tracker - botnet C2 servers, with malware family.
+    # abuse.ch Feodo Tracker - botnet C2 servers, with malware family (still public).
     "feodo_c2.csv": "https://feodotracker.abuse.ch/downloads/ipblocklist.csv",
-    # abuse.ch ThreatFox - recent ip:port, domain, and hash IOCs, malware family + confidence.
-    "threatfox.csv": "https://threatfox.abuse.ch/export/csv/ip-port/recent/",
-    "threatfox_domains.csv": "https://threatfox.abuse.ch/export/csv/domains/recent/",
-    # abuse.ch URLhaus - recent malware distribution URLs.
-    "urlhaus_recent.csv": "https://urlhaus.abuse.ch/downloads/csv_recent/",
-    # abuse.ch MalwareBazaar - recent malware sample hashes (SHA256 / MD5).
-    "malwarebazaar_recent.csv": "https://bazaar.abuse.ch/export/csv/recent/",
     # blocklist.de - hosts seen attacking (SSH brute force, mail, web).
     "blocklist_de.txt": "https://lists.blocklist.de/lists/all.txt",
     # CINS Army - poor-reputation addresses.
     "cins_badguys.txt": "https://cinsscore.com/list/ci-badguys.txt",
     # Tor exit nodes - not malicious, but material context for an analyst.
     "tor_exit.txt": "https://check.torproject.org/torbulkexitlist",
+    # DigitalSide Threat-Intel (GitHub mirror) - malware IPs, domains, and payload URLs.
+    "digitalside_ips.txt": "https://raw.githubusercontent.com/davidonzo/Threat-Intel/master/lists/latestips.txt",
+    "digitalside_domains.txt": "https://raw.githubusercontent.com/davidonzo/Threat-Intel/master/lists/latestdomains.txt",
+    "digitalside_urls.txt": "https://raw.githubusercontent.com/davidonzo/Threat-Intel/master/lists/latesturls.txt",
+    # Phishing Army - high-confidence phishing domains (R3007).
+    "phishing_army_domains.txt": "https://phishing.army/download/phishing_army_blocklist.txt",
+    # OpenPhish community feed - active phishing URLs (R3009).
+    "openphish_urls.txt": "https://openphish.com/feed.txt",
+    # Botvrij.eu MISP feed - malware SHA-256 hashes (R3008).
+    "botvrij_sha256.txt": "https://www.botvrij.eu/data/ioclist.sha256.raw",
+}
+
+# abuse.ch shut down keyless CSV exports (HTTP 410 Gone); supply a free personal
+# Auth-Key from https://auth.abuse.ch/ via ABUSECH_AUTH_KEY to enable these.
+ABUSECH_FEEDS = {
+    "threatfox.csv": "https://threatfox-api.abuse.ch/v2/files/exports/{key}/full.csv.zip",
+    "urlhaus_recent.csv": "https://urlhaus-api.abuse.ch/v2/files/exports/{key}/recent.csv",
+    "malwarebazaar_recent.csv": "https://mb-api.abuse.ch/v2/files/exports/{key}/recent.csv",
 }
 
 TIMEOUT = 45
+MAX_ZIP_EXTRACT_BYTES = 200 * 1024 * 1024  # 200 MB cap against zip bombs
+
+
+def _extract_csv_from_zip(raw: bytes) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        for info in zf.infolist():
+            if info.is_dir() or not info.filename.lower().endswith(".csv"):
+                continue
+            if info.file_size > MAX_ZIP_EXTRACT_BYTES:
+                raise ValueError(f"zip member {info.filename} exceeds 200 MB cap")
+            return zf.read(info)
+    raise ValueError("no .csv member found in zip archive")
 
 
 def main() -> int:
     target = intel.intel_dir()
     target.mkdir(parents=True, exist_ok=True)
 
+    auth_key = os.environ.get("ABUSECH_AUTH_KEY", "").strip()
+    active_feeds: dict[str, str] = dict(FEEDS)
+    if auth_key:
+        for name, tmpl in ABUSECH_FEEDS.items():
+            active_feeds[name] = tmpl.format(key=auth_key)
+    else:
+        print("  NOTE ABUSECH_AUTH_KEY not set: skipping ThreatFox/URLhaus/MalwareBazaar "
+              "(get a free key at https://auth.abuse.ch/)")
+
     ok = failed = 0
-    for name, url in FEEDS.items():
+    for name, url in active_feeds.items():
         path = target / name
         try:
             request = urllib.request.Request(
@@ -56,9 +92,17 @@ def main() -> int:
             )
             with urllib.request.urlopen(request, timeout=TIMEOUT) as resp:
                 body = resp.read()
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            if url.lower().endswith(".zip"):
+                body = _extract_csv_from_zip(body)
+        except (urllib.error.URLError, OSError, TimeoutError, zipfile.BadZipFile, ValueError) as exc:
+            msg = str(exc).replace(auth_key, "***") if auth_key else str(exc)
             kept = " (keeping existing file)" if path.exists() else ""
-            print(f"  SKIP {name}: {exc}{kept}")
+            print(f"  SKIP {name}: {msg}{kept}")
+            failed += 1
+            continue
+        if not body.strip():
+            kept = " (keeping existing file)" if path.exists() else ""
+            print(f"  SKIP {name}: empty response{kept}")
             failed += 1
             continue
         path.write_bytes(body)
