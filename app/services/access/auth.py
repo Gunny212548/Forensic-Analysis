@@ -102,6 +102,10 @@ def save_users(users: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(sorted(users.values(), key=lambda u: u["email"]),
                               ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
     os.replace(tmp, path)
 
 

@@ -268,14 +268,21 @@ def _work() -> None:
             _queue.task_done()
 
 
+_WORKER_ENV_ALLOW = (
+    "PATH", "PATHEXT", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR",
+    "LANG", "LC_ALL", "TZ", "PYTHONUTF8", "SIGMA_RULES", "SIGMA_GENERIC_RULES",
+)
+
+
 def _subprocess_env() -> dict[str, str]:
-    env = dict(os.environ)
+    """Strict allowlist environment for isolated ingest workers: never passes
+    SESSION_SECRET, GOOGLE_CLIENT_SECRET, AUTH_DIR, or ABUSECH_AUTH_KEY."""
+    env = {k: os.environ[k] for k in _WORKER_ENV_ALLOW if k in os.environ}
     env["DATA_DIR"] = str(config.DATA_DIR)
-    env["AUTH_DIR"] = str(config.AUTH_DIR)
     env["MAX_ROWS"] = str(config.MAX_ROWS)
     env["DUCKDB_MEMORY_LIMIT"] = str(config.DUCKDB_MEMORY_LIMIT)
     env["DUCKDB_THREADS"] = str(config.DUCKDB_THREADS)
-    env["TRIAGE_ENABLED"] = "1" if config.TRIAGE_ENABLED else "0"
+    env["TRIAGE_ENABLED"] = "0"
     env["FORENSIC_WORKER_SUBPROCESS"] = "1"
     return env
 
@@ -313,6 +320,8 @@ def _subprocess_runner(case_id: str, path: Path, kind: str) -> None:
         return
     if rc != 0:
         tail = (err or "").strip()[-1000:]
+        if tail:
+            log.error("worker subprocess %s exited %s: %s", case_id, rc, tail)
         manifest = storage.load_manifest(case_id) or {}
         if manifest.get("status") != "failed":
             hint = " (likely out-of-memory kill)" if rc in (-9, 137) else ""
@@ -320,7 +329,7 @@ def _subprocess_runner(case_id: str, path: Path, kind: str) -> None:
                 case_id,
                 status="failed",
                 progress=None,
-                error=f"Worker subprocess exited with code {rc}{hint}" + (f": {tail}" if tail else ""),
+                error=f"Worker subprocess exited with code {rc}{hint} - check server logs for details",
             )
         return
 

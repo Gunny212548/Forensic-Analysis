@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ... import config
+from . import filelock
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -254,11 +255,15 @@ def list_manifests(company_id: str | None = None) -> list[dict]:
 
 def update_case(case_id: str, **fields) -> None:
     with _case_lock(case_id):
-        manifest = load_manifest(case_id)
-        if manifest is None:
+        path = manifest_path(case_id)
+        if path.parent.parent.name == _UNOWNED:
             return
-        manifest.update(fields)
-        save_manifest(manifest)
+        with filelock.lock(path):
+            manifest = load_manifest(case_id)
+            if manifest is None:
+                return
+            manifest.update(fields)
+            save_manifest(manifest)
 
 
 def update_status(case_id: str, status: str) -> None:
@@ -471,6 +476,7 @@ def case_files(store: Path, case_id: str) -> list[Path]:
     what deleting it removes (case_delete.py, tools/prune_cases.py)."""
     found = [
         store / "cases" / f"{case_id}.json",
+        store / "cases" / f"{case_id}.json.lock",
         store / "db" / f"{case_id}.duckdb",
         store / "db" / f"{case_id}.duckdb.wal",
         # The AI narrative and its job sidecar - retired on 2026-11-23 (gotcha #86); a case
@@ -480,7 +486,9 @@ def case_files(store: Path, case_id: str) -> list[Path]:
         # The AI's review of each suggestion (triage.py).
         store / "analysis" / f"{case_id}.triage.json",
         store / "review" / f"{case_id}.jsonl",
+        store / "review" / f"{case_id}.jsonl.lock",
         store / "custody" / f"{case_id}.jsonl",
+        store / "custody" / f"{case_id}.jsonl.lock",
         store / "jobs" / f"{case_id}.json",
     ]
     found += list((store / "raw").glob(f"{case_id}.*"))

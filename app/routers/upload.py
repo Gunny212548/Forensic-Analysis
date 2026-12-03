@@ -167,10 +167,10 @@ def upload_log(
         with open(dest, "wb") as out:
             while chunk := file.file.read(CHUNK):
                 size += len(chunk)
+                if size > config.MAX_UPLOAD_BYTES:
+                    raise too_large
                 if counter:
                     counter.feed(chunk)
-                elif size > config.MAX_UPLOAD_BYTES:
-                    raise too_large
                 digest.update(chunk)
                 out.write(chunk)
         uncompressed = counter.finish() if counter else size

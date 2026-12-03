@@ -441,10 +441,11 @@ def _check_svg_css(text: str) -> None:
             raise BadInput("the attack path SVG refers to something outside itself - refused")
 
 
-def check_svg(data: bytes | None) -> None:
-    """An SVG goes into the Word file as it is: nothing in it may run or load."""
+def check_svg(data: bytes | None) -> bytes | None:
+    """Validate and re-serialize an SVG before embedding in Word: nothing in it may run,
+    animate, or load external resources. Returns clean serialized SVG bytes (or None)."""
     if not data:
-        return
+        return None
     if len(data) > IMAGE_MAX:
         raise BadInput("the attack path SVG is over 8 MB")
     low = data.lower()
@@ -452,7 +453,13 @@ def check_svg(data: bytes | None) -> None:
         if bad in low:
             raise BadInput(f"the attack path SVG holds {bad.decode()} - refused")
     from lxml import etree
-    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+    parser = etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        huge_tree=False,
+        remove_comments=True,
+    )
     try:
         root = etree.fromstring(data, parser=parser)
     except etree.XMLSyntaxError:
@@ -468,8 +475,12 @@ def check_svg(data: bytes | None) -> None:
         loc = el.tag.rsplit("}", 1)[-1].lower()
         if loc in _SVG_BAD_TAGS:
             raise BadInput(f"the attack path SVG holds <{loc}> - refused")
-        if loc == "style" and el.text:
-            _check_svg_css(el.text)
+        if loc in _SVG_ANIM_TAGS:
+            raise BadInput(f"the attack path SVG holds animated element <{loc}> - refused")
+        if loc == "style":
+            css_text = "".join(el.itertext())
+            if css_text:
+                _check_svg_css(css_text)
         for k, v in el.attrib.items():
             attr = k.rsplit("}", 1)[-1].lower()
             if attr.startswith("on"):
@@ -483,12 +494,9 @@ def check_svg(data: bytes | None) -> None:
             if attr in _SVG_URL_ATTRS:
                 if not val.startswith("#"):
                     raise BadInput("the attack path SVG refers to something outside itself - refused")
-            elif attr == "style" or "url(" in val.lower():
+            else:
                 _check_svg_css(val)
-            if loc in _SVG_ANIM_TAGS and attr == "attributename":
-                target_attr = val.rsplit(":", 1)[-1].lower()
-                if target_attr in _SVG_URL_ATTRS or target_attr.startswith("on"):
-                    raise BadInput("the attack path SVG holds animated script or external target - refused")
+    return etree.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 def _attach_svg(doc_bytes: bytes, png_sha: str, svg: bytes) -> bytes:
@@ -546,7 +554,7 @@ def make_draft(company_id: str, project_id: str, actor: dict, *, details: str = 
     if not g["open"]:
         raise NotReady("; ".join(g["reasons"]))
     check_png(png)
-    check_svg(svg)
+    svg = check_svg(svg)
     if svg and not png:
         raise BadInput("an SVG needs its PNG beside it (older Word and LibreOffice show the PNG)")
     skeleton = report_skeleton.current()

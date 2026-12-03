@@ -22,7 +22,7 @@ from pathlib import Path
 from ... import config
 from . import lifecycle
 from . import finding_queries
-from ..store import custody, filestamp, hashchain, storage
+from ..store import custody, filelock, filestamp, hashchain, storage
 
 _lock = threading.Lock()
 
@@ -97,8 +97,8 @@ def ensure(case_id: str, manifest: dict | None = None, findings: list[dict] | No
                     key=lambda f: (f.get("ts_min") is None, str(f.get("ts_min") or ""), f["key"]))
     if not wanted:
         return {}
-    with _lock:
-        path = _path(company_id)
+    path = _path(company_id)
+    with _lock, filelock.lock(path):
         existing = hashchain.entries(path)
         have = {e["finding_key"]: e["fd"] for e in existing
                 if e.get("case_id") == case_id and e.get("action") == "assigned"}
@@ -108,12 +108,14 @@ def ensure(case_id: str, manifest: dict | None = None, findings: list[dict] | No
             used = [int(e["fd"].rsplit("-", 1)[1]) for e in existing
                     if e.get("action") == "assigned" and e["fd"].startswith(f"FD-{year}-")]
             n = max(used, default=0)
+            to_add = []
             for f in missing:
                 n += 1
                 fd = f"FD-{year}-{n:04d}"
-                hashchain.append(path, {"action": "assigned", "fd": fd, "case_id": case_id,
-                                        "finding_key": f["key"]})
+                to_add.append({"action": "assigned", "fd": fd, "case_id": case_id,
+                               "finding_key": f["key"]})
                 have[f["key"]] = fd
+            hashchain.append_many(path, to_add)
         return {f["key"]: have[f["key"]] for f in wanted}
 
 

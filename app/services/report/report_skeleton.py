@@ -218,6 +218,8 @@ def check(data: bytes) -> tuple[list[str], set[str]]:
         return ["not a Word file (.docx)"], set()
     with z:
         infos = z.infolist()
+        if len(infos) > 500:
+            return ["archive has too many entries (over 500)"], set()
         names = {i.filename for i in infos}
         if "word/document.xml" not in names:
             return ["not a Word file (.docx): no word/document.xml"], set()
@@ -225,15 +227,20 @@ def check(data: bytes) -> tuple[list[str], set[str]]:
             return [f"uncompressed size exceeds {MAX_UNCOMPRESSED // (1024 * 1024)} MB"], set()
         parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
         remaining = MAX_UNCOMPRESSED
+        # Stream-count EVERY non-directory archive member against the shared uncompressed budget
+        # so spoofed headers or bombs in word/media/* or [Content_Types].xml cannot reach DocxTemplate.
         for info in sorted(infos, key=lambda i: i.filename):
-            n = info.filename
-            if not ((n.startswith("word/") and n.endswith(".xml")) or n.endswith(".rels")):
+            if info.is_dir():
                 continue
+            n = info.filename
+            inspect_xml = (n.startswith("word/") and n.endswith(".xml")) or n.endswith(".rels")
             try:
                 body = _read_limited(z, info, remaining)
             except ValueError as exc:
                 return [str(exc)], set()
             remaining -= len(body)
+            if not inspect_xml:
+                continue
             try:
                 root = etree.fromstring(body, parser=parser)
             except etree.XMLSyntaxError:

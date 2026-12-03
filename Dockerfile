@@ -54,7 +54,17 @@ COPY --from=sigma /out /opt/sigma
 # Feed refresh runs inside the container (it is the only part that needs
 # network access); analysis itself reads the downloaded files offline.
 COPY tools ./tools
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+
+# Dedicated non-root runtime user (UID/GID 10001); entrypoint drops all caps via setpriv.
+RUN groupadd --gid 10001 appuser \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin appuser \
+    && sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
+    && chmod 755 /usr/local/bin/docker-entrypoint.sh \
+    && mkdir -p /data /auth \
+    && chown -R 10001:10001 /data /auth
 
 EXPOSE 8000
 
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

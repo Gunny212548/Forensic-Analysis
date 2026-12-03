@@ -336,5 +336,7 @@ check("the customer deletion log is hash-chained and intact",
 check("a customer with that name later is a new customer",
       admin.post("/api/companies", json={"name": "Doomed Co"}).json()["company_id"] != did)
 
+from app.services.store import jobs as _jobs  # noqa: E402
+_jobs.wait_idle(15)
 print("\nAUTHZ OK" if not failures else f"\n{failures} FAILED")
 sys.exit(1 if failures else 0)

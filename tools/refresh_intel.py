@@ -64,9 +64,18 @@ def _extract_csv_from_zip(raw: bytes) -> bytes:
         for info in zf.infolist():
             if info.is_dir() or not info.filename.lower().endswith(".csv"):
                 continue
-            if info.file_size > MAX_ZIP_EXTRACT_BYTES:
-                raise ValueError(f"zip member {info.filename} exceeds 200 MB cap")
-            return zf.read(info)
+            chunks = []
+            total = 0
+            with zf.open(info) as member:
+                while True:
+                    piece = member.read(65536)
+                    if not piece:
+                        break
+                    total += len(piece)
+                    if total > MAX_ZIP_EXTRACT_BYTES:
+                        raise ValueError(f"zip member {info.filename} exceeds 200 MB cap")
+                    chunks.append(piece)
+            return b"".join(chunks)
     raise ValueError("no .csv member found in zip archive")
 
 

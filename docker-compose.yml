@@ -3,6 +3,8 @@ services:
     build: .
     hostname: forensic-analyzer
     restart: always
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "8091:8000"
     environment:

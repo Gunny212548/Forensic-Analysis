@@ -6,7 +6,10 @@ there - needs `confirm_remote` (409 without it, naming the host): customer log l
 the PC. No profile active is the AI off (`POST /api/llm/off`, M-D9).
 """
 
+import logging
 from fastapi import APIRouter, HTTPException, Request
+
+log = logging.getLogger("forensic.llm")
 from pydantic import BaseModel
 
 from ..services.access import authz
@@ -124,5 +127,8 @@ async def llm_models(body: Profile, request: Request):
         return {"models": await llm_settings.models(s)}
     except llm_settings.Refused as exc:
         raise _http(exc)
-    except Exception as exc:  # refused, unreachable, not JSON - the page shows it
-        raise HTTPException(502, f"{type(exc).__name__}: {exc}"[:300])
+    except llm_settings.EndpointError as exc:
+        raise HTTPException(502, str(exc)[:300])
+    except Exception as exc:  # unexpected internal error - log full detail server-side only
+        log.warning("LLM /models call failed: %s: %s", type(exc).__name__, exc)
+        raise HTTPException(502, f"Could not reach the model endpoint ({type(exc).__name__})")

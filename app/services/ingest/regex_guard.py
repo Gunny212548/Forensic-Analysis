@@ -15,7 +15,15 @@ def _has_wildcard(sub) -> bool:
     for op, av in sub:
         if op == _re_parser.ANY:
             return True
+        if op == _re_parser.IN:
+            # Broad negated/universal classes that also match whitespace (`[^\n]`, `[\s\S]`)
+            # act as wildcards, unlike `\S` (which stops cleanly on spaces).
+            cs = _repeat_char_sample([(op, av)])
+            if cs is not None and 0x20 in cs and len(cs) >= 90:
+                return True
         if op == _re_parser.SUBPATTERN and _has_wildcard(av[3]):
+            return True
+        if op == _re_parser.BRANCH and any(_has_wildcard(b) for b in av[1]):
             return True
     return False
 
@@ -107,6 +115,24 @@ def _unbounded_tail_charset(node) -> set[int] | None:
     return None
 
 
+def _is_nullable(node) -> bool:
+    """True when an AST node can match zero characters (e.g. `x?`, `x*`, `(?:x)?`, `^`, `$`)."""
+    op, av = node
+    if op == _re_parser.AT:
+        return True
+    if op in (_re_parser.MAX_REPEAT, _re_parser.MIN_REPEAT):
+        return av[0] == 0
+    if op == _re_parser.SUBPATTERN:
+        return all(_is_nullable(n) for n in av[3])
+    if op == _re_parser.BRANCH:
+        return any(all(_is_nullable(n) for n in b) for b in av[1])
+    return False
+
+
+MAX_UNBOUNDED_QUANTIFIERS = 12
+MAX_NESTED_REPEAT_PRODUCT = 16
+
+
 def check_regex_safe(pattern: str) -> re.Pattern:
     """Parse `pattern` via stdlib regex AST and reject ReDoS constructs; returns compiled regex."""
     if not pattern or not pattern.strip():
@@ -118,48 +144,57 @@ def check_regex_safe(pattern: str) -> re.Pattern:
     except re.error as exc:
         raise ValueError(f"invalid regex: {exc}") from exc
 
-    state = {"unbounded_wildcards": 0}
+    state = {"unbounded_wildcards": 0, "unbounded_total": 0}
 
-    def walk(nodes, in_var_repeat: bool, in_any_repeat: bool) -> None:
+    def walk(nodes, in_var_repeat: bool, in_any_repeat: bool, repeat_product: int = 1) -> None:
         prev_unbounded_cs: set[int] | None = None
         for node in nodes:
             op, av = node
             cur_cs = _unbounded_tail_charset(node)
             if cur_cs is not None and prev_unbounded_cs is not None and (cur_cs & prev_unbounded_cs):
                 raise ValueError("regex rejected by ReDoS guard (adjacent overlapping unbounded quantifiers)")
-            prev_unbounded_cs = cur_cs
+            if cur_cs is not None:
+                prev_unbounded_cs = cur_cs
+            elif not _is_nullable(node):
+                prev_unbounded_cs = None
             if op in (_re_parser.GROUPREF, _re_parser.GROUPREF_EXISTS):
                 raise ValueError("regex rejected by ReDoS guard (backreferences are forbidden)")
             if op in (_re_parser.ASSERT, _re_parser.ASSERT_NOT):
                 if in_any_repeat:
                     raise ValueError("regex rejected by ReDoS guard (lookaround inside repetition)")
-                walk(av[1], in_var_repeat, in_any_repeat)
+                walk(av[1], in_var_repeat, in_any_repeat, repeat_product)
             elif op == _re_parser.SUBPATTERN:
-                walk(av[3], in_var_repeat, in_any_repeat)
+                walk(av[3], in_var_repeat, in_any_repeat, repeat_product)
             elif op == _re_parser.BRANCH:
                 branches = av[1]
-                if in_var_repeat and len(branches) > 1 and not _prefixes_disjoint(_branch_fixed_prefixes(branches)):
+                if in_any_repeat and len(branches) > 1 and not _prefixes_disjoint(_branch_fixed_prefixes(branches)):
                     raise ValueError("regex rejected by ReDoS guard (overlapping alternation inside repetition)")
                 for br in branches:
-                    walk(br, in_var_repeat, in_any_repeat)
+                    walk(br, in_var_repeat, in_any_repeat, repeat_product)
             elif op in (_re_parser.MAX_REPEAT, _re_parser.MIN_REPEAT):
                 min_r, max_r, sub = av
                 is_unbounded = (max_r == _re_parser.MAXREPEAT)
-                is_exact_small = (min_r == max_r and max_r <= 8)
-                is_var = not is_exact_small
-                # Allow small exact fixed counts (e.g. `(?:\.\d{1,3}){3}`) only when outer is exact <= 8
-                # and inner is bounded <= 8. Any other nested repetition is rejected.
+                is_var = (min_r != max_r) or (max_r > 8)
                 if in_var_repeat and (is_var or max_r > 1):
                     raise ValueError("regex rejected by ReDoS guard (nested quantifier)")
                 if in_any_repeat and (is_unbounded or max_r > 8):
                     raise ValueError("regex rejected by ReDoS guard (unbounded quantifier inside repetition)")
-                if is_unbounded and _has_wildcard(sub):
-                    state["unbounded_wildcards"] += 1
-                    if state["unbounded_wildcards"] > 1:
-                        raise ValueError("regex rejected by ReDoS guard (multiple unbounded wildcards '.*'/'.+')")
-                walk(sub, in_var_repeat or is_var, True)
+                next_prod = repeat_product * (max_r if not is_unbounded else 1)
+                if in_any_repeat and next_prod > MAX_NESTED_REPEAT_PRODUCT:
+                    raise ValueError("regex rejected by ReDoS guard (nested repetition expansion too large)")
+                if in_any_repeat and min_r == 0 and max_r >= 1 and repeat_product > 4:
+                    raise ValueError("regex rejected by ReDoS guard (optional quantifier inside repetition)")
+                if is_unbounded:
+                    state["unbounded_total"] += 1
+                    if state["unbounded_total"] > MAX_UNBOUNDED_QUANTIFIERS:
+                        raise ValueError("regex rejected by ReDoS guard (too many unbounded quantifiers)")
+                    if _has_wildcard(sub):
+                        state["unbounded_wildcards"] += 1
+                        if state["unbounded_wildcards"] > 1:
+                            raise ValueError("regex rejected by ReDoS guard (multiple unbounded wildcards '.*'/'.+')")
+                walk(sub, in_var_repeat or is_var, True, next_prod)
 
-    walk(parsed, False, False)
+    walk(parsed, False, False, 1)
     try:
         return re.compile(pattern)
     except re.error as exc:
