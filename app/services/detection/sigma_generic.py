@@ -16,26 +16,21 @@ Design invariants (mirroring sigma.py S-D3..S-D14):
 from __future__ import annotations
 
 import functools
-import hashlib
-import json
 import os
 from pathlib import Path
 
+from . import sigma_common
+
 RULES_PATH = Path(os.environ.get("SIGMA_GENERIC_RULES", "/opt/sigma/generic_rules.json"))
-SUGGEST_LEVELS = ("high", "critical")
-SUGGEST_FOLDERS = ("rules", "rules-emerging-threats")
+SUGGEST_LEVELS = sigma_common.SUGGEST_LEVELS
+SUGGEST_FOLDERS = sigma_common.SUGGEST_FOLDERS
 
 # Twin SigmaHQ rules whose exact behaviour is already decided by in-house rules -> marks only.
 TWINS: dict[str, str] = {}
 LOCAL_FILTERS: dict[str, dict] = {}
 
-
-def _lit(s: str | None) -> str:
-    return "'" + (s or "").replace("'", "''") + "'"
-
-
-def _quoted(field: str) -> str:
-    return '"' + field.replace('"', '""') + '"'
+_lit = sigma_common.lit
+_quoted = sigma_common.quoted
 
 
 def _json_key(field: str) -> str:
@@ -204,12 +199,7 @@ REQUIRED_RAW_COLS = ("url", "domain", "http_method", "http_status", "user_agent"
 @functools.lru_cache(maxsize=1)
 def bundle() -> dict:
     """The converted non-Windows SigmaHQ rule set and its provenance; empty when absent."""
-    if not RULES_PATH.is_file():
-        return {"provenance": None, "rules": [], "sha256": None}
-    raw = RULES_PATH.read_bytes()
-    body = json.loads(raw)
-    body["sha256"] = hashlib.sha256(raw).hexdigest()
-    return body
+    return sigma_common.load_bundle(RULES_PATH)
 
 
 def runnable(r: dict) -> bool:
@@ -238,15 +228,12 @@ def _column(group: str, field: str) -> str:
 
 
 def condition(r: dict) -> str:
-    cond = " OR ".join(f"({c})" for c in r["conditions"])
-    local = LOCAL_FILTERS.get(r["id"])
-    return f"({cond}) AND NOT COALESCE({local['filter']}, FALSE)" if local else cond
+    return sigma_common.condition(r, LOCAL_FILTERS)
 
 
 def local_filter(r: dict) -> dict | None:
     """Our filter on a non-Windows SigmaHQ rule, if any (S-D14), matching sigma.local_filter schema."""
-    f = LOCAL_FILTERS.get(r.get("id"))
-    return {"what": f["what"], "why": f["why"]} if f else None
+    return sigma_common.local_filter(r, LOCAL_FILTERS)
 
 
 def group_table(group: str) -> str:
@@ -314,8 +301,7 @@ def logs_cte(r: dict, *, prepared: bool = False) -> str:
     )
 
 
-def author(r: dict) -> str:
-    return r.get("author") or "unknown author"
+author = sigma_common.author
 
 
 def finding_sql(r: dict, *, prepared: bool = False) -> str:

@@ -20,7 +20,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 from ... import config
-from . import case_views
+from . import case_views, customer_index
 from ..detection import areas, rule_meta, rules
 from . import findings_index
 from ..findings import finding_ids, lifecycle, review
@@ -84,6 +84,11 @@ def _case_facts(case_id: str) -> dict:
         hit = _cache.get(case_id)
         if hit and hit[0] == stamp:
             return hit[1]
+    persisted = customer_index.get(case_id, stamp)
+    if persisted is not None:
+        with _lock:
+            _cache[case_id] = (stamp, persisted)
+        return persisted
 
     techniques: dict[str, int] = {}
     # The days each log source's events fall on, for the evidence coverage: a day
@@ -224,6 +229,7 @@ def _case_facts(case_id: str) -> dict:
              "rules": by_rule, "rule_rejects": by_rule_reject, "tactics": tactics, "coverage": coverage}
     with _lock:
         _cache[case_id] = (stamp, facts)
+    customer_index.put(case_id, stamp, facts)
     return facts
 
 

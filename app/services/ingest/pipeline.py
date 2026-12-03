@@ -860,16 +860,21 @@ def _verify_evidence(case_id: str, path: Path) -> None:
 
 
 def process_case(case_id: str, path: Path, kind: str) -> None:
-    """Synchronous - callers run this in a worker thread."""
+    """Synchronous - callers run this in a worker thread or isolated worker subprocess."""
     storage.update_status(case_id, "processing")
     progress = Progress(case_id)
     progress.set("ingest", 0, force=True)
     con = None
+    t_total = time.perf_counter()
+    timings_ms: dict[str, int] = {}
     try:
+        t0 = time.perf_counter()
         _verify_evidence(case_id, path)
         db.drop(case_id)  # re-processing a case starts clean
         con = db.init(case_id)
+        timings_ms["verify"] = int((time.perf_counter() - t0) * 1000)
 
+        t0 = time.perf_counter()
         extra = {}
         if kind == "zip":
             truncated, members, skipped = _ingest_zip(con, case_id, path, progress.ingest)
@@ -882,10 +887,12 @@ def process_case(case_id: str, path: Path, kind: str) -> None:
             # documentation - or that they were guessed and need checking
             # (logsources.py).
             extra = {"mapping": mapping}
+        timings_ms["ingest"] = int((time.perf_counter() - t0) * 1000)
 
         # Declared source time zones and clock offsets (provenance.py, D10),
         # before anything reads a time: rules, windows and profiles all see the
         # corrected `ts`. `ts_raw` keeps the source text as written.
+        t0 = time.perf_counter()
         time_applied = _apply_declared_time(con, storage.load_manifest(case_id) or {}, extra)
 
         # Which product each row came from (D11), so a product's rules read
@@ -894,14 +901,18 @@ def process_case(case_id: str, path: Path, kind: str) -> None:
         items = _items(storage.load_manifest(case_id) or {}, extra)
         present = mark_products(con, items)
         periods = _periods(con, items)
+        timings_ms["time_and_products"] = int((time.perf_counter() - t0) * 1000)
 
         # Threat-intel indicators are loaded now that the traffic is known,
         # so only the ones this case can match are stored (see intel.fill).
+        t0 = time.perf_counter()
         progress.set("intel", INGEST_END, force=True)
         indicators = intel.fill(con)
         if indicators:
             log.info("case %s: %s threat-intel indicators apply", case_id, indicators)
+        timings_ms["intel"] = int((time.perf_counter() - t0) * 1000)
 
+        t0 = time.perf_counter()
         progress.set("rules", INTEL_END, force=True)
         # Where each line-drawing rule put its line on this evidence (lines.py).
         rule_lines: dict = {}
@@ -909,18 +920,28 @@ def process_case(case_id: str, path: Path, kind: str) -> None:
         matched = rules.apply_rules(
             con, on_rule=lambda i, n: progress.set("rules", INTEL_END + (97 - INTEL_END) * i / n),
             lines=rule_lines, failures=sigma_failed)
+        timings_ms["rules"] = int((time.perf_counter() - t0) * 1000)
+
         # SigmaHQ's other rules mark the events they match, and the case records which rule set
         # ran and what could not (docs/specs/sigma_windows.md S-D4, S-D9). Its high / critical rules
         # ran above, among the product rules.
+        t0 = time.perf_counter()
         sigma_record = sigma.apply_marks(con, on_rule=lambda i, n: progress.set("rules", 97 + 2 * i / n))
         if sigma_failed:
             sigma_record.setdefault("errors", []).extend(
                 {"rid": rid, "error": err} for rid, err in sorted(sigma_failed.items()))
+        timings_ms["sigma_marks"] = int((time.perf_counter() - t0) * 1000)
+
+        t0 = time.perf_counter()
         escalated = severity.escalate(con)
         sev_summary = severity.summary(con)
+        timings_ms["escalations"] = int((time.perf_counter() - t0) * 1000)
+
         # Behaviour profiles (layer C facts, profiles.py): after the rules,
         # because nothing in them is a finding and nothing below reads them.
+        t0 = time.perf_counter()
         profiles.build(con)
+        timings_ms["profiles"] = int((time.perf_counter() - t0) * 1000)
         # Flagged events by where the rule came from (S-D8): the in-house count stays comparable
         # with every case processed before SigmaHQ ran (tests/baseline.json).
         flagged_origin = dict(con.execute(
@@ -939,6 +960,7 @@ def process_case(case_id: str, path: Path, kind: str) -> None:
                 finding_ids.ensure(case_id)
             except Exception:  # noqa: BLE001
                 log.exception("case %s: could not assign finding ids", case_id)
+        timings_ms["total"] = int((time.perf_counter() - t_total) * 1000)
         storage.update_case(
             case_id,
             status="ready",
@@ -950,6 +972,7 @@ def process_case(case_id: str, path: Path, kind: str) -> None:
             escalations=escalated,
             error=None,
             progress={"stage": "done", "pct": 100, "estimated": False},
+            timings_ms=timings_ms,
             time_applied=time_applied,
             products=present,
             detection=products.matrix(present, rules.RULE_PRODUCT, rules.RULE_SUPERSEDED),
@@ -963,17 +986,26 @@ def process_case(case_id: str, path: Path, kind: str) -> None:
         mappings = [m.get("mapping") or {} for m in extra.get("members") or []] or [extra.get("mapping") or {}]
         custody.record(case_id, "processed", "system", rows=total_rows, flagged=flagged,
                        rules=matched, method=repro.record(mappings, time_applied))
-        log.info("case %s ready: %s rows, %s flagged%s", case_id, total_rows, flagged,
-                 " (inferred - awaiting confirmation)" if case_has_inferred else "")
+        # Warm the customer's persistent summary index so Overview / cross-case queries
+        # stay fast even after a container restart (services/case/customer_index.py).
+        try:
+            from ..case import overview as _overview
+            _overview._case_facts(case_id)
+        except Exception:  # noqa: BLE001 - best-effort index warm
+            log.debug("case %s: could not warm customer index", case_id, exc_info=True)
+        log.info("case %s ready: %s rows, %s flagged%s (%d ms)", case_id, total_rows, flagged,
+                 " (inferred - awaiting confirmation)" if case_has_inferred else "", timings_ms["total"])
         # The AI reviews every suggestion, after the case is ready (docs/specs/ai_review_coverage.md).
         # Suppressed while ANY item is `inferred` (universal_ingest.md U8 / UI-D2 / gotcha #93):
         # no unconfirmed customer log data leaves this PC automatically.
-        from ..ai import triage
-        if flagged and not case_has_inferred:
-            triage.enqueue(case_id)
-        else:
-            triage.path(case_id).unlink(missing_ok=True)
-            storage.update_case(case_id, ai_review=None)
+        # Inside an isolated worker subprocess, the parent FastAPI process owns triage enqueueing.
+        if not os.environ.get("FORENSIC_WORKER_SUBPROCESS"):
+            from ..ai import triage
+            if flagged and not case_has_inferred:
+                triage.enqueue(case_id)
+            else:
+                triage.path(case_id).unlink(missing_ok=True)
+                storage.update_case(case_id, ai_review=None)
 
     except Exception as exc:  # noqa: BLE001 - surface any ingest failure to the UI
         log.exception("case %s failed", case_id)

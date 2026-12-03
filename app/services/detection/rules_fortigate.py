@@ -21,9 +21,8 @@ apart - a reused id, two sessions. A row without a `sessionid` is its own sessio
 
 Not written (the case shows "no rule yet"): a FortiGate verdict rule - the traffic log's
 `utmaction` ("Security action performed by UTM") and `crscore` ("Threat Weight score") are
-documented by name only; FortiGate sign-ins are in its event log, which has no reader. Data
-transfer waits for Q70 with PAN-DATA-1 / CP-DATA-1; R3001 and R3002 keep running on FortiGate's
-rows, row by row.
+documented by name only; FortiGate sign-ins are in its event log, which has no reader.
+R3002 keeps running on FortiGate's rows; FGT-DATA-1 supersedes R3001.
 """
 
 from . import rules_firewall
@@ -55,7 +54,7 @@ CONNECTIONS = f"""
       SELECT row_id, sid, row_number() OVER (PARTITION BY sid, srcip, dstip, dstport, grp
                                              ORDER BY ts DESC, row_id DESC) AS last
       FROM g)
-    SELECT row_id FROM k WHERE sid = '' OR last = 1
+    SELECT row_id FROM k WHERE sid IN ('', '0') OR last = 1
 """
 
 RULES: list[tuple[str, str]] = _SHARED["RULES"]

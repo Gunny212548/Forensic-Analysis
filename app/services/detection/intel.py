@@ -20,6 +20,8 @@ import logging
 import os
 import re
 import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ... import config
@@ -526,3 +528,66 @@ def fill(con) -> int:
         [str(staging)],
     )
     return con.execute("SELECT count(*) FROM ioc").fetchone()[0]
+
+
+_status_cache: tuple[tuple, dict] | None = None
+
+
+def status() -> dict:
+    """Offline threat-intelligence feed freshness and indicator counts by type.
+
+    Purely local (no network calls): inspects `DATA_DIR/intel/` file mtimes and
+    the normalized staging CSV so the UI and operators can spot missing or stale
+    feeds (`config.INTEL_STALE_DAYS`).
+    """
+    global _status_cache
+    directory = intel_dir()
+    stale_days = config.INTEL_STALE_DAYS
+    feeds = (
+        sorted(p for p in directory.iterdir()
+               if p.is_file() and p.suffix.lower() in FEED_SUFFIXES)
+        if directory.is_dir() else []
+    )
+    now = time.time()
+    files = []
+    sig = []
+    for p in feeds:
+        st = p.stat()
+        age = max(0.0, (now - st.st_mtime) / 86400.0)
+        files.append({
+            "name": p.name,
+            "bytes": st.st_size,
+            "mtime": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+            "age_days": round(age, 1),
+        })
+        sig.append((p.name, st.st_size, int(st.st_mtime)))
+
+    counts = {"ip": 0, "domain": 0, "url": 0, "hash": 0, "total": 0}
+    sig_key = (str(directory), tuple(sig))
+    if _status_cache and _status_cache[0] == sig_key:
+        counts = dict(_status_cache[1])
+    elif feeds:
+        staging, _ = build_staging()
+        if staging and staging.exists():
+            with open(staging, encoding="utf-8", newline="") as fh:
+                for row in csv.reader(fh):
+                    if len(row) >= 2:
+                        t = row[1]
+                        if t in counts:
+                            counts[t] += 1
+                        counts["total"] += 1
+        _status_cache = (sig_key, dict(counts))
+
+    ages = [f["age_days"] for f in files]
+    oldest = max(ages) if ages else None
+    newest = min(ages) if ages else None
+    return {
+        "dir": str(directory),
+        "files": files,
+        "file_count": len(files),
+        "counts": counts,
+        "oldest_age_days": oldest,
+        "newest_age_days": newest,
+        "stale_days": stale_days,
+        "stale": (not files) or (oldest is not None and oldest > stale_days),
+    }

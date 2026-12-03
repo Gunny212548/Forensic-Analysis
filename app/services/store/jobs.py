@@ -43,6 +43,8 @@ import json
 import logging
 import os
 import queue
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -65,6 +67,7 @@ class JobActive(RuntimeError):
 _queue: "queue.Queue[str]" = queue.Queue()
 _queued: set[str] = set()      # case ids waiting or running, so a job is never queued twice
 _running: set[str] = set()     # case ids a worker is executing right now
+_children: dict[str, subprocess.Popen] = {}  # active isolated worker subprocesses
 _guard = threading.Lock()
 _workers: list[threading.Thread] = []
 _runner: Callable[[str, Path, str], None] | None = None
@@ -265,7 +268,80 @@ def _work() -> None:
             _queue.task_done()
 
 
+def _subprocess_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["DATA_DIR"] = str(config.DATA_DIR)
+    env["AUTH_DIR"] = str(config.AUTH_DIR)
+    env["MAX_ROWS"] = str(config.MAX_ROWS)
+    env["DUCKDB_MEMORY_LIMIT"] = str(config.DUCKDB_MEMORY_LIMIT)
+    env["DUCKDB_THREADS"] = str(config.DUCKDB_THREADS)
+    env["TRIAGE_ENABLED"] = "1" if config.TRIAGE_ENABLED else "0"
+    env["FORENSIC_WORKER_SUBPROCESS"] = "1"
+    return env
+
+
+def _subprocess_runner(case_id: str, path: Path, kind: str) -> None:
+    """Run pipeline.process_case in an isolated worker subprocess so an OOM kill
+    or native crash cannot bring down the FastAPI API process."""
+    repo_root = str(Path(__file__).resolve().parents[3])
+    cmd = [sys.executable, "-m", "app.services.ingest.worker", case_id, str(path), kind]
+    proc = subprocess.Popen(
+        cmd,
+        cwd=repo_root,
+        env=_subprocess_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    with _guard:
+        _children[case_id] = proc
+    try:
+        try:
+            _out, err = proc.communicate(timeout=config.JOB_SUBPROCESS_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            _out, err = proc.communicate()
+            raise RuntimeError(
+                f"Worker subprocess timed out after {config.JOB_SUBPROCESS_TIMEOUT}s"
+            )
+    finally:
+        with _guard:
+            _children.pop(case_id, None)
+
+    rc = proc.returncode
+    if _stopping:
+        return
+    if rc != 0:
+        tail = (err or "").strip()[-1000:]
+        manifest = storage.load_manifest(case_id) or {}
+        if manifest.get("status") != "failed":
+            hint = " (likely out-of-memory kill)" if rc in (-9, 137) else ""
+            storage.update_case(
+                case_id,
+                status="failed",
+                progress=None,
+                error=f"Worker subprocess exited with code {rc}{hint}" + (f": {tail}" if tail else ""),
+            )
+        return
+
+    # Parent FastAPI owns the long-lived background AI triage thread.
+    manifest = storage.load_manifest(case_id) or {}
+    if manifest.get("status") == "ready":
+        from ..ai import triage
+        from ..ingest import universal
+        flagged = manifest.get("flagged_count") or 0
+        has_inf = universal.has_inferred(manifest)
+        if flagged and not has_inf:
+            triage.enqueue(case_id)
+        else:
+            triage.path(case_id).unlink(missing_ok=True)
+            storage.update_case(case_id, ai_review=None)
+
+
 def _default_runner(case_id: str, path: Path, kind: str) -> None:
+    if config.JOB_SUBPROCESS:
+        _subprocess_runner(case_id, path, kind)
+        return
     from ..ingest import pipeline  # imported late: pipeline pulls in duckdb and the rules
     pipeline.process_case(case_id, path, kind)
 
@@ -287,6 +363,11 @@ def stop() -> None:
                 job["running"] = False
                 job["stopped_at"] = _now()
                 _write(case_id, job)
+        for proc in list(_children.values()):
+            try:
+                proc.terminate()
+            except OSError:
+                pass
 
 
 def recover() -> dict:

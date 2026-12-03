@@ -18,6 +18,7 @@ The report kept at deletion (Q74, a PDF - Q76) is not built yet.
 
 from pathlib import Path
 
+from . import customer_index
 from ..findings import finding_ids
 from ..store import db, hashchain, storage
 
@@ -68,6 +69,7 @@ def delete(case_id: str, actor: str) -> dict:
         path.unlink()
         removed.append(path.relative_to(store).as_posix())
     storage.forget_case(case_id)
+    customer_index.remove(company_id, case_id)
 
     evidence = manifest.get("evidence") or {}
     log = log_path(company_id)

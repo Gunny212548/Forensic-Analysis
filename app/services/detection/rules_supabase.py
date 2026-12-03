@@ -14,7 +14,7 @@ Rules:
   SUPA-INTEL-1  Allowed HTTP request from a known-bad IP on threat-intel feeds (R3004)
 """
 
-from . import lines
+from . import common, lines
 from .common import DENY_VERDICTS
 
 PRODUCT = "supabase"
@@ -79,14 +79,7 @@ _PRIVATE_MODE_BUCKET_EXPR = (
     "'^/(?:storage/v1/)?(?:object|render/image)/(?:info/authenticated|sign|authenticated)/([^/]+)/.+', 1), '')"
 )
 
-_EXPLOIT_URL_RE = (
-    r"(?:\.\./|\.\.\\|%2e%2e|%252e%252e"
-    r"|/\.env(?:\b|$|\?)|/\.git/|/etc/passwd|/etc/shadow"
-    r"|wp-config\.php|wp-login\.php|/phpmyadmin|/actuator/"
-    r"|union(?:\+|%20|\s)+select"
-    r"|(?:''|%27|\b)or(?:\+|%20|\s)+1(?:=|%3d)1"
-    r"|\$\{jndi:|<script|%3cscript|(?:php|file|expect)://)"
-)
+_EXPLOIT_URL_RE = common.SUPA_EXPLOIT_URL_RE
 
 _PROBE_THEN_ACCESS_SQL = f"""
     WITH ev AS (
@@ -127,6 +120,9 @@ _AUTH_FAIL_BEFORE_OK_SQL = """
            count(*) FILTER (WHERE program IN ('401', '403')) OVER (
                PARTITION BY srcip ORDER BY ts
                RANGE BETWEEN INTERVAL 1 HOUR PRECEDING AND CURRENT ROW
+           ) - count(*) FILTER (WHERE program IN ('401', '403')) OVER (
+               PARTITION BY srcip, ts ORDER BY row_id
+               ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING
            ) AS auth_fails_before
     FROM product_events
     WHERE srcip IS NOT NULL AND ts IS NOT NULL
@@ -448,7 +444,8 @@ RULES: list[tuple[str, str]] = [
         SELECT * FROM (
           WITH private_buckets AS (
             -- A bucket is inferred private when it also uses /sign/ or /authenticated/ endpoints
-            -- in the same evidence, or returned 400/401/403 on its /public/ endpoint.
+            -- in the same evidence, or returned 401/403 on its /public/ endpoint (400 is excluded
+            -- because Supabase returns 400 Object not found for missing files in public buckets).
             SELECT DISTINCT {_PRIVATE_MODE_BUCKET_EXPR} AS bucket
             FROM product_events
             WHERE {_PRIVATE_MODE_BUCKET_EXPR} IS NOT NULL
@@ -456,7 +453,7 @@ RULES: list[tuple[str, str]] = [
             SELECT DISTINCT {_PUBLIC_BUCKET_EXPR} AS bucket
             FROM product_events
             WHERE {_PUBLIC_BUCKET_EXPR} IS NOT NULL
-              AND program IN ('400', '401', '403')
+              AND program IN ('401', '403')
           ),
           pub_ok AS (
             SELECT row_id, srcip, {_NET24_EXPR} AS net24, app,

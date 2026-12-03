@@ -59,9 +59,9 @@ THREAT_BLADES = ("IPS", "Anti-Bot", "Anti-Virus", "Threat Emulation")
 
 
 def _field(name: str) -> str:
-    """One Log Exporter field of the record kept in `raw` (values may be wrapped
-    in doubled quotes, as the EventLog Analyzer CSV writes them - gotcha #59)."""
-    return f"nullif(regexp_extract(raw, '{name}:\"+([^\";]*)', 1), '')"
+    """One Log Exporter field of the record kept in `raw` (handles unquoted syslog and
+    values wrapped in doubled quotes as EventLog Analyzer CSV writes them - gotcha #59)."""
+    return f"nullif(regexp_extract(raw, '{name}:\"*([^\";]*)', 1), '')"
 
 
 RULES: list[tuple[str, str]] = _SHARED["RULES"] + [

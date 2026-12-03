@@ -3,6 +3,7 @@ import { createUser, getAccountAudit, listUsers, removeUser, resetUserPassword, 
 import { fmtTime } from '../format.js'
 import { ROLE_NAMES, useAccess } from '../permissions.js'
 import ReportSkeleton from '../components/ReportSkeleton.jsx'
+import IntelStatusPanel from '../components/IntelStatusPanel.jsx'
 
 /** Settings - Users (IAI-14, Q59): accounts and their roles, for an
  *  administrator. Every change is checked by the server (the last enabled
@@ -287,6 +288,7 @@ export default function Users() {
         </table>
       </div>
 
+      <IntelStatusPanel />
       <ReportSkeleton />
 
       <div className="panel">
