@@ -64,6 +64,14 @@ ACTION = {
     "R3005": ("malware", "C2", "dst"),
     "R3002": ("malware", "Downloader", "dst"),
     "R3001": ("malware", "Export data", "dst"),
+    "R3007": ("malware", "C2", "dst"),
+    "R3008": ("malware", "Downloader", "dst"),
+    "R3009": ("malware", "Downloader", "dst"),
+    "R4001": ("hacking", "Exploit vuln", "src"),
+    "R4002": ("hacking", "Brute force", "src"),
+    "R4003": ("hacking", "Scan network", "src"),
+    "R4004": ("malware", "C2", "dst"),
+    "R4005": ("hacking", "Abuse of functionality", "src"),
 }
 _VECTOR = {"openssh-sshd": "Command shell", "entra-signin": "Web application"}
 

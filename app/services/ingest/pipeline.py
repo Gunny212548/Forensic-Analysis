@@ -280,6 +280,8 @@ def _ingest_csv_sql(con, path: Path, start: int = 0,
     con.execute(
         f"""
         INSERT INTO raw_events
+            (row_id, ts, ts_raw, srcip, dstip, dstport, username, program, hostname,
+             action, verdict, app, risk, bytes_sent, category, raw)
         SELECT
             row_number() OVER () - 1 + {start}    AS row_id,
             {ts_expr}                             AS ts,
@@ -388,7 +390,10 @@ def _next_row_id(con) -> int:
 _FIELD_COLUMN = {"ts": "ts", "srcip": "srcip", "dstip": "dstip", "dstport": "dstport",
                  "username": "username", "program": "program", "hostname": "hostname",
                  "action": "action", "verdict": "verdict", "app": "app", "risk": "risk",
-                 "bytes_sent": "bytes_sent", "category": "category", "auth_status": "action"}
+                 "bytes_sent": "bytes_sent", "category": "category", "auth_status": "action",
+                 "bytes_recv": "bytes_recv", "domain": "domain", "url": "url",
+                 "http_method": "http_method", "http_status": "http_status",
+                 "user_agent": "user_agent", "file_hash": "file_hash"}
 
 
 def _coverage(con, start: int, written: int, mapping: dict) -> int:
@@ -510,10 +515,11 @@ def _ingest_file(con, case_id: str, path: Path, kind: str, start: int,
                                                  progress=lambda f: report(0.9 * f))
         report(0.9)
         if total:
+            col_list = ", ".join(_STAGE_COLUMNS.keys())
             cols = ", ".join(f"'{name}': '{typ}'" for name, typ in _STAGE_COLUMNS.items())
             con.execute(
                 f"""
-                INSERT INTO raw_events
+                INSERT INTO raw_events ({col_list})
                 SELECT * FROM read_csv(
                     ?, columns={{{cols}}}, header=false, nullstr='',
                     ignore_errors=true, auto_detect=false
@@ -626,11 +632,12 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
         report(0.9)
         for table, path_, cols in (("raw_events", stage[0], _STAGE_COLUMNS),
                                    ("win_events", stage[1], _WIN_STAGE_COLUMNS)):
+            col_list = ", ".join(cols.keys())
             spec = ", ".join(f"'{n}': '{t}'" for n, t in cols.items())
             select = ("*" if table == "raw_events" else
                       "* REPLACE (CAST(data AS JSON)::MAP(VARCHAR, VARCHAR) AS data)")
             con.execute(f"""
-                INSERT INTO {table}
+                INSERT INTO {table} ({col_list})
                 SELECT {select} FROM read_csv(?, columns={{{spec}}}, header=false, nullstr='',
                                             quote='"', escape='"', auto_detect=false)
             """, [str(path_)])

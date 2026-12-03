@@ -39,6 +39,7 @@ TECHNIQUE_NAMES = {
     "T1041": "Exfiltration Over C2 Channel",
     "T1046": "Network Service Discovery",
     "T1071": "Application Layer Protocol",
+    "T1071.004": "DNS",
     "T1078": "Valid Accounts",
     "T1078.003": "Local Accounts",
     "T1087": "Account Discovery",
@@ -48,7 +49,10 @@ TECHNIQUE_NAMES = {
     "T1110.001": "Password Guessing",
     "T1110.003": "Password Spraying",
     "T1133": "External Remote Services",
+    "T1190": "Exploit Public-Facing Application",
+    "T1562.008": "Disable or Modify Cloud Logs",
     "T1595": "Active Scanning",
+    "T1595.003": "Wordlist Scanning",
 }
 
 _cache: dict[str, tuple[tuple, dict]] = {}

@@ -24,7 +24,9 @@ ECS_NAME = "Elastic Common Schema (ECS) JSON log"
 _ECS_CORE_KEYS = {
     "source.ip", "destination.ip", "destination.port", "user.name", "host.name",
     "host.hostname", "event.action", "event.outcome", "event.category",
-    "network.bytes", "source.bytes", "url.path", "process.name", "ecs.version",
+    "network.bytes", "source.bytes", "destination.bytes", "url.path", "url.original",
+    "url.full", "dns.question.name", "http.request.method", "http.response.status_code",
+    "user_agent.original", "file.hash.sha256", "process.name", "ecs.version",
     "client.ip", "server.ip", "server.port",
 }
 _ECS_PROFILE = {
@@ -41,8 +43,15 @@ _ECS_PROFILE = {
         "action": "event.outcome",
         "app": ["network.application", "service.name", "url.path"],
         "category": ["event.category", "threat.indicator.type"],
-        "program": ["process.name", "process.executable"],
+        "program": ["process.executable", "process.name"],
         "bytes_sent": ["source.bytes", "network.bytes"],
+        "bytes_recv": ["destination.bytes", "server.bytes"],
+        "domain": ["dns.question.name", "url.domain", "destination.domain", "tls.client.server_name"],
+        "url": ["url.original", "url.full", "url.path"],
+        "http_method": ["http.request.method"],
+        "http_status": ["http.response.status_code"],
+        "user_agent": ["user_agent.original"],
+        "file_hash": ["file.hash.sha256", "file.hash.sha1", "file.hash.md5", "process.hash.sha256"],
     },
 }
 
@@ -135,8 +144,20 @@ def decode_cef_line(line: str) -> dict | None:
         "app": ext.get("app") or ext.get("proto") or "",
         "category": ext.get("cat") or ext.get("deviceEventCategory") or ev_name or "",
         "bytes_sent": ext.get("out") or "",
+        "bytes_recv": ext.get("in") or "",
+        "domain": ext.get("dhost") or ext.get("qname") or "",
+        "url": ext.get("request") or "",
+        "http_method": ext.get("requestMethod") or "",
+        "http_status": ext.get("statusCode") or ext.get("httpStatus") or "",
+        "user_agent": ext.get("requestClientApplication") or "",
+        "file_hash": ext.get("fileHash") or ext.get("sha256") or "",
     }
-    return custom_profiles._to_canonical(extracted, line)
+    used = {"rt", "end", "start", "deviceReceiptTime", "src", "c6a2", "dst", "c6a3", "dpt",
+            "suser", "duser", "dvchost", "dhost", "shost", "sproc", "dproc", "act", "outcome",
+            "app", "proto", "cat", "deviceEventCategory", "out", "in", "qname", "request",
+            "requestMethod", "statusCode", "httpStatus", "requestClientApplication", "fileHash", "sha256"}
+    extras = custom_profiles._pack_extras(ext, used)
+    return custom_profiles._to_canonical(extracted, line, extras=extras)
 
 
 # ------------------------------------------------------------------ LEEF
@@ -222,8 +243,20 @@ def decode_leef_line(line: str) -> dict | None:
         "app": ext.get("service") or ext.get("proto") or "",
         "category": ext.get("cat") or "",
         "bytes_sent": ext.get("srcBytes") or ext.get("totalBytes") or "",
+        "bytes_recv": ext.get("dstBytes") or "",
+        "domain": ext.get("domain") or ext.get("dnsQuery") or "",
+        "url": ext.get("url") or ext.get("resource") or "",
+        "http_method": ext.get("httpMethod") or "",
+        "http_status": ext.get("httpStatus") or ext.get("statusCode") or "",
+        "user_agent": ext.get("userAgent") or "",
+        "file_hash": ext.get("sha256") or ext.get("md5") or ext.get("fileHash") or "",
     }
-    return custom_profiles._to_canonical(extracted, line)
+    used = {"devTime", "src", "dst", "dstPort", "usrName", "identHostName", "devName", "action",
+            "result", "outcome", "service", "proto", "cat", "srcBytes", "totalBytes", "dstBytes",
+            "domain", "dnsQuery", "url", "resource", "httpMethod", "httpStatus", "statusCode",
+            "userAgent", "sha256", "md5", "fileHash"}
+    extras = custom_profiles._pack_extras(ext, used)
+    return custom_profiles._to_canonical(extracted, line, extras=extras)
 
 
 # ------------------------------------------------------------------ Orchestrator
@@ -249,34 +282,11 @@ def _ingest_line_decoder(con, path: Path, start: int, decoder, profile_id: str, 
                 rec = decoder(s)
                 if rec is None:
                     continue
-                ts = rec["ts"]
-                writer.writerow([
-                    start + total,
-                    ts.isoformat(sep=" ") if ts else "",
-                    rec["ts_raw"] or "", rec["srcip"] or "", rec["dstip"] or "", rec["dstport"] or "",
-                    rec["username"] or "", rec["program"] or "", rec["hostname"] or "",
-                    rec["action"] or "", rec["verdict"] or "", rec["app"] or "",
-                    "", "" if rec["bytes_sent"] is None else rec["bytes_sent"],
-                    rec["category"] or "", rec["raw"] or "",
-                ])
+                writer.writerow(custom_profiles.stage_24_row(start + total, rec))
                 total += 1
         report(0.9)
         if total:
-            cols = ("{row_id: 'BIGINT', ts: 'VARCHAR', ts_raw: 'VARCHAR', srcip: 'VARCHAR', dstip: 'VARCHAR', "
-                    "dstport: 'VARCHAR', username: 'VARCHAR', program: 'VARCHAR', hostname: 'VARCHAR', "
-                    "action: 'VARCHAR', verdict: 'VARCHAR', app: 'VARCHAR', risk: 'INTEGER', "
-                    "bytes_sent: 'BIGINT', category: 'VARCHAR', raw: 'VARCHAR'}")
-            con.execute(f"""
-                INSERT INTO raw_events
-                    (row_id, ts, ts_raw, srcip, dstip, dstport, username, program, hostname,
-                     action, verdict, app, risk, bytes_sent, category, raw)
-                SELECT row_id, try_cast(nullif(ts, '') AS TIMESTAMP), nullif(ts_raw, ''),
-                       nullif(srcip, ''), nullif(dstip, ''), nullif(dstport, ''),
-                       nullif(username, ''), nullif(program, ''), nullif(hostname, ''),
-                       nullif(action, ''), nullif(verdict, ''), nullif(app, ''),
-                       risk, bytes_sent, nullif(category, ''), nullif(raw, '')
-                FROM read_csv(?, header=false, columns={cols}, nullstr='', max_line_size=1048576)
-            """, [stage_path.as_posix()])
+            custom_profiles.load_stage_24(con, stage_path)
         report(1.0)
     finally:
         stage_path.unlink(missing_ok=True)

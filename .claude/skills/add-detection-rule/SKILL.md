@@ -27,9 +27,9 @@ raw_events keeping one row per session) - `apply_rules` builds it once and makes
 or preparation never reads `raw_events` for its product. Every rule needs its behaviour's document read (D14), a `RULE_META`
 entry, a place in `areas.py`, and a case in `tests/check_firewall_rules.py`.
 
-**SigmaHQ's rules are not written here** (`docs/specs/sigma_windows.md`, gotcha #79). They are
-SigmaHQ's, converted at image build: `rules_sigma.py` hands the high / critical ones to
-`apply_rules` as `SIGMA-<uuid>` Windows product rules, `sigma.apply_marks` runs the rest as
+**SigmaHQ's rules are not written here** (`docs/specs/sigma_windows.md`, gotcha #79; `docs/specs/universal_detection_v2.md`, gotcha #102). They are
+SigmaHQ's, converted at image build into `/opt/sigma/windows_rules.json` (Windows: 2,842 runnable) and `/opt/sigma/generic_rules.json` (non-Windows Web/Proxy/DNS/Cloud/Linux: 553 runnable): `rules_sigma.py` and `rules_sigma_generic.py` hand the high / critical ones to
+`apply_rules` as `SIGMA-<uuid>` rules (`RULE_APPLIES` short-circuits both product and generic rules on non-matching cases), `sigma.apply_marks` / `sigma_generic.apply_marks` run the rest as
 marks. A single Windows event that SigmaHQ covers is not a new in-house rule (W-D1) - unless it is
 a product's own verdict (WIN-MAL-2), in which case add SigmaHQ's twin to `sigma.TWINS`. A SigmaHQ
 rule's text is never edited: a filter of ours goes in `sigma.LOCAL_FILTERS` (S-D14, gotcha #84) -
@@ -61,21 +61,15 @@ category, false positives and the ADS sections. `python
 tests/check_rule_meta.py` fails until the metadata exists and its
 techniques match the SQL - run it with the parity check.
 
-Current set (in-house; SigmaHQ's 1,492 high / critical Windows rules run beside them,
+Current set (88 in-house; SigmaHQ's 1,492 Windows + non-Windows high / critical rules run beside them,
 `SIGMA-<uuid>`): **Palo Alto** PAN-SCAN-1..3, PAN-MAL-1..2, PAN-INTEL-1..3, PAN-DATA-1 · **Check Point**
 CP-SCAN-1..3, CP-MAL-1..2, CP-INTEL-1..3, CP-DATA-1 (gotchas #62, #92) · **FortiGate** FGT-SCAN-1..3, FGT-MAL-1,
 FGT-INTEL-1..3, FGT-DATA-1, over one row per session (gotcha #90) · **Linux / ESXi** LNX-BRUTE-1..4, LNX-AUTH-1,
-ESX-BRUTE-1..4, ESX-AUTH-1 - the sign-in template (`rules_auth.py`, D19) on sshd's attempts (gotcha #91) · **Windows** WIN-BRUTE-1..3,
+ESX-BRUTE-1..4, ESX-AUTH-1 - the sign-in template (`rules_auth.py`, D19) on sshd's attempts (gotcha #91) · **Entra ID** ENT-BRUTE-1..4, ENT-AUTH-1 · **Supabase** SUPA-SCAN-1..3, SUPA-AUTH-1, SUPA-MAL-1, SUPA-DATA-1..2, SUPA-INTEL-1 (gotcha #99) · **Windows** WIN-BRUTE-1..3,
 WIN-AUTH-1 (gotcha #65), WIN-LAT-1..3, WIN-HOST-1..2 (gotcha #66), WIN-MAL-1, WIN-INTEL-1..2
 (gotcha #67), WIN-BRUTE-4, WIN-LAT-4 (gotcha #68), WIN-MAL-2 Defender detection, WIN-HOST-3 Defender
-turned off (gotcha #76), WIN-HOST-4 log cleared by the session that set something up (story 5h) · **generic** (every other product's rows; superseded on Palo Alto /
-Check Point / FortiGate rows, and the sign-in ones on Windows / Linux / ESXi rows, gotchas #63, #91): R2000 brute-force burst · R2002
-port scan · R2003 service sweep · R2004 policy gap · R2005 spray (many sources, one account) ·
-R2006 multi-source logins within an hour · R2007 beaconing · R2008 login after brute force ·
-R2009 measured spray · R3001 large transfer (not on Palo Alto / Check Point / FortiGate rows since
-their DATA-1, gotcha #92) · R3002
-malware category · R3003-R3005 threat-intel matches. R1000-R1004, R2001, R3000 and R3006 left
-the set on 2026-10-20 (gotcha #56).
+turned off (gotcha #76), WIN-HOST-4 log cleared by the session that set something up (story 5h) · **generic** (every `product IS NULL` Universal Ingest row and any product that does not supersede them, gotchas #63, #91, #102): sliding-window R2000 (1h brute-force) · R2002 (1h port scan) · R2003 (1h service sweep) · R2004 (policy gap) · R2005 (7d distributed guessing, kept on Entra Q141) · R2006 (1h sliding multi-source logins) · R2007 (beaconing) · R2008 (login after brute force) · R2009 (24h password spray) · R3001 (single-row or 1h cumulative >50MB transfer) · R3002 (malware category) · R3003-R3005 (IP threat-intel) · R3007-R3009 (domain, file hash, URL offline threat-intel) · R4001 (web exploit/traversal/webshell) · R4002 (HTTP 401/403->2xx) · R4003 (1h 403/404 path enumeration) · R4004 (DNS tunneling / high-entropy subdomain) · R4005 (Cloud/IAM control-plane impairment & persistence). R1000-R1004, R2001, R3000 and R3006 left
+the set on 2026-10-20 (gotcha #56). For sliding time windows, compute qualifying window starts (`RANGE BETWEEN CURRENT ROW AND INTERVAL W FOLLOWING`) and join with `ASOF JOIN` (`e.ts >= q.t0` and `e.ts <= q.t0 + INTERVAL W`) so interior burst events are never dropped (gotcha #102).
 
 Three things worth copying when writing new correlation rules:
 - **Get the MITRE tag right — it propagates.** `R2001` was originally tagged

@@ -127,13 +127,20 @@ def _breadth_sql(con) -> str:
     if rows:
         con.executemany("INSERT INTO fa_tactics VALUES (?, ?, ?)", rows)   # one row per (rule, tags)
     ks, ku = db.entity_sql(con)
+    has_http = "http_status" in db.raw_columns(con)
+    not_denied = (
+        f"((r.verdict IS NULL AND (r.http_status IS NULL OR r.http_status < 400)) "
+        f"OR (r.verdict IS NOT NULL AND r.verdict NOT IN {DENY_VERDICTS}))"
+        if has_http
+        else f"(r.verdict IS NULL OR r.verdict NOT IN {DENY_VERDICTS})"
+    )
     return f"""
         INSERT INTO escalations
         WITH ft AS (
           SELECT f.row_id, f.rid, r.ts, {ks} AS s, {ku} AS u, t.tactic
           FROM findings f JOIN raw_events r USING (row_id)
           JOIN fa_tactics t ON t.rid = f.rid AND t.mitre = coalesce(f.mitre, []::VARCHAR[])
-          WHERE r.ts IS NOT NULL AND (r.verdict IS NULL OR r.verdict NOT IN {DENY_VERDICTS})),
+          WHERE r.ts IS NOT NULL AND {not_denied}),
         e AS (SELECT 'src' AS k, s AS v, row_id, rid, ts, tactic FROM ft WHERE s IS NOT NULL
               UNION ALL SELECT 'user', u, row_id, rid, ts, tactic FROM ft WHERE u IS NOT NULL),
         w AS (SELECT k, v, ts AS t0,
@@ -147,7 +154,7 @@ def _breadth_sql(con) -> str:
     """
 
 
-def _escalations() -> list[tuple[str, str]]:
+def _escalations(has_http: bool = False) -> list[tuple[str, str]]:
     # Imported here, not at the top: rules imports this module for WEIGHT.
     from .rules import DENY_VERDICTS, generic_sql
 
@@ -157,10 +164,13 @@ def _escalations() -> list[tuple[str, str]]:
     # counts as the generic rule it matches the same behaviour as (PAN-MAL-1 is
     # R2007's beaconing), so one behaviour is one, whichever rule flagged it.
     behaviour = generic_sql("f.rid")
-    post_intrusion = (
-        f"{behaviour} IN ('R2007', 'R3003', 'R3002', 'R3001') "
-        f"AND (r.verdict IS NULL OR r.verdict NOT IN {DENY_VERDICTS})"
+    not_denied = (
+        f"((r.verdict IS NULL AND (r.http_status IS NULL OR r.http_status < 400)) "
+        f"OR (r.verdict IS NOT NULL AND r.verdict NOT IN {DENY_VERDICTS}))"
+        if has_http
+        else f"(r.verdict IS NULL OR r.verdict NOT IN {DENY_VERDICTS})"
     )
+    post_intrusion = f"{behaviour} IN ('R2007', 'R3003', 'R3002', 'R3001') AND {not_denied}"
     return [
         # The success must come *after* the attack started, from the
         # attacking source itself: the owner logging in from their usual
@@ -222,8 +232,10 @@ def _escalations() -> list[tuple[str, str]]:
 def escalate(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
     """Layer 2: raise findings on a successful attack path.
     Returns {pattern: findings escalated} for the manifest."""
+    from ..store import db
+    has_http = "http_status" in db.raw_columns(con)
     out: dict[str, int] = {}
-    for name, sql in _escalations() + [("attack-breadth", _breadth_sql(con))]:
+    for name, sql in _escalations(has_http=has_http) + [("attack-breadth", _breadth_sql(con))]:
         before = con.execute("SELECT count(*) FROM escalations").fetchone()[0]
         con.execute(sql)
         after = con.execute("SELECT count(*) FROM escalations").fetchone()[0]

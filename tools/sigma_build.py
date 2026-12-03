@@ -112,6 +112,79 @@ def tactics(tags: list[str]) -> list[str]:
     return [t.split(".", 1)[1] for t in tags if t.startswith("attack.") and not re.match(r"attack\.[tgs]\d", t)]
 
 
+def generic_group(ls: dict) -> str | None:
+    """Classify a non-Windows SigmaHQ rule's logsource into a canonical generic group, or None."""
+    prod = (ls.get("product") or "").lower()
+    cat = (ls.get("category") or "").lower()
+    svc = (ls.get("service") or "").lower()
+    if prod == "windows":
+        return None
+    if cat == "webserver":
+        return "webserver"
+    if cat == "proxy":
+        return "proxy"
+    if cat == "dns":
+        return "dns"
+    if prod == "aws" and svc == "cloudtrail":
+        return "aws_cloudtrail"
+    if prod == "azure" and svc in ("activitylogs", "auditlogs", "signinlogs", "pim"):
+        return "azure"
+    if prod == "gcp" and svc == "gcp.audit":
+        return "gcp"
+    if prod == "okta":
+        return "okta"
+    if prod == "linux" and (
+        cat in ("process_creation", "file_event", "network_connection")
+        or svc in ("auditd", "sshd", "auth", "sudo", "cron", "syslog")
+    ):
+        return "linux"
+    return None
+
+
+def convert_generic(repo: Path, commit: str) -> list[dict]:
+    """Convert non-Windows SigmaHQ rules (Web, Proxy, DNS, Cloud, Linux) into DuckDB SQL."""
+    backend = DuckDialect()
+    out = []
+    seen_ids: set[str] = set()
+    for folder in FOLDERS:
+        for path in sorted((repo / folder).rglob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            doc = yaml.safe_load(text)
+            if not isinstance(doc, dict) or "id" not in doc or "detection" not in doc:
+                continue
+            ls = doc.get("logsource") or {}
+            group = generic_group(ls)
+            if group is None:
+                continue
+            rid = "SIGMA-" + str(doc["id"]).lower()
+            if rid in seen_ids:
+                continue
+            seen_ids.add(rid)
+            rel = path.relative_to(repo).as_posix()
+            r = {
+                "id": doc["id"], "rid": rid,
+                "title": doc["title"], "description": doc.get("description"), "author": doc.get("author"),
+                "status": doc.get("status"), "level": doc.get("level"), "date": str(doc.get("date") or ""),
+                "modified": str(doc.get("modified") or ""), "references": doc.get("references") or [],
+                "falsepositives": doc.get("falsepositives") or [], "tags": doc.get("tags") or [],
+                "techniques": techniques(doc.get("tags") or []), "tactics": tactics(doc.get("tags") or []),
+                "logsource": ls, "group": group, "folder": folder, "path": rel,
+                "url": f"https://github.com/SigmaHQ/sigma/blob/{commit}/{rel}",
+                "not_readable": None,
+            }
+            try:
+                queries = backend.convert(SigmaCollection.from_yaml(text))
+                for q in queries:
+                    if not q.startswith(TABLE_PREFIX):
+                        raise ValueError(f"unexpected query shape: {q[:60]}")
+                r["conditions"] = [q[len(TABLE_PREFIX):] for q in queries]
+                r["fields"] = sorted({f for q in queries for f in fields_of(q)})
+            except Exception as e:
+                r["error"] = f"{type(e).__name__}: {str(e)[:300]}"
+            out.append(r)
+    return out
+
+
 def convert(repo: Path, commit: str) -> list[dict]:
     backend = DuckDialect()
     out = []
@@ -202,12 +275,14 @@ def main() -> None:
     ap.add_argument("repo")
     ap.add_argument("out")
     ap.add_argument("--commit", required=True)
+    ap.add_argument("--scope", choices=("windows", "generic"), default="windows")
     args = ap.parse_args()
     selftest()
-    rules = convert(Path(args.repo), args.commit)
+    rules = convert(Path(args.repo), args.commit) if args.scope == "windows" else convert_generic(Path(args.repo), args.commit)
     body = {
         "provenance": {
             "source": "https://github.com/SigmaHQ/sigma", "commit": args.commit,
+            "scope": args.scope,
             "license": "Detection Rule License (DRL) 1.1",
             "license_url": "https://github.com/SigmaHQ/Detection-Rule-License",
             "taxonomy": "Sigma taxonomy appendix v2.1.0",
@@ -219,9 +294,10 @@ def main() -> None:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(body, ensure_ascii=False, indent=0, sort_keys=True), encoding="utf-8")
-    ok = sum(1 for r in rules if "conditions" in r and not r["not_readable"])
-    print(f"{len(rules)} Windows rules, {ok} runnable, {sum('error' in r for r in rules)} not convertible, "
-          f"{sum(bool(r['not_readable']) for r in rules)} not readable; "
+    ok = sum(1 for r in rules if "conditions" in r and not r.get("not_readable"))
+    label = "Windows" if args.scope == "windows" else "non-Windows generic"
+    print(f"{len(rules)} {label} rules, {ok} runnable, {sum('error' in r for r in rules)} not convertible, "
+          f"{sum(bool(r.get('not_readable')) for r in rules)} not readable; "
           f"sha256 {hashlib.sha256(out.read_bytes()).hexdigest()[:16]}", file=sys.stderr)
 
 

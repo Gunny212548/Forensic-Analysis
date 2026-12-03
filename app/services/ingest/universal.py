@@ -204,6 +204,7 @@ def resolve_and_ingest(
             "skip_comment_prefix": sniffed.get("skip_comment_prefix") if prof_kind == "csv" else None,
             "field_map": inferred["field_map"],
             "composite_ts": inferred.get("composite_ts"),
+            "composite_url": inferred.get("composite_url"),
             "http_verdict": bool(inferred.get("http_verdict")),
             "log_class": inferred.get("log_class"),
             "fingerprint": fp,
@@ -295,34 +296,11 @@ def _ingest_headerless_csv(
                 if not any(v.strip() for v in extracted.values()):
                     continue
                 rec = custom_profiles._to_canonical(extracted, delim.join(row), http_verdict=http_v)
-                ts = rec["ts"]
-                writer.writerow([
-                    start + total,
-                    ts.isoformat(sep=" ") if ts else "",
-                    rec["ts_raw"] or "", rec["srcip"] or "", rec["dstip"] or "", rec["dstport"] or "",
-                    rec["username"] or "", rec["program"] or "", rec["hostname"] or "",
-                    rec["action"] or "", rec["verdict"] or "", rec["app"] or "",
-                    "", "" if rec["bytes_sent"] is None else rec["bytes_sent"],
-                    rec["category"] or "", rec["raw"] or "",
-                ])
+                writer.writerow(custom_profiles.stage_24_row(start + total, rec))
                 total += 1
         report(0.9)
         if total:
-            cols = ("{row_id: 'BIGINT', ts: 'VARCHAR', ts_raw: 'VARCHAR', srcip: 'VARCHAR', dstip: 'VARCHAR', "
-                    "dstport: 'VARCHAR', username: 'VARCHAR', program: 'VARCHAR', hostname: 'VARCHAR', "
-                    "action: 'VARCHAR', verdict: 'VARCHAR', app: 'VARCHAR', risk: 'INTEGER', "
-                    "bytes_sent: 'BIGINT', category: 'VARCHAR', raw: 'VARCHAR'}")
-            con.execute(f"""
-                INSERT INTO raw_events
-                    (row_id, ts, ts_raw, srcip, dstip, dstport, username, program, hostname,
-                     action, verdict, app, risk, bytes_sent, category, raw)
-                SELECT row_id, try_cast(nullif(ts, '') AS TIMESTAMP), nullif(ts_raw, ''),
-                       nullif(srcip, ''), nullif(dstip, ''), nullif(dstport, ''),
-                       nullif(username, ''), nullif(program, ''), nullif(hostname, ''),
-                       nullif(action, ''), nullif(verdict, ''), nullif(app, ''),
-                       risk, bytes_sent, nullif(category, ''), nullif(raw, '')
-                FROM read_csv(?, header=false, columns={cols}, nullstr='', max_line_size=1048576)
-            """, [stage_path.as_posix()])
+            custom_profiles.load_stage_24(con, stage_path)
         report(1.0)
     finally:
         stage_path.unlink(missing_ok=True)

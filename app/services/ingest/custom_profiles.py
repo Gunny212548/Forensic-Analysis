@@ -17,6 +17,7 @@ from __future__ import annotations
 import csv
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -25,6 +26,8 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 try:
     import re._parser as _re_parser  # Python 3.11+
@@ -39,15 +42,35 @@ KINDS = ("csv", "json", "kv", "regex", "cef", "leef", "xml")
 CANONICAL_FIELDS = (
     "ts", "srcip", "dstip", "dstport", "username", "program", "hostname",
     "action", "verdict", "app", "category", "bytes_sent",
+    "bytes_recv", "domain", "url", "http_method", "http_status",
+    "user_agent", "file_hash",
 )
 MAX_REGEX_LEN = 400
 MAX_DRY_RUN_LINES = 1000
+MAX_EXTRAS_BYTES = 4096
 REGEX_BATCH_BUDGET_S = 2.0  # per 1,000 lines watchdog against pathological inputs
 
 _IPV4_SIMPLE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _SAFE_ID_RE = re.compile(r"^cp-[a-f0-9]{12}$")
 _EPOCH_RE = re.compile(r"^\d{10}(?:\.\d{1,6})?$|^\d{13}$")
 _DATE_ONLY_RE = re.compile(r"^\d{4}[-/]\d{2}[-/]\d{2}$|^\d{8}$")
+_HTTP_METHODS = frozenset({
+    "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT",
+    "TRACE", "PROPFIND", "MKCOL", "COPY", "MOVE",
+})
+_HEX_HASH_RE = re.compile(r"^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+_DOMAIN_CLEAN_RE = re.compile(
+    r"^(?:[a-z0-9_](?:[a-z0-9\-_]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9\-]{1,58}[a-z0-9])$"
+)
+_EMPTY_SENTINELS = frozenset({"", "-", "null", "none", "n/a"})
+_PRIORITY_EXTRAS = frozenset({
+    "eventname", "eventsource", "awsregion", "errorcode", "useridentity.type",
+    "operationname", "operationname.value", "resourceid", "eventtype",
+    "actor.alternateid", "protopayload.methodname", "gcp.audit.method_name",
+    "image", "commandline", "parentimage", "parentcommandline",
+    "process.executable", "process.command_line", "exe", "proctitle", "type",
+    "channel", "eventid", "winlog.channel", "winlog.event_id",
+})
 _EVENT_TZ = timezone(timedelta(hours=config.EVENT_TZ_OFFSET_HOURS))
 
 # Closed canonical firewall verdict vocabulary (never includes auth success/fail, gotcha #11).
@@ -283,6 +306,11 @@ def validate_profile(profile: dict) -> dict:
     }
     if composite_ts:
         out["composite_ts"] = composite_ts
+    curl_in = profile.get("composite_url")
+    if isinstance(curl_in, (list, tuple)) and len(curl_in) == 2:
+        s_col, q_col = str(curl_in[0]).strip()[:160], str(curl_in[1]).strip()[:160]
+        if s_col and q_col:
+            out["composite_url"] = [s_col, q_col]
     if profile.get("http_verdict"):
         out["http_verdict"] = True
     if profile.get("log_class"):
@@ -300,11 +328,20 @@ def validate_profile(profile: dict) -> dict:
     return out
 
 
+def _clean_text(val: str | None, limit: int) -> str | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in _EMPTY_SENTINELS:
+        return None
+    return s[:limit]
+
+
 def _clean_ip(val: str | None) -> str | None:
     if not val:
         return None
     s = str(val).strip()
-    if not s or s in ("-", "null", "None", "N/A"):
+    if not s or s.lower() in _EMPTY_SENTINELS:
         return None
     ip = decode.extract_ip(s)
     if ip:
@@ -326,6 +363,105 @@ def _clean_int(val: str | None) -> int | None:
         return int(str(val).strip())
     except ValueError:
         return None
+
+
+def _clean_domain(val: str | None) -> str | None:
+    if not val:
+        return None
+    s = str(val).strip().lower().rstrip(".")
+    if not s or s in _EMPTY_SENTINELS:
+        return None
+    if "://" in s:
+        s = s.split("://", 1)[1]
+    if "/" in s:
+        s = s.split("/", 1)[0]
+    if ":" in s and not s.startswith("["):
+        host, _, port = s.rpartition(":")
+        if port.isdigit():
+            s = host
+    if not s or len(s) > 253 or _IPV4_SIMPLE.match(s):
+        return None
+    return s if _DOMAIN_CLEAN_RE.match(s) else None
+
+
+def _clean_url(val: str | None) -> str | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in _EMPTY_SENTINELS:
+        return None
+    return s[:1000]
+
+
+def _clean_http_method(val: str | None) -> str | None:
+    if not val:
+        return None
+    s = str(val).strip().upper()
+    return s if s in _HTTP_METHODS else None
+
+
+def _clean_http_status(val: str | None) -> int | None:
+    n = _clean_int(val)
+    return n if (n is not None and 100 <= n <= 599) else None
+
+
+def _clean_user_agent(val: str | None) -> str | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in _EMPTY_SENTINELS:
+        return None
+    return s[:400]
+
+
+def _clean_file_hash(val: str | None) -> str | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in _EMPTY_SENTINELS:
+        return None
+    for pfx in ("sha256:", "sha1:", "md5:", "sha-256:", "sha-1:"):
+        if s.lower().startswith(pfx):
+            s = s[len(pfx):].strip()
+            break
+    if not _HEX_HASH_RE.match(s) or s.isdigit():
+        return None
+    return s.lower()
+
+
+def _pack_extras(row: dict, mapped_cols: set[str] | None = None, max_bytes: int = MAX_EXTRAS_BYTES) -> str | None:
+    """Pack unmapped non-empty structured keys into a UTF-8 byte-bounded compact JSON object,
+    packing security-relevant keys first and continuing past oversized fields."""
+    if not row:
+        return None
+    skip = mapped_cols or set()
+    items = [
+        (str(k), v) for k, v in row.items()
+        if k and k not in skip and k != "_raw" and v is not None
+    ]
+    if not items:
+        return None
+    items.sort(key=lambda kv: (0 if kv[0].strip().lower() in _PRIORITY_EXTRAS else 1))
+    kept: dict[str, str] = {}
+    used_bytes = 2  # "{}"
+    for sk, v in items:
+        sv = str(v).strip()
+        if not sv or sv.lower() in _EMPTY_SENTINELS:
+            continue
+        if len(sv) > 512:
+            sv = sv[:512]
+        pair_bytes = (
+            len(json.dumps(sk, ensure_ascii=False).encode("utf-8"))
+            + len(json.dumps(sv, ensure_ascii=False).encode("utf-8"))
+            + (2 if kept else 1)
+        )
+        if used_bytes + pair_bytes > max_bytes:
+            continue
+        kept[sk] = sv
+        used_bytes += pair_bytes
+    if not kept:
+        return None
+    return json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
 
 
 def _norm_verdict(val: str | None, *, http_verdict: bool = False) -> str | None:
@@ -356,7 +492,7 @@ def _norm_action(val: str | None, username: str | None) -> str | None:
     if not val:
         return None
     s = str(val).strip()
-    if not s or s in ("-", "null", "None", "N/A"):
+    if not s or s.lower() in _EMPTY_SENTINELS:
         return None
     lo = s.lower()
     if lo in decode.AUTH_STATUS:
@@ -366,10 +502,14 @@ def _norm_action(val: str | None, username: str | None) -> str | None:
     return s[:120]
 
 
-def _to_canonical(extracted: dict[str, str], raw_line: str, *, http_verdict: bool = False) -> dict:
-    ts_raw = (extracted.get("ts") or "").strip() or None
+def _to_canonical(extracted: dict[str, str], raw_line: str, *, http_verdict: bool = False,
+                  extras: str | None = None) -> dict:
+    ts_raw = _clean_text(extracted.get("ts"), 120)
     ts = parse_ts_any(ts_raw) if ts_raw else None
-    username = (extracted.get("username") or "").strip()[:120] or None
+    username = _clean_text(extracted.get("username"), 120)
+    http_status = _clean_http_status(extracted.get("http_status"))
+    if http_status is None and http_verdict:
+        http_status = _clean_http_status(extracted.get("verdict"))
     return {
         "ts": ts,
         "ts_raw": ts_raw,
@@ -377,34 +517,119 @@ def _to_canonical(extracted: dict[str, str], raw_line: str, *, http_verdict: boo
         "dstip": _clean_ip(extracted.get("dstip")),
         "dstport": _clean_port(extracted.get("dstport")),
         "username": username,
-        "program": (extracted.get("program") or "").strip()[:120] or None,
-        "hostname": (extracted.get("hostname") or "").strip()[:160] or None,
+        "program": _clean_text(extracted.get("program"), 120),
+        "hostname": _clean_text(extracted.get("hostname"), 160),
         "action": _norm_action(extracted.get("action"), username),
         "verdict": _norm_verdict(extracted.get("verdict"), http_verdict=http_verdict),
-        "app": (extracted.get("app") or "").strip()[:120] or None,
+        "app": _clean_text(extracted.get("app"), 120),
         "risk": None,
         "bytes_sent": _clean_int(extracted.get("bytes_sent")),
-        "category": (extracted.get("category") or "").strip()[:120] or None,
+        "category": _clean_text(extracted.get("category"), 120),
         "raw": raw_line[:4000],
+        "bytes_recv": _clean_int(extracted.get("bytes_recv")),
+        "domain": _clean_domain(extracted.get("domain")),
+        "url": _clean_url(extracted.get("url")),
+        "http_method": _clean_http_method(extracted.get("http_method")),
+        "http_status": http_status,
+        "user_agent": _clean_user_agent(extracted.get("user_agent")),
+        "file_hash": _clean_file_hash(extracted.get("file_hash")),
+        "extras": extras,
     }
 
 
-def _extract_from_row(row: dict, fmap: dict, composite_ts: list[str] | None = None) -> dict[str, str]:
+def _extract_from_row(row: dict, fmap: dict, composite_ts: list[str] | None = None,
+                      composite_url: list[str] | None = None,
+                      consumed_out: set[str] | None = None) -> dict[str, str]:
     extracted: dict[str, str] = {}
     for canon, spec in fmap.items():
         val = ""
         for col in field_columns(spec):
             v = row.get(col)
-            if v is not None and str(v).strip():
-                val = str(v).strip()
-                break
+            if v is not None:
+                s = str(v).strip()
+                if s and s.lower() not in _EMPTY_SENTINELS:
+                    val = s
+                    if consumed_out is not None:
+                        consumed_out.add(col)
+                    break
         extracted[canon] = val
     if composite_ts and not extracted.get("ts"):
         d = str(row.get(composite_ts[0]) or "").strip()
         t = str(row.get(composite_ts[1]) or "").strip()
         if d and t:
             extracted["ts"] = f"{d} {t}"
+            if consumed_out is not None:
+                consumed_out.update(composite_ts)
+    if composite_url:
+        stem = str(row.get(composite_url[0]) or "").strip()
+        qry = str(row.get(composite_url[1]) or "").strip()
+        if stem and stem.lower() not in _EMPTY_SENTINELS:
+            if qry and qry.lower() not in _EMPTY_SENTINELS:
+                extracted["url"] = f"{stem}?{qry}" if "?" not in stem else f"{stem}&{qry}"
+                if consumed_out is not None:
+                    consumed_out.update(composite_url)
+            elif not extracted.get("url"):
+                extracted["url"] = stem
+                if consumed_out is not None:
+                    consumed_out.add(composite_url[0])
     return extracted
+
+
+def _mapped_source_cols(fmap: dict, composite_ts: list[str] | None = None,
+                        composite_url: list[str] | None = None) -> set[str]:
+    cols = {c for spec in fmap.values() for c in field_columns(spec)}
+    if composite_ts:
+        cols.update(composite_ts)
+    if composite_url:
+        cols.update(composite_url)
+    return cols
+
+
+STAGE_24_COLS = (
+    "{row_id: 'BIGINT', ts: 'VARCHAR', ts_raw: 'VARCHAR', srcip: 'VARCHAR', dstip: 'VARCHAR', "
+    "dstport: 'VARCHAR', username: 'VARCHAR', program: 'VARCHAR', hostname: 'VARCHAR', "
+    "action: 'VARCHAR', verdict: 'VARCHAR', app: 'VARCHAR', risk: 'INTEGER', "
+    "bytes_sent: 'BIGINT', category: 'VARCHAR', raw: 'VARCHAR', "
+    "bytes_recv: 'BIGINT', domain: 'VARCHAR', url: 'VARCHAR', http_method: 'VARCHAR', "
+    "http_status: 'INTEGER', user_agent: 'VARCHAR', file_hash: 'VARCHAR', extras: 'VARCHAR'}"
+)
+
+
+def stage_24_row(row_id: int, rec: dict) -> list:
+    ts = rec.get("ts")
+    return [
+        row_id,
+        ts.isoformat(sep=" ") if ts else "",
+        rec.get("ts_raw") or "", rec.get("srcip") or "", rec.get("dstip") or "", rec.get("dstport") or "",
+        rec.get("username") or "", rec.get("program") or "", rec.get("hostname") or "",
+        rec.get("action") or "", rec.get("verdict") or "", rec.get("app") or "",
+        "" if rec.get("risk") is None else rec.get("risk"),
+        "" if rec.get("bytes_sent") is None else rec.get("bytes_sent"),
+        rec.get("category") or "", rec.get("raw") or "",
+        "" if rec.get("bytes_recv") is None else rec.get("bytes_recv"),
+        rec.get("domain") or "", rec.get("url") or "", rec.get("http_method") or "",
+        "" if rec.get("http_status") is None else rec.get("http_status"),
+        rec.get("user_agent") or "", rec.get("file_hash") or "", rec.get("extras") or "",
+    ]
+
+
+def load_stage_24(con, stage_path: Path) -> None:
+    con.execute(f"""
+        INSERT INTO raw_events
+            (row_id, ts, ts_raw, srcip, dstip, dstport, username, program, hostname,
+             action, verdict, app, risk, bytes_sent, category, raw,
+             bytes_recv, domain, url, http_method, http_status, user_agent, file_hash, extras)
+        SELECT row_id, try_cast(nullif(ts, '') AS TIMESTAMP), nullif(ts_raw, ''),
+               nullif(srcip, ''), nullif(dstip, ''), nullif(dstport, ''),
+               nullif(username, ''), nullif(program, ''), nullif(hostname, ''),
+               nullif(action, ''), nullif(verdict, ''), nullif(app, ''),
+               risk, bytes_sent, nullif(category, ''), nullif(raw, ''),
+               bytes_recv, nullif(domain, ''), nullif(url, ''), nullif(http_method, ''),
+               http_status, nullif(user_agent, ''), nullif(file_hash, ''), nullif(extras, '')
+        FROM read_csv(?, header=false, columns={STAGE_24_COLS}, nullstr='',
+                      auto_detect=false, delim=',', quote='"', escape='"',
+                      max_line_size=1048576)
+    """, [stage_path.as_posix()])
 
 
 def _clean_nul_lines(fh):
@@ -418,6 +643,7 @@ def _iter_parsed(path: Path, profile: dict, max_lines: int | None = None):
     kind = profile["kind"]
     fmap = profile["field_map"]
     cts = profile.get("composite_ts")
+    curl = profile.get("composite_url")
     http_v = bool(profile.get("http_verdict"))
     n = 0
 
@@ -436,16 +662,20 @@ def _iter_parsed(path: Path, profile: dict, max_lines: int | None = None):
                 reader = csv.DictReader(lines_iter, fieldnames=hdr_override, delimiter=delim)
             else:
                 reader = csv.DictReader(lines_iter, delimiter=delim)
+                if reader.fieldnames:
+                    reader.fieldnames = [f.strip() if isinstance(f, str) else f for f in reader.fieldnames]
             for row in reader:
                 if max_lines is not None and n >= max_lines:
                     break
                 n += 1
                 if not row:
                     continue
-                extracted = _extract_from_row(row, fmap, cts)
+                consumed: set[str] = set()
+                extracted = _extract_from_row(row, fmap, cts, curl, consumed_out=consumed)
                 raw_s = delim.join(str(v or "") for k, v in row.items() if k is not None)
                 if any(v.strip() for v in extracted.values()):
-                    yield _to_canonical(extracted, raw_s, http_verdict=http_v), None
+                    extras = _pack_extras(row, consumed)
+                    yield _to_canonical(extracted, raw_s, http_verdict=http_v, extras=extras), None
                 else:
                     yield None, "mapped columns empty on row"
         return
@@ -459,10 +689,12 @@ def _iter_parsed(path: Path, profile: dict, max_lines: int | None = None):
             if "_raw" in row:
                 yield None, f"record {n}: invalid JSON"
                 continue
-            extracted = _extract_from_row(row, fmap, cts)
+            consumed = set()
+            extracted = _extract_from_row(row, fmap, cts, curl, consumed_out=consumed)
             if any(v.strip() for v in extracted.values()):
                 raw_s = ", ".join(f"{k}={v}" for k, v in list(row.items())[:14])
-                yield _to_canonical(extracted, raw_s, http_verdict=http_v), None
+                extras = _pack_extras(row, consumed)
+                yield _to_canonical(extracted, raw_s, http_verdict=http_v, extras=extras), None
             else:
                 yield None, f"record {n}: mapped keys absent"
         return
@@ -480,9 +712,11 @@ def _iter_parsed(path: Path, profile: dict, max_lines: int | None = None):
                 if not kv:
                     yield None, f"line {n}: no key=value pairs"
                     continue
-                extracted = _extract_from_row(kv, fmap, cts)
+                consumed = set()
+                extracted = _extract_from_row(kv, fmap, cts, curl, consumed_out=consumed)
                 if any(v.strip() for v in extracted.values()):
-                    yield _to_canonical(extracted, s, http_verdict=http_v), None
+                    extras = _pack_extras(kv, consumed)
+                    yield _to_canonical(extracted, s, http_verdict=http_v, extras=extras), None
                 else:
                     yield None, f"line {n}: mapped keys absent"
         return
@@ -509,10 +743,12 @@ def _iter_parsed(path: Path, profile: dict, max_lines: int | None = None):
         from . import sniff
         for rec in sniff.iter_xml_records(path, max_records=max_lines):
             n += 1
-            extracted = _extract_from_row(rec, fmap, cts)
+            consumed = set()
+            extracted = _extract_from_row(rec, fmap, cts, curl, consumed_out=consumed)
             if any(v.strip() for v in extracted.values()):
                 raw_s = ", ".join(f"{k}={v}" for k, v in list(rec.items())[:14])
-                yield _to_canonical(extracted, raw_s, http_verdict=http_v), None
+                extras = _pack_extras(rec, consumed)
+                yield _to_canonical(extracted, raw_s, http_verdict=http_v, extras=extras), None
             else:
                 yield None, f"record {n}: mapped XML elements absent"
         return
@@ -751,22 +987,36 @@ def _ingest_csv_sql_declarative(con, path: Path, start: int, clean: dict) -> int
     encoding = parsers.detect_encoding(path)
     enc_opt = ", encoding='utf-16'" if encoding == "utf-16" else ""
     delim = clean.get("delimiter") or ","
-    with parsers.open_text(path, newline="") as fh:
-        try:
-            header = next(csv.reader(_clean_nul_lines(fh), delimiter=delim))
-        except (StopIteration, csv.Error):
-            return -1
-    header_set = set(header)
+    header = [r[0] for r in con.execute(
+        f"DESCRIBE SELECT * FROM read_csv(?, all_varchar=true, header=true, sample_size=20, "
+        f"delim='{delim}'{enc_opt}, ignore_errors=true)",
+        [str(path)],
+    ).fetchall()]
+    if not header:
+        return -1
+    header_map: dict[str, str] = {}
+    for h in header:
+        if h and h.strip() and h.strip() not in header_map:
+            header_map[h.strip()] = h
     fmap = clean["field_map"]
     cts = clean.get("composite_ts")
 
+    def resolve_col(name: str) -> str | None:
+        if name in header:
+            return name
+        return header_map.get(name.strip())
+
+    def clean_col_sql(col: str) -> str:
+        q = _sql_q(col)
+        return f"CASE WHEN lower(trim({q})) IN ('', '-', 'null', 'none', 'n/a') THEN NULL ELSE trim({q}) END"
+
     def coalesce_col(canon: str) -> str:
-        cols = [c for c in field_columns(fmap.get(canon)) if c in header_set]
+        cols = [rc for c in field_columns(fmap.get(canon)) if (rc := resolve_col(c)) is not None]
         if not cols:
             return "NULL"
         if len(cols) == 1:
-            return f"nullif(trim({_sql_q(cols[0])}), '')"
-        return "coalesce(" + ", ".join(f"nullif(trim({_sql_q(c)}), '')" for c in cols) + ")"
+            return clean_col_sql(cols[0])
+        return "coalesce(" + ", ".join(clean_col_sql(c) for c in cols) + ")"
 
     def ts_parse_sql(expr: str) -> str:
         return (
@@ -786,8 +1036,11 @@ def _ingest_csv_sql_declarative(con, path: Path, start: int, clean: dict) -> int
             f"  try_strptime({expr}, '%b %d, %Y %H:%M:%S')) END)"
         )
 
-    if cts and cts[0] in header_set and cts[1] in header_set:
-        ts_raw_expr = f"nullif(trim({_sql_q(cts[0])}) || ' ' || trim({_sql_q(cts[1])}), ' ')"
+    cts0 = resolve_col(cts[0]) if cts else None
+    cts1 = resolve_col(cts[1]) if cts else None
+    if cts0 and cts1:
+        d_sql, t_sql = clean_col_sql(cts0), clean_col_sql(cts1)
+        ts_raw_expr = f"CASE WHEN {d_sql} IS NOT NULL AND {t_sql} IS NOT NULL THEN {d_sql} || ' ' || {t_sql} END"
     else:
         ts_raw_expr = coalesce_col("ts")
     ts_expr = "NULL" if ts_raw_expr == "NULL" else ts_parse_sql(ts_raw_expr)
@@ -843,6 +1096,86 @@ def _ingest_csv_sql_declarative(con, path: Path, start: int, clean: dict) -> int
     dp_expr = ("NULL" if dp_col == "NULL" else
                f"CASE WHEN try_cast({dp_col} AS INTEGER) BETWEEN 0 AND 65535 THEN {dp_col} END")
 
+    # Extended canonical fields (Wave 1 OCSF/ECS alignment)
+    dom_col = coalesce_col("domain")
+    if dom_col == "NULL":
+        domain_expr = "NULL"
+    else:
+        dom_norm = (
+            f"rtrim(regexp_replace("
+            f"split_part(regexp_replace(lower({dom_col}), '^[a-z][a-z0-9+.-]*://', ''), '/', 1), "
+            f"':[0-9]+$', ''), '.')"
+        )
+        domain_expr = (
+            f"CASE WHEN regexp_matches({dom_norm}, "
+            f"'^([a-z0-9_]([a-z0-9\\-_]{{0,61}}[a-z0-9])?\\.)+([a-z]{{2,63}}|xn--[a-z0-9\\-]{{1,58}}[a-z0-9])$') "
+            f"AND NOT regexp_matches({dom_norm}, '^\\d{{1,3}}(\\.\\d{{1,3}}){{3}}$') "
+            f"THEN substr({dom_norm}, 1, 253) END"
+        )
+    curl = clean.get("composite_url")
+    curl0 = resolve_col(curl[0]) if curl else None
+    curl1 = resolve_col(curl[1]) if curl else None
+    if curl0 and curl1:
+        s_q = f"nullif(nullif(trim({_sql_q(curl0)}), ''), '-')"
+        q_q = f"nullif(nullif(trim({_sql_q(curl1)}), ''), '-')"
+        url_expr = (
+            f"substr(CASE WHEN {s_q} IS NULL THEN NULL "
+            f"WHEN {q_q} IS NOT NULL THEN {s_q} || CASE WHEN contains({s_q}, '?') THEN '&' ELSE '?' END || {q_q} "
+            f"ELSE {s_q} END, 1, 1000)"
+        )
+    else:
+        u_url = coalesce_col("url")
+        url_expr = "NULL" if u_url == "NULL" else f"substr(nullif(nullif({u_url}, '-'), 'N/A'), 1, 1000)"
+
+    hm_col = coalesce_col("http_method")
+    hm_in = ", ".join(f"'{m}'" for m in sorted(_HTTP_METHODS))
+    http_method_expr = (
+        "NULL" if hm_col == "NULL" else
+        f"CASE WHEN upper({hm_col}) IN ({hm_in}) THEN upper({hm_col}) END"
+    )
+    hs_col = coalesce_col("http_status")
+    if hs_col == "NULL" and clean.get("http_verdict") and v_col != "NULL":
+        hs_col = v_col
+    http_status_expr = (
+        "NULL" if hs_col == "NULL" else
+        f"CASE WHEN try_cast({hs_col} AS INTEGER) BETWEEN 100 AND 599 THEN try_cast({hs_col} AS INTEGER) END"
+    )
+    ua_col = coalesce_col("user_agent")
+    user_agent_expr = "NULL" if ua_col == "NULL" else f"substr(nullif(nullif({ua_col}, '-'), 'N/A'), 1, 400)"
+
+    fh_col = coalesce_col("file_hash")
+    if fh_col == "NULL":
+        file_hash_expr = "NULL"
+    else:
+        fh_stripped = f"regexp_replace(lower({fh_col}), '^(sha256|sha-256|sha1|sha-1|md5):\\s*', '')"
+        file_hash_expr = (
+            f"CASE WHEN regexp_matches({fh_stripped}, '^([0-9a-f]{{32}}|[0-9a-f]{{40}}|[0-9a-f]{{64}})$') "
+            f"AND NOT regexp_matches({fh_stripped}, '^[0-9]+$') THEN {fh_stripped} END"
+        )
+
+    # Pack unmapped CSV columns into bounded compact JSON (`extras`), prioritizing security-critical keys.
+    mapped_raw = {
+        rc for c in _mapped_source_cols(fmap, cts, curl)
+        if (rc := resolve_col(c)) is not None
+    }
+    unmapped_all = [h for h in header if h and h.strip() and h not in mapped_raw]
+    unmapped_all.sort(key=lambda h: (0 if h.strip().lower() in _PRIORITY_EXTRAS else 1))
+    unmapped = unmapped_all[:32]
+    if not unmapped:
+        extras_expr = "NULL"
+    else:
+        per_cap = min(512, max(80, 3200 // len(unmapped)))
+        kv_parts = []
+        for h in unmapped:
+            q = _sql_q(h)
+            jk = json.dumps(h.strip(), ensure_ascii=False).replace("'", "''")
+            kv_parts.append(
+                f"CASE WHEN nullif(trim({q}), '') IS NOT NULL "
+                f"AND lower(trim({q})) NOT IN ('-', 'null', 'none', 'n/a') "
+                f"THEN '{jk}:' || CAST(to_json(substr(trim({q}), 1, {per_cap})) AS VARCHAR) END"
+            )
+        extras_expr = f"nullif('{{' || concat_ws(',', {', '.join(kv_parts)}) || '}}', '{{}}')"
+
     parts = []
     for name in header[:14]:
         if not name:
@@ -856,7 +1189,8 @@ def _ingest_csv_sql_declarative(con, path: Path, start: int, clean: dict) -> int
         f"""
         INSERT INTO raw_events
             (row_id, ts, ts_raw, srcip, dstip, dstport, username, program, hostname,
-             action, verdict, app, risk, bytes_sent, category, raw)
+             action, verdict, app, risk, bytes_sent, category, raw,
+             bytes_recv, domain, url, http_method, http_status, user_agent, file_hash, extras)
         SELECT
             row_number() OVER () - 1 + {start},
             {ts_expr},
@@ -873,7 +1207,15 @@ def _ingest_csv_sql_declarative(con, path: Path, start: int, clean: dict) -> int
             NULL,
             try_cast({coalesce_col('bytes_sent')} AS BIGINT),
             substr({coalesce_col('category')}, 1, 120),
-            substr({raw_expr}, 1, 2000)
+            substr({raw_expr}, 1, 2000),
+            try_cast({coalesce_col('bytes_recv')} AS BIGINT),
+            {domain_expr},
+            {url_expr},
+            {http_method_expr},
+            {http_status_expr},
+            {user_agent_expr},
+            {file_hash_expr},
+            {extras_expr}
         FROM read_csv(?, all_varchar=true, header=true, sample_size=-1,
                       delim='{delim}'{enc_opt}, ignore_errors=true)
         """,
@@ -899,7 +1241,8 @@ def ingest(con, path: Path, start: int, profile: dict, report,
                 total = added
                 used_sql = True
                 report(1.0)
-        except Exception:  # noqa: BLE001 - fall back to streaming Python staging
+        except Exception as exc:  # noqa: BLE001 - fall back to streaming Python staging
+            log.warning("custom_profiles: CSV SQL fast path failed for %s (%s); falling back to streaming", path.name, exc)
             con.execute("DELETE FROM raw_events WHERE row_id >= ?", [start])
 
     if not used_sql:
@@ -914,35 +1257,11 @@ def ingest(con, path: Path, start: int, profile: dict, report,
                 for rec, _err in _iter_parsed(path, clean, max_lines=config.MAX_ROWS or None):
                     if rec is None:
                         continue
-                    row_id = start + total
-                    ts = rec["ts"]
-                    writer.writerow([
-                        row_id,
-                        ts.isoformat(sep=" ") if ts else "",
-                        rec["ts_raw"] or "", rec["srcip"] or "", rec["dstip"] or "", rec["dstport"] or "",
-                        rec["username"] or "", rec["program"] or "", rec["hostname"] or "",
-                        rec["action"] or "", rec["verdict"] or "", rec["app"] or "",
-                        "", "" if rec["bytes_sent"] is None else rec["bytes_sent"],
-                        rec["category"] or "", rec["raw"] or "",
-                    ])
+                    writer.writerow(stage_24_row(start + total, rec))
                     total += 1
             report(0.9)
             if total:
-                cols = ("{row_id: 'BIGINT', ts: 'VARCHAR', ts_raw: 'VARCHAR', srcip: 'VARCHAR', dstip: 'VARCHAR', "
-                        "dstport: 'VARCHAR', username: 'VARCHAR', program: 'VARCHAR', hostname: 'VARCHAR', "
-                        "action: 'VARCHAR', verdict: 'VARCHAR', app: 'VARCHAR', risk: 'INTEGER', "
-                        "bytes_sent: 'BIGINT', category: 'VARCHAR', raw: 'VARCHAR'}")
-                con.execute(f"""
-                    INSERT INTO raw_events
-                        (row_id, ts, ts_raw, srcip, dstip, dstport, username, program, hostname,
-                         action, verdict, app, risk, bytes_sent, category, raw)
-                    SELECT row_id, try_cast(nullif(ts, '') AS TIMESTAMP), nullif(ts_raw, ''),
-                           nullif(srcip, ''), nullif(dstip, ''), nullif(dstport, ''),
-                           nullif(username, ''), nullif(program, ''), nullif(hostname, ''),
-                           nullif(action, ''), nullif(verdict, ''), nullif(app, ''),
-                           risk, bytes_sent, nullif(category, ''), nullif(raw, '')
-                    FROM read_csv(?, header=false, columns={cols}, nullstr='', max_line_size=1048576)
-                """, [stage_path.as_posix()])
+                load_stage_24(con, stage_path)
             report(1.0)
         finally:
             stage_path.unlink(missing_ok=True)
