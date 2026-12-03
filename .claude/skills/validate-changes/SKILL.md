@@ -48,6 +48,15 @@ and the worktree copies with it. The rules since:
 The image of 2026-11-24 was built at 4e0fbdd (story 6 round 2): it has `/opt/sigma`, DuckDB 2.0.0 and a
 `static/` of that commit - the UI is checked through `npm run dev` against 8092, not that bundle.
 
+**Recent full verification suites (2026-12-03, commit `475ef3d`, gotchas #101–#105):**
+- Added 5 regression suites to `tests/run_checks.py` (34 total checks registered):
+  - `check_universal_ingest.py` (`universal_ingest`, 60 ok): Universal Ingest, customer fingerprints, envelopes, Drain templates, Admiralty D + U8 gates.
+  - `check_universal_detection_v2.py` (`universal_detection_v2`, 53 ok): 24-col OCSF/ECS schema, multi-type offline IOC (`R3007`–`R3009`), `ASOF JOIN` sliding windows, `R4001`–`R4005`, non-Windows SigmaHQ (553 runnable).
+  - `check_logic_hardening.py` (`logic_hardening`, 15 ok): FortiGate `sessionid=0`, Check Point unquoted syslog, Supabase causal tie-breaker & 400 exclusion, `*-BRUTE-4`/`*-AUTH-1`, `R2007` overnight silence, Windows calibration, `severity.py` escalations, ReDoS guard.
+  - `check_arch_scale.py` (`arch_scale`, 19 ok): DuckDB `memory_limit`/`temp_directory`, isolated worker subprocess + `timings_ms`, offline intel freshness (`intel.status`, `/api/rules/intel-status`), per-customer SQLite WAL index (`customer_index.py`), monolith split integrity.
+  - `check_security_hardening.py` (`security_hardening`, 27 ok): cross-process `filelock.py`, ReDoS bypasses + 5s subprocess regex `dry_run`, chunked `StreamBodyLimitMiddleware` (413) + gzip caps, LLM SSRF/metadata DNS, SVG comments/SMIL/CSS escapes, full-archive ZIP-bomb, allowlisted worker env, `AUTH_DIR/enrichment` (`0600`) + `users.json` (`0600`), authenticated `/docs`/`/openapi.json`, strict CSP/HSTS, traceback stripping, Copilot framing/type guard.
+- Verified in `forensic-dev` (non-root `appuser` UID 10001): 24/24 core + universal suites PASS (1,057 ok) + 18/18 security & core suites PASS (967 ok, including `authz` 67 ok clean exit).
+
 **The figures of the full run on 2026-11-30** (branch `cloud-only-llm` with `main` c878dd8 merged in,
 25 checks, all PASS, 1,218 `ok` lines): workflow 167, report 122, projects 91, mcp 70, windows_rules 69,
 google_login 67, authz 65, llm_settings 65, case_flow 56, windows 55, ingest 53, triage 52, jobs 45,

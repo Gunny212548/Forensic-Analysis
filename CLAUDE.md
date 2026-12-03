@@ -98,23 +98,26 @@ app/              FastAPI app - main.py (session middleware, static mount), conf
                   category, below), data/windows (Windows message templates),
                   mcp_server.py
   services/ingest/     archive identify logsources parsers decode pipeline winevent
-                       checkpoint_le products period provenance repro merge
-                       custom_profiles sniff infer fingerprint generic_schemas
-                       envelopes templates universal mapping_actions
-  services/detection/  rules common rules_firewall rules_paloalto rules_checkpoint
-                       rules_fortigate rules_windows rules_auth rules_linux rules_esxi
-                       rules_entra rules_supabase rules_sigma rules_sigma_generic
-                       sigma sigma_generic rule_meta lines areas severity
-                       intel profiles confidence
+                       checkpoint_le products period provenance repro merge worker
+                       custom_profiles regex_guard regex_dryrun field_cleaners
+                       profile_store csv_sql_ingest sniff infer fingerprint
+                       generic_schemas envelopes templates universal mapping_actions
+  services/detection/  rules rules_generic common rules_firewall rules_paloalto
+                       rules_checkpoint rules_fortigate rules_windows rules_auth
+                       rules_linux rules_esxi rules_entra rules_supabase rules_sigma
+                       rules_sigma_generic sigma sigma_generic sigma_common rule_meta
+                       meta_generic meta_firewall meta_windows meta_auth_supa lines
+                       areas severity intel profiles confidence
   services/findings/   review lifecycle finding_ids finding_queries related
   services/case/       case_flow case_views task_views overview projects investigation
-                       case_delete customer_delete window event_queries graph_queries
-                       findings_index
-  services/ai/         llm llm_settings triage
+                       case_delete customer_delete customer_index window event_queries
+                       graph_queries findings_index
+  services/ai/         llm llm_settings triage enrichment copilot command_analyzer
+                       peer_review cluster_triage rule_optimizer parser_gen
   services/report/     report report_skeleton report_summary report_th stix_export
                        attack_layer veris
   services/access/     auth authz google_login
-  services/store/      db storage custody hashchain filestamp jobs
+  services/store/      db storage custody hashchain filelock filestamp jobs
 frontend/         Vite + React source; `npm run build` writes static/ (generated)
 tests/            check_*.py - one per layer; gen_*.py - seeded synthetic data with
                   ground truth; bench_*.py - the local model; baseline.json - parity;
@@ -179,7 +182,9 @@ POST /api/upload
     .gz / .zip kept compressed in raw/ (services/ingest/archive.py, FR-2.3)
   → manifest status=queued, return case_id immediately
   → jobs.submit(): a job file + a bounded worker pool run pipeline.process_case
-    (services/store/jobs.py, gotcha #48; queued work survives a restart)
+    in an isolated OS worker subprocess (`services/ingest/worker.py`, `JOB_SUBPROCESS=1`
+    in prod with allowlisted env - zero secrets passed, gotchas #48, #104, #105;
+    per-connection DuckDB `memory_limit`/`temp_directory` spill guard in `db.py`)
 
 pipeline.process_case  (services/ingest/pipeline.py)
   CSV  → fast path: DuckDB reads + decodes the file itself. The column
@@ -213,9 +218,10 @@ pipeline.process_case  (services/ingest/pipeline.py)
        → sigma.apply_marks: SigmaHQ's other rules mark events (`sigma_marks`),
          the manifest's `sigma` says which commit ran and what could not
          (converted at image build into /opt/sigma, gotcha #79)
-       → escalations, profiles, FD ids
-       → status=ready (or failed + error/traceback on the manifest)
-       → triage.enqueue: the AI reviews every suggestion in the background, one
+       → escalations, profiles, FD ids (cross-process `filelock.py`), manifest `timings_ms`,
+         warm `customer_index.py` (`customers/<id>/index.sqlite`)
+       → status=ready (or failed + error on the manifest; `traceback` stripped from API)
+       → triage.enqueue: parent FastAPI queues AI review in the background, one
          case at a time; the count on the manifest's `ai_review: {status, done,
          total, failed, model}` (gotchas #64, #71)
 
@@ -233,7 +239,7 @@ counts are in **`frontend-ui`**.
 Storage layout under `DATA_DIR` (`/data`) - **one store per customer**
 since 2026-10-14 (gotcha #40). `customers/<company_id>/` holds everything
 of that customer and nothing of anyone else's: `customer.json` the customer
-record · `projects/` its projects, one JSON each and its hash-chained `.log.jsonl` (question, status, renames, moves) · `cases/` manifests (small JSON) · `db/` per-case DuckDB · `raw/`
+record · `index.sqlite` per-customer persistent SQLite WAL summary & entity index (gotcha #104) · `projects/` its projects, one JSON each and its hash-chained `.log.jsonl` (question, status, renames, moves) · `cases/` manifests (small JSON) · `db/` per-case DuckDB · `raw/`
 original uploaded files, compressed ones kept compressed (audit trail) ·
 `analysis/` the AI's review of the suggestions (`<case>.triage.json`; a case from before 2026-11-23 may still hold its retired narrative, gotcha #86) ·
 `deleted/log.jsonl` hash-chained record of every case and project deleted · `jobs/` one file per unfinished case (gotcha #48) ·
@@ -247,17 +253,16 @@ data: `intel/` threat-intel feed files (see gotcha #17) · `tmp/` staging ·
 `deleted/customers.jsonl` hash-chained record of every customer deleted - metadata only,
 because the customer's own store went with it (gotcha #74) · `report/` the report skeletons,
 `<sha256>.docx` each, and their hash-chained `log.jsonl` (provider configuration, never in git) ·
-`settings/enrichment.json` + `settings/enrichment_log.jsonl` + `cache/enrichment_cache.json` (admin-configured VirusTotal / AbuseIPDB keys, audit log, and TTL cache; off by default, gotcha #100).
+`cache/enrichment_cache.json` (TTL cache for VirusTotal / AbuseIPDB lookups; keys and audit log moved to `AUTH_DIR/enrichment/` with `0600` in gotcha #105, with legacy fallback read from `DATA_DIR/settings/enrichment.json`).
 A project's report drafts and finals are the customer's: `customers/<id>/reports/<pj-id>/`, each
 one a line of the project's hash-chained log (gotcha #83).
-**Login accounts are not in `DATA_DIR` at all** (gotcha #41): `users.json` +
-`session_secret` live in `AUTH_DIR` (`/auth`, its own Docker volume
+**Login accounts and third-party API keys are not in `DATA_DIR` at all** (gotchas #41, #105): `users.json` (`0600`),
+`session_secret` (`0600`), `llm/`, and `enrichment/` live in `AUTH_DIR` (`/auth`, its own Docker volume
 `forensic-auth`; see *Login and roles* below).
 
-**Login and roles (FR-1, IAI-13, IAI-14; detail in `case-api`).** Every `/api/*` route
-needs a signed-in session except `/api/health`, `/api/auth/login`, `/api/auth/config` and
-Google's start / callback - one middleware in `app/main.py`, so a new router is protected
-without doing anything. Accounts live in `AUTH_DIR/users.json`, apart from customer data
+**Login, roles and runtime hardening (FR-1, IAI-13, IAI-14; detail in `case-api`, gotcha #105).** Every `/api/*` route
+and interactive API doc route (`/docs`, `/redoc`, `/openapi.json`) needs a signed-in session except `/api/health`, `/api/auth/login`, `/api/auth/config` and
+Google's start / callback - enforced in `app/main.py` alongside `StreamBodyLimitMiddleware` (chunked body cap), strict CSP (`script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`), `Permissions-Policy`, and HTTPS HSTS. The Docker container runs as non-root `appuser` (`10001`, `CapEff=0`, `NoNewPrivs=1`) via `docker-entrypoint.sh`. Accounts live in `AUTH_DIR/users.json`, apart from customer data
 (gotcha #41), made with `tools/create_user.py` or the Users page; there is no sign-up page.
 Roles admin / manager / analyst are one table, `authz.PERMISSIONS`, deny by default, asked by
 `authz.require` on the route - the server is the gate, the UI only reads it. Sign in with

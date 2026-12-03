@@ -91,6 +91,7 @@ POST /api/llm/test | /models                 "Reply with OK" to the typed endpoi
                                              profile's health); its model list (502 when
                                              the endpoint refuses)
 GET  /api/cases[?company_id=] | /{id}        the case list (manifests) | one manifest
+                                             (internal `traceback` stripped over HTTP, #105)
 GET  /api/cases/{id}/flow                    the six steps and each one's state,
                                              computed on the server (gotcha #52); the
                                              UI reads the task's since #88 - kept for MCP
@@ -147,6 +148,8 @@ GET  /api/cases/{id}/veris                   VERIS 1.4 record download; 409 if n
                                              high/critical finding
 GET  /api/cases/{id}/attack-layer            ATT&CK Navigator layer (format 4.5)
                                              download; 409 unless ready
+GET  /api/rules/intel-status                 offline threat-intel feed inventory, counts by
+                                             IOC type (ip/domain/url/hash), age & staleness (#104)
 GET  /api/rules[/{rid}]                      rule metadata: Sigma fields + ADS
                                              documentation (rule_meta.py)
 GET  /api/cases/{id}/graph                   the Attack path step: graph_queries.build_graph +
@@ -193,17 +196,19 @@ A manifest now carries more than the upload: `company_id`/`company_name`
 was uploaded into a project), `compression` (`gz`/`zip`/null), `size_bytes` (as
 uploaded) vs `uncompressed_bytes` (what the 10 GB limit is measured on),
 `members`/`skipped_members` for a zip (with each member's `row_id` range),
-`progress` while processing, `evidence` (SHA-256 of the raw file at
+`progress` while processing, `timings_ms` (per-stage durations in ms, gotcha #104),
+`evidence` (SHA-256 of the raw file at
 acquisition, gotcha #28), `mapping` (gotcha #27) and `escalations`
 (gotcha #26). Cases uploaded before these existed simply lack the keys -
 read them with `.get()`.
 
 ## Login
 
-**Login (FR-1, IAI-13).** Every `/api/*` route needs a signed-in session except
-`/api/health`, `/api/auth/login` and `/api/auth/config` - enforced by one
-middleware in `app/main.py`, so a new router is protected without doing
-anything. The page and its bundle stay public; they hold no data.
+**Login (FR-1, IAI-13).** Every `/api/*` route and interactive API doc route
+(`/docs`, `/redoc`, `/openapi.json`, gotcha #105) needs a signed-in session except
+`/api/health`, `/api/auth/login`, `/api/auth/config`, and Google's `/start` / `/callback` - enforced by one
+middleware in `app/main.py` alongside `StreamBodyLimitMiddleware` (chunked body cap),
+strict CSP, `Permissions-Policy`, and HTTPS HSTS. The page and its bundle stay public; they hold no data.
 - Accounts are made by an administrator with `tools/create_user.py`
   (add / list / remove) and kept in `AUTH_DIR/users.json`, apart from
   customer data (gotcha #41); there is no sign-up page on purpose. Passwords are

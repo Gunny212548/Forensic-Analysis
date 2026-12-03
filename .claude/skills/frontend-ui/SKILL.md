@@ -81,7 +81,7 @@ frontend/src/
                        #/upload -> #/tasks/new (2026-11-23);
                        signed out -> #/login, and signing in always
                        lands on the Overview (the user's call, 2026-10-16)
-  api.js               every call the UI makes, and nothing else
+  api.js               barrel re-export over frontend/src/api/{http,auth,cases,findings,reports,ai}.js (#104)
   format.js            fmtBytes/fmtTime/shortTs + the status & severity maps
   theme.js             light / dark, kept per browser in localStorage fa_theme
   pages/               Overview (#/dashboard[/<co>], two levels; TaskOverview) ·
@@ -98,8 +98,8 @@ frontend/src/
                        EvidencePanel (components/: one file of a task in a side
                        sheet - how it was read, custody, period, method and
                        Re-process, events in file order, exports, Delete) ·
-                       Users (the Settings menu item, admin: accounts and
-                       ReportSkeleton) · Llm (#/llm, Manage > LLM, admin: model
+                       Users (the Settings menu item, admin: accounts,
+                       IntelStatusPanel and ReportSkeleton) · Llm (#/llm, Manage > LLM, admin: model
                        profiles as cards + a side-sheet editor, gotcha #89) · Password
                        (#/password, the account's own password, 2026-11-30; the
                        sidebar shows a menu item only to a role with its `need`) · Login ·
