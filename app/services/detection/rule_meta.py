@@ -34,7 +34,7 @@ the last change to a rule's logic or level.
 
 import re
 
-from . import rules_sigma, sigma
+from . import rules_sigma, rules_sigma_generic, sigma, sigma_generic
 from .rules import RULE_LABELS, RULE_LEVEL
 
 AUTHOR = "forensic-analyzer"
@@ -65,6 +65,9 @@ TACTICS = {
     "t1685": ["defense_impairment"],
     # P2 WIN-HOST-4 - T1070.001 Clear Windows Event Logs (Stealth / Defense Evasion, TA0005).
     "t1070": ["defense_evasion"],
+    # Universal Detection v2 R4005 - Cloud/IAM manipulation & audit log tampering.
+    "t1098": ["persistence", "privilege_escalation"],
+    "t1562": ["defense_impairment", "defense_evasion"],
     # Supabase Storage bulk access - T1530 Data from Cloud Storage (Collection, TA0009).
     "t1530": ["collection"],
 }
@@ -216,10 +219,9 @@ RULE_META: dict[str, dict] = {
         "falsepositives": ["A user or script retrying a wrong password three or more times"],
         "ads": {
             "goal": "Detect password guessing from a single source.",
-            "strategy": "Sources with >=3 auth failures; every failure row of that source is flagged.",
+            "strategy": "Sources with >=3 auth failures within a 1-hour sliding window (untimed fallback when ts is NULL); every failure row in the burst is flagged.",
             "technical_context": "Counts per source across all accounts.",
-            "blind_spots": "Low-and-slow guessing spread across sources - R2005 covers that axis "
-                           "(gotcha #14). No time window: three failures months apart still count.",
+            "blind_spots": "Low-and-slow guessing spread across sources (R2005 covers that axis, gotcha #14) or spaced more than 1 hour apart.",
             "validation": "ESXi auth.log; nightfall-auth.log expects 8.",
             "response": "Look for a later success from the same source - R2008 flags it and "
                         "severity.py raises the path to high (credential-compromise).",
@@ -254,7 +256,7 @@ RULE_META: dict[str, dict] = {
                            "Monitoring systems probing many ports"],
         "ads": {
             "goal": "Detect a source probing many destination ports.",
-            "strategy": ">=10 distinct destination ports among a source's denied rows; only the "
+            "strategy": ">=10 distinct destination ports among a source's denied rows within a 1-hour sliding window; only the "
                         "denied rows are flagged (gotcha #23).",
             "technical_context": "Needs a destination-port column - Check Point has none, see R2003.",
             "blind_spots": "Scans the firewall allowed; slow scans under 10 ports; log sources "
@@ -273,7 +275,7 @@ RULE_META: dict[str, dict] = {
         "falsepositives": ["Customer-run scanners"],
         "ads": {
             "goal": "R2002's signal for log sources that name services instead of ports.",
-            "strategy": ">=20 distinct services among a source's denied rows.",
+            "strategy": ">=20 distinct services among a source's denied rows within a 1-hour sliding window.",
             "technical_context": "Reads the app/service column (Check Point 'Service').",
             "blind_spots": "Same as R2002; double-counts with it where both columns exist, which "
                            "is why confidence counts rule families, not ids (gotcha #20).",
@@ -311,11 +313,11 @@ RULE_META: dict[str, dict] = {
         "falsepositives": ["A roaming user failing once from each of several networks"],
         "ads": {
             "goal": "Catch guessing spread across sources, which per-source counting misses.",
-            "strategy": "Accounts with failures from >=5 distinct sources.",
+            "strategy": "Accounts with failures from >=5 distinct sources within a 7-day sliding window.",
             "technical_context": "Pairs with R2000 on the other axis (gotcha #14). Named a password "
                                  "spray until 2026-10-20; ATT&CK's spraying (T1110.003) is many "
                                  "accounts, which is R2009 - one account is guessing (T1110.001).",
-            "blind_spots": "Sprays under 5 sources; no time window.",
+            "blind_spots": "Sprays under 5 sources or spread over more than 7 days.",
             "validation": "Entra ID export (14 sources, one account) and ESXi root (6 sources).",
             "response": "Check every source that later succeeded on the account.",
         },
@@ -329,9 +331,9 @@ RULE_META: dict[str, dict] = {
         "falsepositives": ["Corporate proxies or VPN pools presenting many egress addresses"],
         "ads": {
             "goal": "Detect one account being used from many places at once.",
-            "strategy": ">=4 distinct sources succeeding for one account in the same clock hour.",
-            "technical_context": "Hour buckets, not a sliding window: a burst across a boundary splits.",
-            "blind_spots": "Bursts straddling the hour; slower credential sharing.",
+            "strategy": ">=4 distinct sources succeeding for one account within any 1-hour sliding window.",
+            "technical_context": "Uses an exact ASOF JOIN sliding window so bursts straddling a clock-hour boundary are caught.",
+            "blind_spots": "Slower credential sharing spaced more than 1 hour apart.",
             "validation": "Entra ID export: 16 sources in 89.251.0.0/24 within minutes - the case's "
                           "real finding (gotcha #14).",
             "response": "High: confirm with the account owner; check the sources' ownership.",
@@ -367,14 +369,11 @@ RULE_META: dict[str, dict] = {
                            "from the same address"],
         "ads": {
             "goal": "Flag the login that followed an attack - the moment the attacker got in.",
-            "strategy": "A success for an account from a source R2000 counts as brute-forcing, "
-                        "after that source's first failure on the same account; the success rows "
-                        "are flagged.",
-            "technical_context": "Shares R2000's source condition (rules.BRUTE_FORCE_SOURCES). Was "
+            "strategy": "A success for an account within 24 hours after the source completed an R2000 1-hour brute-force burst (>=3 failures) that included a failure on that account; only the success rows are flagged.",
+            "technical_context": "Aligned with R2000's 1-hour sliding burst condition via ASOF JOIN. Was "
                                  "severity.py raising an R1001 login finding until R1001 became an "
                                  "event type (2026-10-20).",
-            "blind_spots": "A login from a different address than the attack; no time window yet - "
-                           "a success months after the failures still counts.",
+            "blind_spots": "A login from a different address than the attack, or more than 24 hours after the burst.",
             "validation": "Same condition credential-compromise used on the ESXi auth.log and the "
                           "Entra ID export; nightfall-auth.log expects 1.",
             "response": "High: treat the account as compromised until the owner confirms the login.",
@@ -390,12 +389,11 @@ RULE_META: dict[str, dict] = {
         "ads": {
             "goal": "Detect one source trying many accounts - ATT&CK's password spraying.",
             "strategy": "Sources whose failed sign-ins and non-existent-account attempts name >=3 "
-                        "distinct accounts (case-insensitive); those rows are flagged.",
+                        "distinct accounts (case-insensitive) within a 24-hour sliding window; those rows are flagged.",
             "technical_context": "Threshold measured 2026-10-20: 71 sources in the customers' own "
                                  "logs each failed on exactly 1 account; recorded attacks reached "
                                  "4 and 31 (rules.SPRAY_MIN_ACCOUNTS).",
-            "blind_spots": "A spray spread across many sources, each trying few accounts; no time "
-                           "window yet.",
+            "blind_spots": "A spray spread across many sources, each trying few accounts, or spaced over more than 24 hours.",
             "validation": "Splunk attack_data Entra spray capture (31 accounts from one source); "
                           "nightfall-auth.log expects 11. Small real sample - experimental.",
             "response": "Medium: list the accounts tried and check each for a later success (R2008).",
@@ -427,10 +425,10 @@ RULE_META: dict[str, dict] = {
         "category": "firewall", "log_sources": ["paloalto-traffic", "fortigate-traffic"],
         "falsepositives": ["Backups and cloud sync uploads"],
         "ads": {
-            "goal": "Spot sessions that sent more than 50 MB.",
-            "strategy": "Rows with bytes sent > 50,000,000.",
+            "goal": "Spot single sessions or 1-hour cumulative flows that sent more than 50 MB.",
+            "strategy": "Single rows with bytes_sent > 50,000,000 OR cumulative (srcip, dstip) bytes_sent > 50,000,000 within a 1-hour sliding window.",
             "technical_context": "Needs a client-to-server byte count.",
-            "blind_spots": "Exfiltration split into many small sessions.",
+            "blind_spots": "Low-and-slow exfiltration spread across more than 1 hour or multiple destinations.",
             "validation": "Palo Alto corpus (8 on the beaconing host); nightfall-firewall.csv expects 2.",
             "response": "Medium alone; critical when the same host also shows another "
                         "post-intrusion behaviour (compromised-host).",
@@ -519,6 +517,137 @@ RULE_META: dict[str, dict] = {
             "validation": "Not separately measured on the current corpus.",
             "response": "Deprecated 2026-10-20 - no longer a finding; now a context fact (layer C): the events table shows the threat-intel listing "
                         "(docs/specs/rules_review.md).",
+        },
+    },
+    # ---- Universal Detection v2: multi-type offline IOC & cross-vendor packs ----
+    "R3007": {
+        "id": "9f2a8c31-6b4e-4d72-9c10-4e8f3b21a607",
+        "title": "Traffic or DNS query matching a known-bad domain",
+        "status": "experimental",
+        "techniques": ["T1071"],
+        "category": "dns", "log_sources": ["universal-ingest"],
+        "falsepositives": ["Sinkholed domains or stale indicators in offline feeds",
+                           "Security scanners or analysts resolving listed domains"],
+        "ads": {
+            "goal": "Match queried or requested external domains against offline domain threat-intel feeds.",
+            "strategy": "Exact or parent-domain suffix match of raw_events.domain against ioc(type='domain').",
+            "technical_context": "Reads domain populated by Universal Ingest (DNS, HTTP Host, TLS SNI, ECS/CEF/LEEF).",
+            "blind_spots": "Newly registered or unlisted C2 domains; internal TLDs are excluded from ioc.",
+            "validation": "Synthetic DNS and proxy corpora with ThreatFox/STIX 2.1 domain feeds (check_universal_detection_v2.py).",
+            "response": "High when allowed (capped medium if refused): inspect the host resolving the domain and related connections.",
+        },
+    },
+    "R3008": {
+        "id": "b4c1d7e2-3a58-49f1-8b23-7a6e91c40208",
+        "title": "Event referencing a known-bad file hash",
+        "status": "experimental",
+        "techniques": ["T1105"],
+        "category": "endpoint", "log_sources": ["universal-ingest"],
+        "falsepositives": ["Quarantined samples scanned by AV/EDR or forensic collection tools"],
+        "ads": {
+            "goal": "Match MD5/SHA1/SHA256 hashes observed in logs against offline malware-hash feeds.",
+            "strategy": "Case-insensitive exact match of raw_events.file_hash against ioc(type='hash').",
+            "technical_context": "Reads file_hash populated by EDR, AV, proxy, ECS/CEF/LEEF, or custom profiles.",
+            "blind_spots": "Repacked or newly compiled malware not yet in MalwareBazaar/ThreatFox/STIX feeds.",
+            "validation": "Synthetic EDR and STIX 2.1 hash bundle tests (check_universal_detection_v2.py).",
+            "response": "High: verify whether the binary executed on the host and whether it was quarantined.",
+        },
+    },
+    "R3009": {
+        "id": "c8e3a104-9d27-46c5-a412-5f3b80d71909",
+        "title": "HTTP request matching a known-bad URL",
+        "status": "experimental",
+        "techniques": ["T1105"],
+        "category": "proxy", "log_sources": ["universal-ingest"],
+        "falsepositives": ["Automated URL reputation checks or security crawlers"],
+        "ads": {
+            "goal": "Match observed HTTP URLs against offline malicious URL feeds (URLhaus, STIX 2.1).",
+            "strategy": "Normalized scheme-less match of raw_events.url (or domain + url) against ioc(type='url').",
+            "technical_context": "Reads url and domain populated by web, proxy, WAF, or ECS/CEF/LEEF logs.",
+            "blind_spots": "HTTPS paths invisible to un-decrypted network monitors; unlisted payload URLs.",
+            "validation": "Synthetic proxy and URLhaus CSV tests (check_universal_detection_v2.py).",
+            "response": "High when allowed (capped medium if refused): check if the payload downloaded and ran.",
+        },
+    },
+    "R4001": {
+        "id": "d1a4b9c6-5e23-48a7-9f31-2c8d64e10401",
+        "title": "Web exploit, path traversal, or webshell probe",
+        "status": "experimental",
+        "techniques": ["T1190"],
+        "category": "webserver", "log_sources": ["universal-ingest"],
+        "falsepositives": ["Vulnerability scanners and authorized penetration tests",
+                           "Applications passing SQL-like terms in query parameters"],
+        "ads": {
+            "goal": "Spot SQL injection, path traversal, JNDI/RCE, webshell, and sensitive config probes across any web/WAF/proxy log.",
+            "strategy": "Case-insensitive regex over url (or path-like app) for documented ATT&CK DET0080 AN0220 payload patterns.",
+            "technical_context": "Runs on Universal Ingest web/WAF/proxy logs; Supabase uses SUPA-MAL-1 instead.",
+            "blind_spots": "Exploit payloads sent strictly in POST bodies not captured in access logs.",
+            "validation": "Synthetic Nginx/IIS/WAF positive and benign URL fixtures (check_universal_detection_v2.py).",
+            "response": "High when 2xx/allowed (capped medium when 3xx redirect or 4xx/5xx blocked): inspect response status and host activity.",
+        },
+    },
+    "R4002": {
+        "id": "e2b5c8d7-6f34-49b8-8e42-3d9e75f20402",
+        "title": "HTTP authentication failures followed by 2xx access",
+        "status": "experimental",
+        "techniques": ["T1110"],
+        "category": "webserver", "log_sources": ["universal-ingest"],
+        "falsepositives": ["Users re-authenticating after expired browser sessions or OAuth token refresh"],
+        "ads": {
+            "goal": "Detect a client failing HTTP authentication (401/403) repeatedly and then succeeding (2xx) within one hour.",
+            "strategy": "Same srcip receives >= 3 HTTP 401/403 responses in a backward 1h window on the same normalized path followed by HTTP 200-299 on that path (excluding static assets).",
+            "technical_context": "Requires srcip, http_status, and ts; Supabase uses SUPA-AUTH-1 instead.",
+            "blind_spots": "Login endpoints returning HTTP 200 with an error body instead of 401/403.",
+            "validation": "Synthetic Nginx/IIS 401->200 burst and benign negative fixtures (check_universal_detection_v2.py).",
+            "response": "High: verify what resource was accessed after the failures and whether credentials were compromised.",
+        },
+    },
+    "R4003": {
+        "id": "f3c6d9e8-7a45-4ac9-9f53-4e0f86a30403",
+        "title": "Web path enumeration burst (403/404)",
+        "status": "experimental",
+        "techniques": ["T1595.003"],
+        "category": "webserver", "log_sources": ["universal-ingest"],
+        "falsepositives": ["Broken frontend asset bundles or authorized web vulnerability scanners"],
+        "ads": {
+            "goal": "Identify directory and endpoint brute-forcing (dirb/ffuf/nuclei) against web applications.",
+            "strategy": "Same srcip hits >= 20 distinct normalized URL paths returning HTTP 403 or 404 within a 1-hour sliding window.",
+            "technical_context": "Outer WHERE flags only the 403/404 rows; Supabase uses SUPA-SCAN-1 instead.",
+            "blind_spots": "Slow enumeration under 20 distinct paths per hour or servers returning 200 soft-404 pages.",
+            "validation": "Synthetic directory-scan and benign browsing fixtures (check_universal_detection_v2.py).",
+            "response": "Low: check whether any probed path returned 200 (follow-on R4001/R4002).",
+        },
+    },
+    "R4004": {
+        "id": "a4d7e0f9-8b56-4bd0-af64-5f1a97b40404",
+        "title": "DNS tunneling or high-entropy subdomain pattern",
+        "status": "experimental",
+        "techniques": ["T1071.004"],
+        "category": "dns", "log_sources": ["universal-ingest"],
+        "falsepositives": ["Telemetry, anti-spam DNSBL/SPF lookups, or proprietary SaaS encoding subdomains"],
+        "ads": {
+            "goal": "Detect DNS C2 tunneling (iodine, dnscat2, Cobalt Strike) and long encoded exfiltration labels.",
+            "strategy": "Either >= 30 distinct subdomains under one base domain in 1h with avg dot-stripped subdomain >= 20 chars (high), or an isolated leftmost label >= 45 chars with mixed alphanumeric high character diversity (medium); handles 2-level ccTLDs and excludes reverse DNS, DKIM/DMARC, internal TLDs, and major AV/CDN/SaaS suffixes.",
+            "technical_context": "Requires domain (and srcip/ts for the windowed cardinality branch).",
+            "blind_spots": "Low-rate DNS beacons under 30 unique labels/hour with short labels (<45 chars).",
+            "validation": "Synthetic single-label & multi-label DNS tunneling + long label + CDN/AV/DKIM/ccTLD benign fixtures (check_universal_detection_v2.py).",
+            "response": "High for tunneling bursts (medium for isolated long label): inspect the querying host and base domain ownership.",
+        },
+    },
+    "R4005": {
+        "id": "b5e8f1a0-9c67-4ce1-b075-6a2b08c50405",
+        "title": "High-risk cloud or IAM control-plane change",
+        "status": "experimental",
+        "techniques": ["T1098", "T1562.008"],
+        "category": "cloud", "log_sources": ["universal-ingest"],
+        "falsepositives": ["Authorized infrastructure-as-code (Terraform) or planned IAM/audit administration"],
+        "ads": {
+            "goal": "Surface high-signal cloud audit-log tampering and IAM privilege persistence across AWS, Azure, GCP, and Okta.",
+            "strategy": "Matches eventName / operationName / eventType / protoPayload.methodName (in extras) or action/app against documented impairment and IAM-manipulation operations.",
+            "technical_context": "Reads extras JSON populated by Universal Ingest (CloudTrail, Azure Activity, GCP Audit, Okta, ECS); destructive impairment and high-risk IAM/MFA ops are high, dual-use config writes and denied AWS/Azure/GCP/Okta calls are capped to medium.",
+            "blind_spots": "Provider-specific custom API names outside the curated high-signal list.",
+            "validation": "Synthetic AWS CloudTrail, Azure Activity, and Okta fixtures (check_universal_detection_v2.py).",
+            "response": "High: confirm with cloud admins whether the IAM or audit-trail change was authorized.",
         },
     },
     # ---- Palo Alto (rules_paloalto.py, docs/specs/per_product_rules.md story 2) ----
@@ -1521,16 +1650,16 @@ def _describe_sigma(rid: str) -> dict:
     """A SigmaHQ rule as SigmaHQ wrote it: its author, link and licence (DRL 1.1), no ADS of ours;
     a filter of ours on it is named apart (S-D14)."""
     r = sigma.by_rid()[rid]
-    prov = sigma.bundle()["provenance"] or {}
+    prov = sigma.bundle()["provenance"] or sigma_generic.bundle()["provenance"] or {}
     return {
         "rid": rid, "label": RULE_LABELS.get(rid, r["title"]), "id": r["id"], "title": r["title"],
         "status": r["status"], "description": r.get("description") or "", "author": r.get("author"),
         "date": r.get("date"), "modified": r.get("modified"), "references": r.get("references") or [],
-        "logsource": r["logsource"], "log_sources": WINDOWS_SOURCES, "level": r["level"],
+        "logsource": r["logsource"], "log_sources": RULE_META[rid]["log_sources"], "level": r["level"],
         "tags": r.get("tags") or [], "falsepositives": r.get("falsepositives") or [],
         "origin": "SigmaHQ", "url": r["url"], "commit": prov.get("commit"),
         "license": prov.get("license"), "license_url": prov.get("license_url"),
-        "ads": None, "local_filter": sigma.local_filter(r),
+        "ads": None, "local_filter": sigma.local_filter(r) or sigma_generic.local_filter(r),
     }
 
 
@@ -1627,11 +1756,12 @@ _SIGMA_PAIRS: dict[str, set] = {}
 _SIGMA_TACTICS: dict[str, set] = {}
 _SIGMA_RULE_TACTICS: dict[str, list[str]] = {}
 _SIGMA_SHARED: dict[str, set] = {}
-for _rid in rules_sigma.ENTITY:
+for _rid in (*rules_sigma.ENTITY, *rules_sigma_generic.ENTITY):
     _r = sigma.by_rid()[_rid]
+    _sources = WINDOWS_SOURCES if "group" not in _r else [f"sigma-{_r['group']}"]
     RULE_META[_rid] = {"id": _r["id"], "title": _r["title"], "status": _r["status"],
                        "techniques": _r["techniques"], "category": _r["logsource"].get("category")
-                       or _r["logsource"].get("service"), "log_sources": WINDOWS_SOURCES,
+                       or _r["logsource"].get("service"), "log_sources": _sources,
                        "falsepositives": _r.get("falsepositives") or [], "origin": "SigmaHQ"}
     _tac = {_TAG_ALIAS.get(x, x) for x in (y.replace("-", "_") for y in _r.get("tactics") or [])}
     _tac &= set(_TACTIC_RANK)

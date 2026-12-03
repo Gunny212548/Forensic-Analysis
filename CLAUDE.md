@@ -31,9 +31,9 @@ Point and FortiGate (counted per session, gotcha #90; data transfer to a rare de
 #65-#70, #77, #78, `docs/specs/windows_rules.md` stories 5a-5h), Linux / ESXi sshd and Entra ID their sign-in rules (one template on attempts, gotcha #91) and Microsoft Defender's own verdicts (gotcha #76,
 `docs/specs/windows_defender_rules.md` story 5f - a product's verdict is an in-house rule, any other single
 event is SigmaHQ's). **SigmaHQ's Windows rules run beside ours since 2026-10-29** (story 6,
-`docs/specs/sigma_windows.md`, gotcha #79): a pinned commit converted at image build, high / critical as
-suggestions naming their author (DRL 1.1), the rest as marks on the timeline. The generic R-rules
-still run on every other product's rows. A suggestion is keyed on the entity its rule decided on (gotcha #69). **The AI
+`docs/specs/sigma_windows.md`, gotcha #79), extended on 2026-12-02 with **non-Windows SigmaHQ generic rules** (`sigma_generic.py`, `rules_sigma_generic.py`, `/opt/sigma/generic_rules.json`, 553 runnable across Webserver, Proxy, DNS, AWS CloudTrail, Azure, GCP, Okta, and structured Linux; `docs/specs/universal_detection_v2.md`, gotcha #102): the same pinned commit converted at image build, high / critical as
+suggestions naming their author (DRL 1.1), the rest as marks on the timeline. The generic R-rules (time-windowed `R2000`–`R2009`/`R3001`, multi-type offline IOC `R3003`–`R3009`, and cross-vendor Web/DNS/Cloud pack `R4001`–`R4005`)
+run on `product IS NULL` Universal Ingest rows and every product that does not supersede them. A suggestion is keyed on the entity its rule decided on (gotcha #69). **The AI
 explains every suggestion and never decides** (gotcha #72), **no cap** - in the background once the case is ready (gotchas #64,
 #71; the user, 2026-10-26: "ทุก Finding ที่เจอต้องได้รับการ review จาก AI"). **Every step must cite a
 standard that was actually read** (`docs/standards/SOURCES.md`). Design: `docs/specs/case_flow_design.md`
@@ -99,9 +99,12 @@ app/              FastAPI app - main.py (session middleware, static mount), conf
                   mcp_server.py
   services/ingest/     archive identify logsources parsers decode pipeline winevent
                        checkpoint_le products period provenance repro merge
+                       custom_profiles sniff infer fingerprint generic_schemas
+                       envelopes templates universal mapping_actions
   services/detection/  rules common rules_firewall rules_paloalto rules_checkpoint
                        rules_fortigate rules_windows rules_auth rules_linux rules_esxi
-                       rules_entra rules_sigma sigma rule_meta lines areas severity
+                       rules_entra rules_supabase rules_sigma rules_sigma_generic
+                       sigma sigma_generic rule_meta lines areas severity
                        intel profiles confidence
   services/findings/   review lifecycle finding_ids finding_queries related
   services/case/       case_flow case_views task_views overview projects investigation
@@ -361,7 +364,8 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #24 Why the workflow threshold is not "high or 2 families" (183 items opened); measured on the old scale - see #33.
 - #26 Severity is a Sigma level; a refused row is capped at medium; escalation patterns (credential-compromise high, compromised-host critical, attack-breadth high - Splunk RBA's 3 tactics / 4 rules / 7 days). `findings.lvl` stores weights.
 - #29 Every rule carries Sigma + ADS metadata; status is earned (no rule is `stable`); `tests/check_rule_meta.py`.
-- #35 Intel feeds may be STIX 2.1 bundles; only pure IP-equality indicators are taken.
+- #35 Intel feeds may be STIX 2.1 bundles; plain OR-equality indicators for IP, domain, URL, and file hashes (MD5/SHA1/SHA256) are loaded (`intel.py`, #102); compound `AND`/port/window patterns and revoked indicators are skipped.
+- #102 Universal Detection v2 (`docs/specs/universal_detection_v2.md`, `sigma_generic.py`, `rules_sigma_generic.py`, `tests/check_universal_detection_v2.py`): `raw_events` extended to 24 OCSF/ECS-aligned columns (`bytes_recv`, `domain`, `url`, `http_method`, `http_status`, `user_agent`, `file_hash`, `extras` JSON <=4 KB) with explicit column lists on all inserts and `db.raw_columns()` legacy 16-col guard; `intel.py` supports offline IP/domain/URL/hash IOCs (`R3007`–`R3009`); `R2000`/`R2002`/`R2003`/`R2006`/`R2009`/`R2005`/`R3001` use exact `ASOF JOIN` sliding windows (7d on `R2005` for Entra KM23, cumulative 1h >50MB on `R3001`); cross-vendor pack `R4001`–`R4005` (Web exploit, HTTP 401/403->2xx, 403/404 enum, DNS tunneling/DGA, Cloud/IAM control-plane); non-Windows SigmaHQ (`tools/sigma_build.py --scope generic`, 553 runnable) with quoted DuckDB JSONPath (`$."dotted.key"`) and strict `GROUP_WHERE` zero-bleed gating; `t1070` hardcoded in `rule_meta.TACTICS` for host runs.
 - #57 Behaviour profiles (`profiles.py`): per-source and per-account facts in SQL at ingest, ranked against the same evidence (none under 20), windows `[t, t+W]` for 1/10/60 min, n/a not 0; never a finding. ESXi logs one failed PAM attempt twice (pam_unix + sshd): only the sshd line is auth_failed (fixed, R2000 35->32 on auth.log).
 - #56 A rule only answers "known attack pattern?" (layer B); event type is layer A, context facts layer C (`event_queries.list_raw`). R1000-R1004 / R2001 / R3000 / R3006 left the rule set (metadata `deprecated`); R2008 login-after-brute-force, R2009 measured spray; R2005 renamed (branch `rules-layers`). Parity needs the intel feeds or R3003-R3006 read 0.
 - #99 Supabase HTTP / Storage CSV (`supabase-access-csv`, `rules_supabase.py`, `docs/specs/supabase_rules.md`): 8 rules (`SUPA-SCAN-1..3`, `SUPA-AUTH-1`, `SUPA-MAL-1`, `SUPA-DATA-1..2`, `SUPA-INTEL-1`), derived `supabase-<service>` hostnames, `/24` rotation rollup via `entity_src`, data-driven private-bucket public-access detection, Tukey extreme-outlier guard before `lines.evidence_line()` for 20-99 IP cohorts; `RULE_ID_PATTERN` caps area tokens at 3-5 chars, `UNION ALL` rules emit ATT&CK tags once in an outer SELECT, and every new rule / `NOT_APPLICABLE` string needs Thai text in `report_th.py` (`tests/check_supabase_rules.py`).

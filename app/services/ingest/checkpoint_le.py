@@ -169,6 +169,8 @@ def ingest_sql(con, path: Path, start: int = 0, encoding: str = "utf-8-sig") -> 
     con.execute(
         f"""
         INSERT INTO raw_events
+            (row_id, ts, ts_raw, srcip, dstip, dstport, username, program, hostname,
+             action, verdict, app, risk, bytes_sent, category, raw)
         SELECT
             n - 1 + {start}                                     AS row_id,
             -- time-in-milli (R81 CLI Reference, cp_log_export) writes milliseconds.

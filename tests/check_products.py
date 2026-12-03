@@ -174,7 +174,8 @@ def end_to_end(scratch: Path) -> None:
 
 
 PRODUCT_MODULES = ("rules_firewall", "rules_paloalto", "rules_checkpoint", "rules_fortigate",
-                   "rules_windows", "rules_auth", "rules_linux", "rules_esxi", "rules_entra", "rules_sigma")
+                   "rules_windows", "rules_auth", "rules_linux", "rules_esxi", "rules_entra",
+                   "rules_sigma", "rules_sigma_generic")
 
 
 def import_order(repo: str) -> None:

@@ -48,6 +48,7 @@ _WIN_UNTYPED = re.compile(r"^(\d{1,5}) ([\w.-]+): ")
 
 _EVENT_COLS = ["row_id", "ts", "ts_raw", "srcip", "dstip", "dstport", "username", "hostname",
                "action", "verdict", "app", "risk", "raw"]
+_EXT_EVENT_COLS = ["bytes_recv", "domain", "url", "http_method", "http_status", "user_agent", "file_hash"]
 
 
 def list_raw(case_id: str, limit: int, offset: int, order: str = "row",
@@ -125,6 +126,11 @@ def _events(con, cond: str, params: list, order: str, limit: int, offset: int) -
     thousands of findings to review. `cond` is built by the callers above from
     fixed fragments; every value in it is a bound parameter."""
     from ..detection.rules import DENY_VERDICTS
+    from ..store import db as _db
+
+    present_cols = _db.raw_columns(con)
+    ext_cols = [c for c in _EXT_EVENT_COLS if c in present_cols]
+    sel_cols = _EVENT_COLS + ext_cols
 
     # Time order puts rows with no parsed time last, and the row id breaks
     # ties so a page boundary never moves between two requests.
@@ -133,7 +139,7 @@ def _events(con, cond: str, params: list, order: str, limit: int, offset: int) -
     rows = con.execute(
         f"""
         WITH page AS (
-            SELECT {", ".join(_EVENT_COLS)}
+            SELECT {", ".join(sel_cols)}
             FROM raw_events WHERE {cond} ORDER BY {sort} LIMIT ? OFFSET ?
         ),
         refused AS (
@@ -150,7 +156,7 @@ def _events(con, cond: str, params: list, order: str, limit: int, offset: int) -
     ).fetchall()
     from ..detection import profiles
 
-    out = [dict(zip(_EVENT_COLS + ["src_refused"], r)) for r in rows]
+    out = [dict(zip(sel_cols + ["src_refused"], r)) for r in rows]
     listed = _listed(con, {ip for r in out for ip in (r["srcip"], r["dstip"]) if ip})
     # The source's behaviour profile, one line, where it has failures or
     # refusals to describe (profiles.py) - it replaces the bare refused count.
@@ -196,7 +202,7 @@ def _sigma_marks(con, row_ids: list[int]) -> dict[int, list[dict]]:
     if not row_ids or not con.execute("SELECT count(*) FROM duckdb_tables() "
                                       "WHERE table_name = 'sigma_marks'").fetchone()[0]:
         return {}
-    from ..detection import sigma
+    from ..detection import sigma, sigma_generic
 
     rules = sigma.by_rid()
     out: dict[int, list[dict]] = {}
@@ -206,7 +212,8 @@ def _sigma_marks(con, row_ids: list[int]) -> dict[int, list[dict]]:
         r = rules.get(rid, {})
         out.setdefault(row_id, []).append({
             "rid": rid, "title": r.get("title", rid), "level": level, "author": r.get("author"),
-            "url": r.get("url"), "twin_of": sigma.TWINS.get(r.get("id"))})
+            "url": r.get("url"),
+            "twin_of": sigma.TWINS.get(r.get("id")) or sigma_generic.TWINS.get(r.get("id"))})
     return out
 
 

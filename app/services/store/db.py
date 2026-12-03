@@ -27,30 +27,46 @@ from ... import config
 from ..detection import intel
 from . import storage
 
-RAW_COLUMNS = [
+LEGACY_RAW_COLUMNS = [
     "row_id", "ts", "ts_raw", "srcip", "dstip", "dstport", "username",
     "program", "hostname", "action", "verdict", "app", "risk",
     "bytes_sent", "category", "raw",
 ]
 
+EXTENDED_RAW_COLUMNS = [
+    "bytes_recv", "domain", "url", "http_method", "http_status",
+    "user_agent", "file_hash", "extras",
+]
+
+RAW_COLUMNS = LEGACY_RAW_COLUMNS + EXTENDED_RAW_COLUMNS
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS raw_events (
-  row_id     BIGINT,
-  ts         TIMESTAMP,   -- parsed real event time (NULL if unparseable)
-  ts_raw     VARCHAR,     -- original timestamp text, always kept
-  srcip      VARCHAR,
-  dstip      VARCHAR,
-  dstport    VARCHAR,
-  username   VARCHAR,
-  program    VARCHAR,     -- sshd, passwd... (line logs)
-  hostname   VARCHAR,
-  action     VARCHAR,     -- semantic: auth_failed, auth_success, ...
-  verdict    VARCHAR,     -- firewall: allow, deny, drop, ...
-  app        VARCHAR,
-  risk       INTEGER,
-  bytes_sent BIGINT,
-  category   VARCHAR,
-  raw        VARCHAR      -- original line / compact row text
+  row_id      BIGINT,
+  ts          TIMESTAMP,   -- parsed real event time (NULL if unparseable)
+  ts_raw      VARCHAR,     -- original timestamp text, always kept
+  srcip       VARCHAR,
+  dstip       VARCHAR,
+  dstport     VARCHAR,
+  username    VARCHAR,
+  program     VARCHAR,     -- sshd, passwd... (line logs)
+  hostname    VARCHAR,
+  action      VARCHAR,     -- semantic: auth_failed, auth_success, ...
+  verdict     VARCHAR,     -- firewall: allow, deny, drop, ...
+  app         VARCHAR,
+  risk        INTEGER,
+  bytes_sent  BIGINT,
+  category    VARCHAR,
+  raw         VARCHAR,     -- original line / compact row text
+  -- OCSF/ECS-aligned extended canonical fields (universal_detection_v2 Wave 1)
+  bytes_recv  BIGINT,
+  domain      VARCHAR,     -- DNS query domain, HTTP Host, TLS SNI
+  url         VARCHAR,     -- HTTP URI path + query
+  http_method VARCHAR,     -- uppercase HTTP verb (GET, POST, ...)
+  http_status INTEGER,     -- HTTP status code (100-599)
+  user_agent  VARCHAR,     -- HTTP User-Agent
+  file_hash   VARCHAR,     -- lowercase hex MD5 / SHA1 / SHA256
+  extras      VARCHAR      -- compact JSON of unmapped structured fields (<=4KB)
 );
 
 CREATE TABLE IF NOT EXISTS findings (
@@ -113,6 +129,11 @@ def connect(case_id: str, read_only: bool = False) -> duckdb.DuckDBPyConnection:
     # timestamp means the same thing wherever it is cast (config.EVENT_TZ_*).
     con.execute(f"SET TimeZone = '{config.EVENT_TZ_NAME}'")
     return con
+
+
+def raw_columns(con: duckdb.DuckDBPyConnection) -> set[str]:
+    """Column names present on the active `raw_events` table (supports legacy 16-col DBs and temp shadowing)."""
+    return {r[0] for r in con.execute("DESCRIBE raw_events").fetchall()}
 
 
 def entity_sql(con, f: str = "f", r: str = "r") -> tuple[str, str]:

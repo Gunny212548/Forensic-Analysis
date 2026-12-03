@@ -28,8 +28,8 @@ R2001 (refused repeatedly), R3000 (the vendor's app risk) and R3006 (a listed
 scanner refused) moved there. Their metadata stays in rule_meta.py, status
 `deprecated`, so cases processed before still show what their findings were.
 
-Correlation rules still count over the whole evidence item; time windows are
-the next story (rules_review.md Q18, measured on our own data).
+Correlation rules use exact sliding time windows via `ASOF JOIN` / backward
+`RANGE` windows (with untimed fallbacks where applicable).
 """
 
 import duckdb
@@ -37,14 +37,6 @@ import duckdb
 from ..ingest.products import PRODUCTS
 from .common import DENY_VERDICTS, IPV4_RE, NON_PUBLIC_IPV4_RE  # noqa: F401 - re-exported
 from .severity import WEIGHT
-
-# A source counted as brute-forcing: R2000's condition, shared with R2008 so
-# "login after brute force" can never disagree with what R2000 flagged.
-BRUTE_FORCE_SOURCES = """
-    SELECT srcip, count(*) AS n FROM raw_events
-    WHERE action = 'auth_failed' AND srcip IS NOT NULL
-    GROUP BY srcip HAVING count(*) >= 3
-"""
 
 # IPV4_RE / NON_PUBLIC_IPV4_RE (common.py): what R2007 treats as a public IPv4 destination,
 # written into its SQL below verbatim (tests/check_profiles.py checks it).
@@ -58,66 +50,141 @@ BRUTE_FORCE_SOURCES = """
 # files is a small sample, hence status experimental.
 SPRAY_MIN_ACCOUNTS = 3
 
+# High-signal web exploit / traversal / webshell / sensitive-config regex (OWASP / ATT&CK DET0080 AN0220).
+# Single quotes are SQL-escaped ('') for direct interpolation into DuckDB string literals.
+_WEB_EXPLOIT_RE = (
+    r"(\.\./|\.\.\\|%2e%2e|%252e%252e|"
+    r"/etc/passwd|/etc/shadow|win\.ini|boot\.ini|"
+    r"union(\s|%20|\+|/\*[^*]*\*/)+(all(\s|%20|\+|/\*[^*]*\*/)+)?select|"
+    r"(''|%27)(\s|%20|\+)*(or|and)(\s|%20|\+)*(''?1''?(=|%3d)''?1|true)|"
+    r"(waitfor(\s|%20|\+)+delay|benchmark\s*\(|sleep\s*(?:\(|%28)\s*\d+\s*(?:\)|%29))|"
+    r"(\$\{|%24%7b)jndi:(ldap|rmi|dns|iiop)s?://|"
+    r"xp_cmdshell|"
+    r"(\?|&)(cmd|exec|command|shell)=[^&]*(?:whoami|\bid\b|uname|\bcat\b|\bcurl\b|\bwget\b|bash|\bsh\b|powershell|cmd\.exe|\bnc\b|python|perl|php|passwd|shadow|;|%3b|\||%7c|`|\$\(|%20|\+)|"
+    r"/(?:\.env|\.git/(?:config|head)|wp-config\.php|actuator/env|phpinfo\.php)(?:$|\?))"
+)
+
+# High-signal cloud / IAM audit operations (AWS CloudTrail, Azure Activity, GCP Audit, Okta).
+# Split into destructive log impairment (high, T1562.008), high-risk IAM/MFA (high, T1098),
+# and dual-use/routine config writes (medium).
+_CLOUD_IMPAIR_HIGH = (
+    "'stoplogging', 'deletetrail', 'deleteflowlogs', 'deletealarm', 'deletedetector', "
+    "'deleteactivitylogalert', 'deletesink', "
+    "'microsoft.insights/activitylogalerts/delete', 'microsoft.insights/diagnosticsettings/delete'"
+)
+_CLOUD_IMPAIR_MED = (
+    "'updatetrail', 'puteventselectors', 'updatesink', 'updatediagnosticsetting', "
+    "'microsoft.insights/diagnosticsettings/write'"
+)
+_CLOUD_IAM_HIGH = (
+    "'createaccesskey', 'createserviceaccountkey', 'attachuserpolicy', 'attachrolepolicy', "
+    "'putuserpolicy', 'putrolepolicy', 'updateassumerolepolicy', 'createpolicyversion', "
+    "'createloginprofile', 'updateloginprofile', 'deactivatemfadevice', 'deletevirtualmfadevice', "
+    "'setiampolicy', 'user.mfa.factor.deactivate', 'system.mfa.factor.deactivate'"
+)
+_CLOUD_IAM_MED = (
+    "'addusertogroup', 'microsoft.authorization/roleassignments/write'"
+)
+_CLOUD_IMPAIR_OPS = f"{_CLOUD_IMPAIR_HIGH}, {_CLOUD_IMPAIR_MED}"
+_CLOUD_IAM_OPS = f"{_CLOUD_IAM_HIGH}, {_CLOUD_IAM_MED}"
+_CLOUD_MED_OPS = f"{_CLOUD_IMPAIR_MED}, {_CLOUD_IAM_MED}"
+
 RULES: list[tuple[str, str]] = [
-    # ---------- R2xxx: correlation ----------
-    ("R2000", f"""
+    # ---------- R2xxx: correlation (sliding time windows + untimed fallback) ----------
+    ("R2000", """
         INSERT INTO findings
-        SELECT e.row_id, 'R2000', NULL,
-               'Repeated brute-force from ' || e.srcip ||
-               ' (' || a.n || ' attempts)',
+        WITH ev AS (
+          SELECT row_id, srcip, ts FROM raw_events
+          WHERE action = 'auth_failed' AND srcip IS NOT NULL
+        ),
+        w AS (
+          SELECT srcip, ts AS t0,
+                 count(*) OVER (PARTITION BY srcip ORDER BY ts
+                                RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS n
+          FROM ev WHERE ts IS NOT NULL
+        ),
+        q AS (SELECT srcip, t0, max(n) AS n FROM w WHERE n >= 3 GROUP BY srcip, t0),
+        timed AS (
+          SELECT e.row_id, e.srcip, q.n
+          FROM ev e ASOF JOIN q ON e.srcip = q.srcip AND e.ts >= q.t0
+          WHERE e.ts IS NOT NULL AND e.ts <= q.t0 + INTERVAL 1 HOUR
+        ),
+        untimed AS (
+          SELECT e.row_id, e.srcip, a.n
+          FROM ev e JOIN (SELECT srcip, count(*) AS n FROM ev WHERE ts IS NULL
+                          GROUP BY srcip HAVING count(*) >= 3) a ON e.srcip = a.srcip
+          WHERE e.ts IS NULL
+        )
+        SELECT row_id, 'R2000', NULL,
+               'Repeated brute-force from ' || srcip || ' (' || n || ' attempts in 1h)',
                ['T1110.001']
-        FROM raw_events e
-        JOIN ({BRUTE_FORCE_SOURCES}) a ON e.srcip = a.srcip
-        WHERE e.action = 'auth_failed'
+        FROM (SELECT * FROM timed UNION ALL SELECT * FROM untimed)
     """),
-    # A scan is a source being *refused* across many ports, so both the count
-    # and the rows flagged are restricted to denied traffic. Without that
-    # restriction this fired on every row of any source that merely reaches
-    # 10 distinct ports - on the corpus it flagged a workstation's 18,972
-    # allowed connections as a port scan, and handed graph_queries.risk_scores() two
-    # lvl-7 terms with n=25,579 that pushed that host above real findings.
-    # Measured over 13,666 sources: distinct destination ports per source is
-    # median 1 / p90 1, 15 sources reach >=10 and every one of them is
-    # ordinary traffic, while deny-dominated sources top out at 1 port. So
-    # the deny filter removes 15 false positives and no true ones, and the
-    # >=10 threshold stays as it was - the threshold was never the problem,
-    # counting rows that were allowed was.
+    # A scan is a source being *refused* across many ports within a 1-hour sliding window
+    # (untimed fallback when ts IS NULL), restricted to denied rows on both inner and outer WHERE.
     ("R2002", f"""
         INSERT INTO findings
-        SELECT e.row_id, 'R2002', NULL,
-               'Port scan pattern from ' || e.srcip ||
-               ' (' || a.n || ' distinct destination ports refused)',
+        WITH ev AS (
+          SELECT row_id, srcip, dstport, ts FROM raw_events
+          WHERE dstport IS NOT NULL AND srcip IS NOT NULL AND verdict IN {DENY_VERDICTS}
+        ),
+        w AS (
+          SELECT srcip, ts AS t0,
+                 count(DISTINCT dstport) OVER (PARTITION BY srcip ORDER BY ts
+                                               RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS n
+          FROM ev WHERE ts IS NOT NULL
+        ),
+        q AS (SELECT srcip, t0, max(n) AS n FROM w WHERE n >= 10 GROUP BY srcip, t0),
+        timed AS (
+          SELECT e.row_id, e.srcip, q.n
+          FROM ev e ASOF JOIN q ON e.srcip = q.srcip AND e.ts >= q.t0
+          WHERE e.ts IS NOT NULL AND e.ts <= q.t0 + INTERVAL 1 HOUR
+        ),
+        untimed AS (
+          SELECT e.row_id, e.srcip, a.n
+          FROM ev e JOIN (SELECT srcip, count(DISTINCT dstport) AS n FROM ev WHERE ts IS NULL
+                          GROUP BY srcip HAVING count(DISTINCT dstport) >= 10) a ON e.srcip = a.srcip
+          WHERE e.ts IS NULL
+        )
+        SELECT row_id, 'R2002', NULL,
+               'Port scan pattern from ' || srcip || ' (' || n || ' distinct destination ports refused)',
                ['T1046']
-        FROM raw_events e
-        JOIN (SELECT srcip, count(DISTINCT dstport) AS n FROM raw_events
-              WHERE dstport IS NOT NULL AND srcip IS NOT NULL
-                AND verdict IN {DENY_VERDICTS}
-              GROUP BY srcip HAVING count(DISTINCT dstport) >= 10) a
-          ON e.srcip = a.srcip
-        WHERE e.verdict IN {DENY_VERDICTS}
+        FROM (SELECT * FROM timed UNION ALL SELECT * FROM untimed)
     """),
 
     # Service sweep: the equivalent of R2002 for logs that name the service
-    # ("http", "FW1_ica_services") instead of a numeric port - Check Point
-    # exports have no port column at all, so R2002 can never fire on them.
-    # Deny-restricted for the same reason, and the Check Point export shows
-    # why it matters: 900 distinct services appear among its denied rows and
-    # only 8 among its allowed ones, so the sweep is entirely in the denies.
-    # Unrestricted, this rule also claimed the 2,978 accepted rows - which
-    # are a policy gap, and R2004's finding, not a sweep.
+    # ("http", "FW1_ica_services") instead of a numeric port, in a 1-hour sliding window.
     ("R2003", f"""
         INSERT INTO findings
-        SELECT e.row_id, 'R2003', NULL,
-               'Service sweep from ' || e.srcip ||
-               ' (' || a.n || ' distinct services refused)',
+        WITH ev AS (
+          SELECT row_id, srcip, app, ts FROM raw_events
+          WHERE app IS NOT NULL AND srcip IS NOT NULL AND verdict IN {DENY_VERDICTS}
+            AND NOT starts_with(app, '/')
+            AND NOT starts_with(lower(app), 'http://')
+            AND NOT starts_with(lower(app), 'https://')
+        ),
+        w AS (
+          SELECT srcip, ts AS t0,
+                 count(DISTINCT app) OVER (PARTITION BY srcip ORDER BY ts
+                                           RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS n
+          FROM ev WHERE ts IS NOT NULL
+        ),
+        q AS (SELECT srcip, t0, max(n) AS n FROM w WHERE n >= 20 GROUP BY srcip, t0),
+        timed AS (
+          SELECT e.row_id, e.srcip, q.n
+          FROM ev e ASOF JOIN q ON e.srcip = q.srcip AND e.ts >= q.t0
+          WHERE e.ts IS NOT NULL AND e.ts <= q.t0 + INTERVAL 1 HOUR
+        ),
+        untimed AS (
+          SELECT e.row_id, e.srcip, a.n
+          FROM ev e JOIN (SELECT srcip, count(DISTINCT app) AS n FROM ev WHERE ts IS NULL
+                          GROUP BY srcip HAVING count(DISTINCT app) >= 20) a ON e.srcip = a.srcip
+          WHERE e.ts IS NULL
+        )
+        SELECT row_id, 'R2003', NULL,
+               'Service sweep from ' || srcip || ' (' || n || ' distinct services refused)',
                ['T1046']
-        FROM raw_events e
-        JOIN (SELECT srcip, count(DISTINCT app) AS n FROM raw_events
-              WHERE app IS NOT NULL AND srcip IS NOT NULL
-                AND verdict IN {DENY_VERDICTS}
-              GROUP BY srcip HAVING count(DISTINCT app) >= 20) a
-          ON e.srcip = a.srcip
-        WHERE e.verdict IN {DENY_VERDICTS}
+        FROM (SELECT * FROM timed UNION ALL SELECT * FROM untimed)
     """),
 
     # Policy gap: a source the firewall is overwhelmingly blocking still got
@@ -150,94 +217,136 @@ RULES: list[tuple[str, str]] = [
     """),
 
     # Distributed guessing: one account, failures arriving from many different
-    # sources. R2000 counts failures per *source* and cannot see this - in a
-    # real Azure AD export 14 distinct IPv4/IPv6 addresses each failed
-    # exactly once against the same account, so every per-source counter
-    # stayed at 1 while the account was plainly under attack.
-    # Was called "password spray" (T1110.003) until 2026-10-20; ATT&CK defines
-    # spraying as "a small list of commonly used passwords against many
-    # different accounts" - the opposite shape. Guessing one account's password
-    # is T1110.001 ("systematically guess the password"). Spraying is R2009.
+    # sources within a 7-day sliding window (preserves Entra KM23 multi-day rotating IPs, Q141).
     ("R2005", """
         INSERT INTO findings
-        SELECT e.row_id, 'R2005', NULL,
-               'Distributed password guessing against ' || e.username || ' from ' ||
-               a.n || ' distinct sources',
+        WITH ev AS (
+          SELECT row_id, username, srcip, ts FROM raw_events
+          WHERE action = 'auth_failed' AND username IS NOT NULL AND srcip IS NOT NULL
+        ),
+        w AS (
+          SELECT username, ts AS t0,
+                 count(DISTINCT srcip) OVER (PARTITION BY username ORDER BY ts
+                                             RANGE BETWEEN CURRENT ROW AND INTERVAL 7 DAY FOLLOWING) AS n
+          FROM ev WHERE ts IS NOT NULL
+        ),
+        q AS (SELECT username, t0, max(n) AS n FROM w WHERE n >= 5 GROUP BY username, t0),
+        timed AS (
+          SELECT e.row_id, e.username, q.n
+          FROM ev e ASOF JOIN q ON e.username = q.username AND e.ts >= q.t0
+          WHERE e.ts IS NOT NULL AND e.ts <= q.t0 + INTERVAL 7 DAY
+        ),
+        untimed AS (
+          SELECT e.row_id, e.username, a.n
+          FROM ev e JOIN (SELECT username, count(DISTINCT srcip) AS n FROM ev WHERE ts IS NULL
+                          GROUP BY username HAVING count(DISTINCT srcip) >= 5) a ON e.username = a.username
+          WHERE e.ts IS NULL
+        )
+        SELECT row_id, 'R2005', NULL,
+               'Distributed password guessing against ' || username || ' from ' || n || ' distinct sources',
                ['T1110.001']
-        FROM raw_events e
-        JOIN (SELECT username, count(DISTINCT srcip) AS n FROM raw_events
-              WHERE action = 'auth_failed' AND username IS NOT NULL
-                AND srcip IS NOT NULL
-              GROUP BY username HAVING count(DISTINCT srcip) >= 5) a
-          ON e.username = a.username
-        WHERE e.action = 'auth_failed'
+        FROM (SELECT * FROM timed UNION ALL SELECT * FROM untimed)
     """),
 
-    # Successful logins to one account from many sources inside the same
-    # hour. Ordinary users move between a handful of addresses across days;
-    # five addresses succeeding minutes apart is an address pool. Bucketing
-    # by hour is crude - a burst straddling the boundary splits - but it is
-    # one GROUP BY and needs no window functions.
+    # Successful logins to one account from >=4 distinct sources within any 1-hour sliding window
+    # (upgraded from fixed clock-hour bucketing to prevent hour-boundary splits).
     ("R2006", """
         INSERT INTO findings
+        WITH ev AS (
+          SELECT row_id, username, srcip, ts FROM raw_events
+          WHERE action = 'auth_success' AND username IS NOT NULL AND srcip IS NOT NULL AND ts IS NOT NULL
+        ),
+        w AS (
+          SELECT username, ts AS t0,
+                 count(DISTINCT srcip) OVER (PARTITION BY username ORDER BY ts
+                                             RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS n
+          FROM ev
+        ),
+        q AS (SELECT username, t0, max(n) AS n FROM w WHERE n >= 4 GROUP BY username, t0)
         SELECT e.row_id, 'R2006', NULL,
-               'Successful logins for ' || e.username || ' from ' || a.n ||
+               'Successful logins for ' || e.username || ' from ' || q.n ||
                ' distinct sources within one hour',
                ['T1078']
-        FROM raw_events e
-        JOIN (SELECT username, date_trunc('hour', ts) AS hr,
-                     count(DISTINCT srcip) AS n
-              FROM raw_events
-              WHERE action = 'auth_success' AND username IS NOT NULL
-                AND srcip IS NOT NULL AND ts IS NOT NULL
-              GROUP BY username, date_trunc('hour', ts)
-              HAVING count(DISTINCT srcip) >= 4) a
-          ON e.username = a.username AND date_trunc('hour', e.ts) = a.hr
-        WHERE e.action = 'auth_success'
+        FROM ev e ASOF JOIN q ON e.username = q.username AND e.ts >= q.t0
+        WHERE e.ts <= q.t0 + INTERVAL 1 HOUR
     """),
 
     # The login that followed the attack: a success for an account from a
-    # source that had brute-forced it (R2000's sources) and failed on that
-    # account earlier. This is "the attacker got in" - it used to exist only
-    # as severity.py raising an R1001 login-success finding, and R1001 is no
-    # longer a finding (layer A). Pairs on source *and* account, after the
-    # first failure, for the reasons severity.py gives (the owner logging in
-    # from home while someone else attacks the account is not this).
-    ("R2008", f"""
+    # source that had just hit R2000's 1-hour brute-force burst (>=3 failures)
+    # and failed on that account during that burst, within 24h after the burst.
+    ("R2008", """
         INSERT INTO findings
+        WITH ev AS (
+          SELECT row_id, srcip, username, ts FROM raw_events
+          WHERE action = 'auth_failed' AND srcip IS NOT NULL AND ts IS NOT NULL
+        ),
+        w AS (
+          SELECT row_id, srcip, ts AS t_end,
+                 count(*) OVER (PARTITION BY srcip ORDER BY ts
+                                RANGE BETWEEN INTERVAL 1 HOUR PRECEDING AND CURRENT ROW)
+                 - count(*) OVER (PARTITION BY srcip, ts ORDER BY row_id
+                                  ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS n
+          FROM ev
+        ),
+        q AS (
+          SELECT srcip, t_end, max(n) AS n, min(row_id) AS end_row_id
+          FROM w WHERE n >= 3 GROUP BY srcip, t_end
+        ),
+        f_burst AS (
+          SELECT f.srcip, f.username, q.t_end, q.n,
+                 CASE WHEN f.ts = q.t_end THEN greatest(q.end_row_id, f.row_id) ELSE q.end_row_id END AS end_row_id
+          FROM ev f ASOF JOIN q ON f.srcip = q.srcip AND f.ts <= q.t_end
+          WHERE f.username IS NOT NULL AND q.t_end <= f.ts + INTERVAL 1 HOUR
+        ),
+        q_user AS (
+          SELECT srcip, username, t_end, max(n) AS n, min(end_row_id) AS end_row_id
+          FROM f_burst GROUP BY srcip, username, t_end
+        ),
+        succ AS (
+          SELECT row_id, srcip, username, ts FROM raw_events
+          WHERE action = 'auth_success' AND srcip IS NOT NULL AND username IS NOT NULL AND ts IS NOT NULL
+        )
         SELECT s.row_id, 'R2008', NULL,
                'Login succeeded for ' || s.username || ' from ' || s.srcip ||
-               ' after ' || p.n || ' failed attempts from the same source',
+               ' after ' || q.n || ' failed attempts from the same source',
                ['T1078']
-        FROM raw_events s
-        JOIN (SELECT f.srcip, f.username, min(f.ts) AS first_fail, count(*) AS n
-              FROM raw_events f
-              JOIN ({BRUTE_FORCE_SOURCES}) b ON f.srcip = b.srcip
-              WHERE f.action = 'auth_failed' AND f.username IS NOT NULL
-              GROUP BY f.srcip, f.username) p
-          ON s.srcip = p.srcip AND s.username = p.username
-        WHERE s.action = 'auth_success' AND s.ts > p.first_fail
+        FROM succ s ASOF JOIN q_user q
+          ON s.srcip = q.srcip AND s.username = q.username AND s.ts >= q.t_end
+        WHERE s.ts <= q.t_end + INTERVAL 24 HOUR
+          AND (s.ts > q.t_end OR s.row_id > q.end_row_id)
     """),
 
-    # Password spraying as ATT&CK T1110.003 defines it: one source failing
-    # against many different accounts. A wrong password and a non-existent
-    # account both count - trying names that do not exist is part of it.
-    # Threshold measured, see SPRAY_MIN_ACCOUNTS. Accounts compared
-    # case-insensitively: Entra reports "Joe@x" and "joe@x" as one person.
+    # Password spraying (ATT&CK T1110.003): one source failing against >=3 distinct accounts
+    # within a 24-hour sliding window (untimed fallback when ts IS NULL).
     ("R2009", f"""
         INSERT INTO findings
-        SELECT e.row_id, 'R2009', NULL,
-               'Password spray from ' || e.srcip || ' (' || a.n ||
-               ' distinct accounts failed)',
+        WITH ev AS (
+          SELECT row_id, srcip, lower(username) AS u, ts FROM raw_events
+          WHERE action IN ('auth_failed', 'invalid_user')
+            AND srcip IS NOT NULL AND username IS NOT NULL
+        ),
+        w AS (
+          SELECT srcip, ts AS t0,
+                 count(DISTINCT u) OVER (PARTITION BY srcip ORDER BY ts
+                                         RANGE BETWEEN CURRENT ROW AND INTERVAL 24 HOUR FOLLOWING) AS n
+          FROM ev WHERE ts IS NOT NULL
+        ),
+        q AS (SELECT srcip, t0, max(n) AS n FROM w WHERE n >= {SPRAY_MIN_ACCOUNTS} GROUP BY srcip, t0),
+        timed AS (
+          SELECT e.row_id, e.srcip, q.n
+          FROM ev e ASOF JOIN q ON e.srcip = q.srcip AND e.ts >= q.t0
+          WHERE e.ts IS NOT NULL AND e.ts <= q.t0 + INTERVAL 24 HOUR
+        ),
+        untimed AS (
+          SELECT e.row_id, e.srcip, a.n
+          FROM ev e JOIN (SELECT srcip, count(DISTINCT u) AS n FROM ev WHERE ts IS NULL
+                          GROUP BY srcip HAVING count(DISTINCT u) >= {SPRAY_MIN_ACCOUNTS}) a ON e.srcip = a.srcip
+          WHERE e.ts IS NULL
+        )
+        SELECT row_id, 'R2009', NULL,
+               'Password spray from ' || srcip || ' (' || n || ' distinct accounts failed)',
                ['T1110.003']
-        FROM raw_events e
-        JOIN (SELECT srcip, count(DISTINCT lower(username)) AS n FROM raw_events
-              WHERE action IN ('auth_failed', 'invalid_user')
-                AND srcip IS NOT NULL AND username IS NOT NULL
-              GROUP BY srcip
-              HAVING count(DISTINCT lower(username)) >= {SPRAY_MIN_ACCOUNTS}) a
-          ON e.srcip = a.srcip
-        WHERE e.action IN ('auth_failed', 'invalid_user') AND e.username IS NOT NULL
+        FROM (SELECT * FROM timed UNION ALL SELECT * FROM untimed)
     """),
 
     # Beaconing: C2 gives itself away by *regularity*, not volume. Measure
@@ -325,14 +434,37 @@ RULES: list[tuple[str, str]] = [
           -- but every internal case of it is already excluded as RFC1918.
     """),
 
-    # ---------- R3xxx: single-event, network / firewall ----------
+    # ---------- R3xxx: single-event / cumulative network, firewall, multi-IOC ----------
     ("R3001", """
         INSERT INTO findings
+        WITH single AS (
+          SELECT row_id, srcip, dstip, bytes_sent AS total_bytes, false AS cum
+          FROM raw_events WHERE bytes_sent > 50000000
+        ),
+        ev AS (
+          SELECT row_id, srcip, dstip, ts, bytes_sent
+          FROM raw_events
+          WHERE bytes_sent > 0 AND bytes_sent <= 50000000
+            AND srcip IS NOT NULL AND dstip IS NOT NULL AND ts IS NOT NULL
+        ),
+        w AS (
+          SELECT srcip, dstip, ts AS t0,
+                 sum(bytes_sent) OVER (PARTITION BY srcip, dstip ORDER BY ts
+                                       RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS s
+          FROM ev
+        ),
+        q AS (SELECT srcip, dstip, t0, max(s) AS s FROM w WHERE s > 50000000 GROUP BY srcip, dstip, t0),
+        cum AS (
+          SELECT e.row_id, e.srcip, e.dstip, q.s AS total_bytes, true AS cum
+          FROM ev e ASOF JOIN q ON e.srcip = q.srcip AND e.dstip = q.dstip AND e.ts >= q.t0
+          WHERE e.ts <= q.t0 + INTERVAL 1 HOUR
+        )
         SELECT row_id, 'R3001', NULL,
-               'Large outbound transfer (' || bytes_sent || ' bytes) ' ||
+               CASE WHEN cum THEN 'Cumulative large outbound transfer (' || total_bytes || ' bytes in 1h) '
+                    ELSE 'Large outbound transfer (' || total_bytes || ' bytes) ' END ||
                coalesce(srcip, '?') || ' -> ' || coalesce(dstip, '?'),
                ['T1041']
-        FROM raw_events WHERE bytes_sent > 50000000
+        FROM (SELECT * FROM single UNION ALL SELECT * FROM cum)
     """),
     # Known-bad destination: the case's traffic met an address a public or
     # customer-supplied feed already attributes to malware infrastructure.
@@ -416,6 +548,259 @@ RULES: list[tuple[str, str]] = [
           AND regexp_matches(lower(category),
                              'malware|virus|spyware|botnet|command-and-control|\\bc2\\b')
     """),
+
+    # ---------- R3007-R3009: Multi-type offline threat intel (Wave 2) ----------
+    ("R3007", """
+        INSERT INTO findings
+        WITH doms AS (
+          SELECT DISTINCT domain, string_split(rtrim(lower(domain), '.'), '.') AS parts
+          FROM raw_events WHERE domain IS NOT NULL
+        ),
+        suf AS (
+          SELECT domain, array_to_string(parts[i:], '.') AS suffix
+          FROM (SELECT domain, parts, unnest(range(greatest(1, len(parts) - 15), len(parts))) AS i
+                FROM doms WHERE len(parts) >= 2)
+        ),
+        m AS (
+          SELECT s.domain, i.value AS ioc_val, i.source, i.note,
+                 row_number() OVER (PARTITION BY s.domain ORDER BY length(i.value) DESC, i.source) AS rk
+          FROM suf s
+          JOIN ioc i ON i.type = 'domain' AND s.suffix = i.value
+        )
+        SELECT e.row_id, 'R3007', NULL,
+               'Known-bad domain indicator ' || e.domain || ' (matched ' || m.ioc_val || ') [' || m.source ||
+               CASE WHEN m.note <> '' THEN ': ' || m.note ELSE '' END || ']',
+               ['T1071']
+        FROM raw_events e
+        JOIN m ON e.domain = m.domain AND m.rk = 1
+        WHERE e.domain IS NOT NULL
+    """),
+    ("R3008", """
+        INSERT INTO findings
+        WITH m AS (
+          SELECT e.row_id, e.file_hash, i.source, i.note,
+                 row_number() OVER (PARTITION BY e.row_id ORDER BY i.source) AS rk
+          FROM raw_events e
+          JOIN ioc i ON i.type = 'hash' AND lower(e.file_hash) = i.value
+          WHERE e.file_hash IS NOT NULL
+        )
+        SELECT row_id, 'R3008', NULL,
+               'Known-bad file hash indicator ' || file_hash || ' [' || source ||
+               CASE WHEN note <> '' THEN ': ' || note ELSE '' END || ']',
+               ['T1105']
+        FROM m WHERE rk = 1
+    """),
+    ("R3009", """
+        INSERT INTO findings
+        WITH cand AS (
+          SELECT row_id, url,
+                 rtrim(regexp_replace(lower(url), '^https?://', ''), '/') AS u_norm,
+                 CASE WHEN domain IS NOT NULL AND starts_with(url, '/')
+                      THEN rtrim(lower(rtrim(domain, '.') || url), '/') END AS u_full
+          FROM raw_events WHERE url IS NOT NULL
+        ),
+        m AS (
+          SELECT c.row_id, c.url, i.value AS ioc_val, i.source, i.note,
+                 row_number() OVER (PARTITION BY c.row_id ORDER BY i.source) AS rk
+          FROM cand c
+          JOIN ioc i ON i.type = 'url' AND (c.u_norm = i.value OR c.u_full = i.value)
+        )
+        SELECT row_id, 'R3009', NULL,
+               'Known-bad URL indicator ' || url || ' [' || source ||
+               CASE WHEN note <> '' THEN ': ' || note ELSE '' END || ']',
+               ['T1105']
+        FROM m WHERE rk = 1
+    """),
+
+    # ---------- R4xxx: Cross-vendor Universal Detection pack (Wave 3) ----------
+    ("R4001", f"""
+        INSERT INTO findings
+        SELECT row_id, 'R4001',
+               CASE WHEN http_status BETWEEN 300 AND 399 THEN {WEIGHT['medium']} ELSE NULL END,
+               'Web exploit / traversal probe from ' || coalesce(srcip, '?') || ': ' ||
+               substr(coalesce(url, app), 1, 160),
+               ['T1190']
+        FROM raw_events
+        WHERE coalesce(url, CASE WHEN starts_with(coalesce(app, ''), '/') THEN app END) IS NOT NULL
+          AND regexp_matches(lower(coalesce(url, app)), '{_WEB_EXPLOIT_RE}')
+    """),
+    ("R4002", """
+        INSERT INTO findings
+        WITH ev AS (
+          SELECT row_id, srcip, ts, http_status,
+                 coalesce(url, app, '?') AS target,
+                 lower(split_part(regexp_replace(coalesce(url, app, ''), '^https?://[^/]+', '', 'i'), '?', 1)) AS path_key
+          FROM raw_events
+          WHERE srcip IS NOT NULL AND ts IS NOT NULL
+            AND (http_status IN (401, 403) OR http_status BETWEEN 200 AND 299)
+        ),
+        scored AS (
+          SELECT row_id, srcip, ts, http_status, target, path_key,
+                 count(*) FILTER (WHERE http_status IN (401, 403)) OVER (
+                   PARTITION BY srcip, path_key ORDER BY ts
+                   RANGE BETWEEN INTERVAL 1 HOUR PRECEDING AND CURRENT ROW
+                 ) - count(*) FILTER (WHERE http_status IN (401, 403)) OVER (
+                   PARTITION BY srcip, path_key, ts ORDER BY row_id
+                   ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING
+                 ) AS prior_fails
+          FROM ev
+        )
+        SELECT row_id, 'R4002', NULL,
+               'HTTP ' || http_status || ' access to ' || substr(target, 1, 120) ||
+               ' from ' || srcip || ' after ' || prior_fails || ' HTTP 401/403 failures within 1h',
+               ['T1110']
+        FROM scored
+        WHERE http_status BETWEEN 200 AND 299
+          AND prior_fails >= 3
+          AND NOT regexp_matches(path_key, '(/favicon\\.ico|/robots\\.txt|\\.(ico|css|js|png|jpe?g|gif|svg|webp|woff2?|ttf|map))$')
+    """),
+    ("R4003", """
+        INSERT INTO findings
+        WITH ev AS (
+          SELECT row_id, srcip, split_part(url, '?', 1) AS path, ts
+          FROM raw_events
+          WHERE http_status IN (403, 404) AND srcip IS NOT NULL AND url IS NOT NULL
+        ),
+        w AS (
+          SELECT srcip, ts AS t0,
+                 count(DISTINCT path) OVER (PARTITION BY srcip ORDER BY ts
+                                            RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS n
+          FROM ev WHERE ts IS NOT NULL
+        ),
+        q AS (SELECT srcip, t0, max(n) AS n FROM w WHERE n >= 20 GROUP BY srcip, t0),
+        timed AS (
+          SELECT e.row_id, e.srcip, q.n
+          FROM ev e ASOF JOIN q ON e.srcip = q.srcip AND e.ts >= q.t0
+          WHERE e.ts IS NOT NULL AND e.ts <= q.t0 + INTERVAL 1 HOUR
+        ),
+        untimed AS (
+          SELECT e.row_id, e.srcip, a.n
+          FROM ev e JOIN (SELECT srcip, count(DISTINCT path) AS n FROM ev WHERE ts IS NULL
+                          GROUP BY srcip HAVING count(DISTINCT path) >= 20) a ON e.srcip = a.srcip
+          WHERE e.ts IS NULL
+        )
+        SELECT row_id, 'R4003', NULL,
+               'Web path enumeration from ' || srcip || ' (' || n || ' distinct 403/404 paths)',
+               ['T1595.003']
+        FROM (SELECT * FROM timed UNION ALL SELECT * FROM untimed)
+    """),
+    ("R4004", f"""
+        INSERT INTO findings
+        WITH d0 AS (
+          SELECT row_id, srcip, ts, rtrim(lower(domain), '.') AS dom,
+                 split_part(rtrim(lower(domain), '.'), '.', 1) AS lbl,
+                 len(string_split(rtrim(lower(domain), '.'), '.')) AS n_lbl,
+                 regexp_matches(
+                   rtrim(lower(domain), '.'),
+                   '\\.(co|or|go|ac|in|mi|net)\\.th$|\\.(co|org|ac|gov|me|net)\\.uk$|\\.(com|net|org|edu|gov)\\.au$|\\.(co|or|ne|go|ac)\\.jp$|\\.(co|or|go|ac|web|sch|net)\\.(id|kr)$|\\.(co|org|net|ac|gov)\\.(nz|za|in|il|ke)$|\\.(com|net|org|edu|gov)\\.(sg|my|cn|hk|tw|br|mx|tr|za|vn|id|ph|in|nz)$'
+                 ) AS is_2lvl
+          FROM raw_events
+          WHERE domain IS NOT NULL
+            AND NOT ends_with(rtrim(lower(domain), '.'), '.in-addr.arpa')
+            AND NOT ends_with(rtrim(lower(domain), '.'), '.ip6.arpa')
+            AND NOT starts_with(lower(domain), '_dmarc.')
+            AND NOT starts_with(lower(domain), '_acme-challenge.')
+            AND NOT contains(lower(domain), '._domainkey.')
+            AND NOT regexp_matches(rtrim(lower(domain), '.'),
+                '\\.(local|internal|lan|corp|home|localhost|localdomain|intranet|test|example|invalid|amazonaws\\.com|cloudfront\\.net|akamaiedge\\.net|akamaized\\.net|akamai\\.net|edgekey\\.net|edgesuite\\.net|akadns\\.net|googleapis\\.com|googleusercontent\\.com|googlevideo\\.com|1e100\\.net|azureedge\\.net|msedge\\.net|trafficmanager\\.net|windows\\.net|azure\\.com|microsoft\\.com|office365\\.com|fastly\\.net|cloudflare\\.net|aaplimg\\.com|icloud\\.com|apple\\.com|fbcdn\\.net|windowsupdate\\.com|sophosxl\\.net|mcafee\\.com|trendmicro\\.com|eset\\.com|spamhaus\\.org|uribl\\.com|mimecast\\.com|pphosted\\.com)$')
+        ),
+        d1 AS (
+          SELECT row_id, srcip, ts, dom, lbl,
+                 CASE WHEN is_2lvl THEN regexp_extract(dom, '([^.]+\\.[^.]+\\.[^.]+)$', 1)
+                      ELSE regexp_extract(dom, '([^.]+\\.[^.]+)$', 1) END AS base
+          FROM d0
+          WHERE (NOT is_2lvl AND n_lbl >= 3) OR (is_2lvl AND n_lbl >= 4)
+        ),
+        d AS (
+          SELECT row_id, srcip, ts, dom, lbl, base,
+                 replace(substr(dom, 1, greatest(0, length(dom) - length(base) - 1)), '.', '') AS sub_nodot
+          FROM d1
+          WHERE base <> ''
+        ),
+        long_lbl AS (
+          SELECT row_id, {WEIGHT['medium']} AS lvl,
+                 'long encoded subdomain (' || length(lbl) || ' chars): ' || dom AS why
+          FROM d
+          WHERE length(lbl) >= 45
+            AND regexp_matches(lbl, '[a-z]') AND regexp_matches(lbl, '[0-9]')
+            AND len(list_distinct(string_split(lbl, ''))) >= 10
+        ),
+        tun_w AS (
+          SELECT srcip, base, ts AS t0,
+                 count(DISTINCT dom) OVER (PARTITION BY srcip, base ORDER BY ts
+                                           RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS n,
+                 avg(length(sub_nodot)) OVER (PARTITION BY srcip, base ORDER BY ts
+                                              RANGE BETWEEN CURRENT ROW AND INTERVAL 1 HOUR FOLLOWING) AS avg_len
+          FROM d WHERE srcip IS NOT NULL AND ts IS NOT NULL
+        ),
+        tun_q AS (
+          SELECT srcip, base, t0, max(n) AS n, max(avg_len) AS avg_len
+          FROM tun_w WHERE n >= 30 AND avg_len >= 20 GROUP BY srcip, base, t0
+        ),
+        tun_hit AS (
+          SELECT d.row_id, {WEIGHT['high']} AS lvl,
+                 'tunneling pattern to ' || d.base || ' (' || q.n || ' distinct subdomains in 1h, avg subdomain ' ||
+                 cast(round(q.avg_len) AS INT) || ' chars)' AS why
+          FROM d ASOF JOIN tun_q q ON d.srcip = q.srcip AND d.base = q.base AND d.ts >= q.t0
+          WHERE d.srcip IS NOT NULL AND d.ts IS NOT NULL AND d.ts <= q.t0 + INTERVAL 1 HOUR
+        ),
+        hits AS (
+          SELECT row_id, max(lvl) AS lvl, arg_max(why, lvl) AS why
+          FROM (SELECT row_id, lvl, why FROM tun_hit UNION ALL SELECT row_id, lvl, why FROM long_lbl)
+          GROUP BY row_id
+        )
+        SELECT row_id, 'R4004', lvl, 'Suspicious DNS ' || why, ['T1071.004']
+        FROM hits
+    """),
+    ("R4005", f"""
+        INSERT INTO findings
+        WITH raw_j AS (
+          SELECT row_id, srcip, username, action, app,
+                 try_cast(extras AS JSON) AS ej
+          FROM raw_events
+        ),
+        ev AS (
+          SELECT row_id, srcip, username,
+                 lower(coalesce(
+                   nullif(json_extract_string(ej, '$."eventName"'), ''),
+                   nullif(json_extract_string(ej, '$."operationName.value"'), ''),
+                   nullif(json_extract_string(ej, '$."operationName"'), ''),
+                   nullif(json_extract_string(ej, '$."eventType"'), ''),
+                   nullif(json_extract_string(ej, '$."protoPayload.methodName"'), ''),
+                   nullif(json_extract_string(ej, '$."gcp.audit.method_name"'), ''),
+                   nullif(action, ''),
+                   nullif(app, '')
+                 )) AS op,
+                 lower(coalesce(
+                   nullif(json_extract_string(ej, '$."errorCode"'), ''),
+                   nullif(json_extract_string(ej, '$."status.value"'), ''),
+                   nullif(json_extract_string(ej, '$."outcome.result"'), ''),
+                   ''
+                 )) AS err_code,
+                 nullif(json_extract_string(ej, '$."protoPayload.status.code"'), '') AS gcp_code
+          FROM raw_j
+        ),
+        norm AS (
+          SELECT row_id, srcip, username, op, err_code, gcp_code,
+                 CASE WHEN contains(op, '.') AND NOT starts_with(op, 'user.') AND NOT starts_with(op, 'system.')
+                           AND NOT contains(op, '/')
+                      THEN regexp_extract(op, '[^.]+$', 0)
+                      ELSE op END AS op_key
+          FROM ev
+          WHERE op IS NOT NULL
+        )
+        SELECT row_id, 'R4005',
+               CASE WHEN err_code IN ('accessdenied', 'accessdeniedexception', 'unauthorizedoperation',
+                                      'client.unauthorizedoperation', 'forbidden', 'failed', 'failure', 'deny')
+                         OR (gcp_code IS NOT NULL AND gcp_code <> '0')
+                         OR op_key IN ({_CLOUD_MED_OPS})
+                    THEN {WEIGHT['medium']} ELSE NULL END,
+               'High-risk cloud / IAM control-plane operation ''' || op || ''' by ' ||
+               coalesce(username, srcip, '?'),
+               CASE WHEN op_key IN ({_CLOUD_IMPAIR_OPS}) THEN ['T1562.008'] ELSE ['T1098'] END
+        FROM norm
+        WHERE op_key IN ({_CLOUD_IMPAIR_OPS}, {_CLOUD_IAM_OPS})
+    """),
 ]
 
 
@@ -442,6 +827,14 @@ RULE_LABELS: dict[str, str] = {
     "R3003": "known-bad destination (allowed)",
     "R3004": "known-bad source (allowed)",
     "R3005": "known-bad destination (blocked)",
+    "R3007": "known-bad domain",
+    "R3008": "known-bad file hash",
+    "R3009": "known-bad URL",
+    "R4001": "web exploit / traversal",
+    "R4002": "HTTP auth fail then 2xx",
+    "R4003": "web path enumeration",
+    "R4004": "DNS tunneling / DGA",
+    "R4005": "cloud / IAM control change",
 }
 
 
@@ -473,6 +866,14 @@ RULE_LEVEL: dict[str, str] = {
     "R2008": "high",
     "R3002": "high",
     "R3003": "high",
+    "R3007": "high",
+    "R3008": "high",
+    "R3009": "high",
+    "R4001": "high",
+    "R4002": "high",
+    "R4003": "low",
+    "R4004": "high",
+    "R4005": "high",
 }
 
 
@@ -515,7 +916,23 @@ def family_sql(rid: str) -> str:
 # own rules match the same behaviour - generic rule id -> those products. It
 # still runs on every other row (Entra, Cisco; Windows', FortiGate's, Linux's and ESXi's
 # for the behaviours their rules do not cover yet). Filled from the product modules below.
-RULE_SUPERSEDED: dict[str, set[str]] = {}
+# Extended universal rules (R3007-R3009, R4001-R4005) operate on OCSF/ECS extended columns
+# (`domain`, `url`, `http_status`, `file_hash`, `extras`) populated by Universal Ingest (`product IS NULL`);
+# built-in non-matching product tables stay clean in products.matrix().
+_EXT_SKIP_BUILTINS = {
+    "paloalto", "checkpoint", "fortigate", "cisco", "windows",
+    "linux", "esxi", "entra", "exchange", "supabase",
+}
+RULE_SUPERSEDED: dict[str, set[str]] = {
+    "R3007": set(_EXT_SKIP_BUILTINS),
+    "R3008": set(_EXT_SKIP_BUILTINS),
+    "R3009": set(_EXT_SKIP_BUILTINS),
+    "R4001": set(_EXT_SKIP_BUILTINS),
+    "R4002": set(_EXT_SKIP_BUILTINS),
+    "R4003": set(_EXT_SKIP_BUILTINS),
+    "R4004": set(_EXT_SKIP_BUILTINS),
+    "R4005": set(_EXT_SKIP_BUILTINS),
+}
 
 # A product rule -> the generic rule matching the same behaviour, for whatever
 # counts behaviours rather than rule ids (escalation patterns, VERIS actions).
@@ -532,9 +949,48 @@ def generic_sql(rid: str) -> str:
 # SQL's named parameters ($above, $minimum) and the line's record, which the
 # case keeps (apply_rules' `lines`).
 RULE_PREPARE: dict = {}
+def _ext_applies(req_cols: tuple[str, ...], exists_sql: str, ioc_type: str | None = None):
+    """Short-circuit extended universal rules on legacy 16-col DBs and non-matching cases."""
+    def _check(con, _rid: str, cache: dict) -> bool:
+        if "__raw_cols" not in cache:
+            cache["__raw_cols"] = {r[0] for r in con.execute("DESCRIBE raw_events").fetchall()}
+        cols = cache["__raw_cols"]
+        if any(c not in cols for c in req_cols):
+            return False
+        if ioc_type:
+            ik = f"__ioc_{ioc_type}"
+            if ik not in cache:
+                cache[ik] = bool(con.execute(
+                    "SELECT EXISTS (SELECT 1 FROM ioc WHERE type = ?)", [ioc_type]
+                ).fetchone()[0])
+            if not cache[ik]:
+                return False
+        if exists_sql not in cache:
+            cache[exists_sql] = bool(con.execute(f"SELECT EXISTS ({exists_sql})").fetchone()[0])
+        return cache[exists_sql]
+    return _check
+
+
 # rid -> applies(con, rid, cache): False when the rule cannot match anything in this case, so it is
-# not run (SigmaHQ's rules with no event of their logsource - rules_sigma.applies).
-RULE_APPLIES: dict = {}
+# not run (SigmaHQ's rules with no event of their logsource, and extended universal rules on cases
+# without the required columns or non-null values).
+RULE_APPLIES: dict = {
+    "R3007": _ext_applies(("domain",), "SELECT 1 FROM raw_events WHERE domain IS NOT NULL", "domain"),
+    "R3008": _ext_applies(("file_hash",), "SELECT 1 FROM raw_events WHERE file_hash IS NOT NULL", "hash"),
+    "R3009": _ext_applies(("url", "domain"), "SELECT 1 FROM raw_events WHERE url IS NOT NULL", "url"),
+    "R4001": _ext_applies(("url",), "SELECT 1 FROM raw_events WHERE url IS NOT NULL OR starts_with(coalesce(app, ''), '/')"),
+    "R4002": _ext_applies(("http_status", "url"), "SELECT 1 FROM raw_events WHERE http_status IN (401, 403)"),
+    "R4003": _ext_applies(("http_status", "url"), "SELECT 1 FROM raw_events WHERE http_status IN (403, 404) AND url IS NOT NULL"),
+    "R4004": _ext_applies(("domain",), "SELECT 1 FROM raw_events WHERE domain IS NOT NULL"),
+    "R4005": _ext_applies(
+        ("extras",),
+        f"SELECT 1 FROM raw_events WHERE extras IS NOT NULL "
+        f"OR lower(coalesce(action, '')) IN ({_CLOUD_IMPAIR_OPS}, {_CLOUD_IAM_OPS}) "
+        f"OR regexp_extract(lower(coalesce(action, '')), '[^.]+$', 0) IN ({_CLOUD_IMPAIR_OPS}, {_CLOUD_IAM_OPS}) "
+        f"OR lower(coalesce(app, '')) IN ({_CLOUD_IMPAIR_OPS}, {_CLOUD_IAM_OPS}) "
+        f"OR regexp_extract(lower(coalesce(app, '')), '[^.]+$', 0) IN ({_CLOUD_IMPAIR_OPS}, {_CLOUD_IAM_OPS})",
+    ),
+}
 # Rules whose SQL writes the finding's entity (entity_src, entity_user) after mitre.
 RULE_ENTITY: set = set()
 
@@ -557,6 +1013,13 @@ def apply_rules(con: duckdb.DuckDBPyConnection, on_rule=None, rules=None,
     matched: dict[str, int] = {}
     sessions: set[str] = set()   # products whose one-row-per-session table this run built
     applies_cache: dict = {}
+    raw_cols = {r[0] for r in con.execute("DESCRIBE raw_events").fetchall()}
+    applies_cache["__raw_cols"] = raw_cols
+    has_null_product = (
+        True if "product" not in raw_cols else bool(con.execute(
+            "SELECT EXISTS (SELECT 1 FROM raw_events WHERE product IS NULL)"
+        ).fetchone()[0])
+    )
     for i, (rid, sql) in enumerate(rules, 1):
         product = rule_product.get(rid)
         if product is not None:
@@ -579,12 +1042,22 @@ def apply_rules(con: duckdb.DuckDBPyConnection, on_rule=None, rules=None,
             else:
                 con.execute(f"CREATE OR REPLACE TEMP VIEW product_events AS "
                             f"SELECT * FROM raw_events WHERE product = '{p}'")
-        elif present & rule_superseded.get(rid, set()):
-            # A generic rule on every row but the superseding products' (story 4).
-            out = ", ".join(f"'{_product_id(p)}'" for p in sorted(rule_superseded[rid]))
-            con.execute("CREATE OR REPLACE TEMP VIEW generic_events AS SELECT * FROM raw_events "
-                        f"WHERE product IS NULL OR product NOT IN ({out})")
-            sql = sql.replace("raw_events", "generic_events")
+        else:
+            sup = rule_superseded.get(rid, set())
+            if not has_null_product and present and present <= sup:
+                if on_rule:
+                    on_rule(i, len(rules))
+                continue
+            if rid in RULE_APPLIES and not RULE_APPLIES[rid](con, rid, applies_cache):
+                if on_rule:
+                    on_rule(i, len(rules))
+                continue
+            if present & sup:
+                # A generic rule on every row but the superseding products' (story 4).
+                out = ", ".join(f"'{_product_id(p)}'" for p in sorted(sup))
+                con.execute("CREATE OR REPLACE TEMP VIEW generic_events AS SELECT * FROM raw_events "
+                            f"WHERE product IS NULL OR product NOT IN ({out})")
+                sql = sql.replace("raw_events", "generic_events")
         if rid not in RULE_ENTITY:
             # A rule that names no entity writes the five columns it always has; the row's own
             # srcip / username key its finding (docs/specs/finding_entities.md E-D1).
@@ -618,13 +1091,21 @@ def apply_rules(con: duckdb.DuckDBPyConnection, on_rule=None, rules=None,
     # A refused connection never crossed the intrusion boundary (ODNI CTF:
     # Engagement, not Presence), so no rule can make it a prompt-review
     # alert - a C2 beacon denied every time is an attempt, not a channel.
+    # For ECS/CEF/LEEF/WAF logs that carry `http_status` without setting an
+    # explicit `verdict`, HTTP 4xx/5xx error responses are also capped to medium
+    # (proxy-allowed egress with `verdict='allow'` to a C2 returning 404 keeps high).
+    deny_cond = (
+        f"(r.verdict IN {DENY_VERDICTS} OR (r.verdict IS NULL AND r.http_status >= 400))"
+        if "http_status" in raw_cols
+        else f"r.verdict IN {DENY_VERDICTS}"
+    )
     con.execute(
         f"""
         UPDATE findings SET lvl = {WEIGHT['medium']}
         FROM raw_events r
         WHERE findings.row_id = r.row_id
           AND findings.lvl > {WEIGHT['medium']}
-          AND r.verdict IN {DENY_VERDICTS}
+          AND {deny_cond}
         """
     )
     return matched
@@ -650,18 +1131,19 @@ def _products_present(con: duckdb.DuckDBPyConnection) -> set[str]:
 # vocabulary they share is common.py - so importing any of them first is safe. They run
 # after the generic rules, which stay until story 4 retires them.
 from . import (rules_checkpoint, rules_esxi, rules_firewall, rules_fortigate,  # noqa: E402
-               rules_entra, rules_linux, rules_paloalto, rules_sigma, rules_supabase,
-               rules_windows)
+               rules_entra, rules_linux, rules_paloalto, rules_sigma, rules_sigma_generic,
+               rules_supabase, rules_windows)
 
 _GENERIC = dict(RULES)
-# SigmaHQ's high / critical Windows rules last: after the in-house ones (S-D9).
+# SigmaHQ's high / critical rules last: Windows then non-Windows generic (S-D9, Wave 4).
 for _mod in (rules_paloalto, rules_checkpoint, rules_fortigate, rules_windows, rules_linux, rules_esxi,
-             rules_entra, rules_supabase, rules_sigma):
+             rules_entra, rules_supabase, rules_sigma, rules_sigma_generic):
     if getattr(_mod, "CONNECTIONS", None):
         PRODUCT_CONNECTIONS[_mod.PRODUCT] = _mod.CONNECTIONS
     for _rid, _sql in _mod.RULES + rules_firewall.from_generic(_mod.FROM_GENERIC, _GENERIC):
         RULES.append((_rid, _sql))
-        RULE_PRODUCT[_rid] = _mod.PRODUCT
+        if _mod.PRODUCT is not None:
+            RULE_PRODUCT[_rid] = _mod.PRODUCT
     RULE_PREPARE.update(_mod.PREPARE)
     RULE_APPLIES.update(getattr(_mod, "APPLIES", {}))
     RULE_ENTITY.update(getattr(_mod, "ENTITY", ()))

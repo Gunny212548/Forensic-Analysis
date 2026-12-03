@@ -205,6 +205,23 @@ def apply_marks(con, on_rule=None) -> dict:
     con.execute("CREATE TABLE IF NOT EXISTS sigma_marks (row_id BIGINT, rid VARCHAR, level VARCHAR)")
     con.execute("DELETE FROM sigma_marks")
     if not b["rules"]:
+        from . import sigma_generic
+        gen_rec = sigma_generic.apply_marks(con, clear=False, on_rule=on_rule)
+        if gen_rec.get("status") == "ran":
+            return {
+                "status": "ran",
+                "provenance": gen_rec.get("provenance"),
+                "sha256": gen_rec.get("sha256"),
+                "rules": gen_rec.get("rules", 0),
+                "suggesting_rules": gen_rec.get("suggesting_rules", 0),
+                "ran": gen_rec.get("ran", 0),
+                "not_applicable": gen_rec.get("not_applicable", 0),
+                "not_readable": gen_rec.get("not_readable", 0),
+                "not_convertible": gen_rec.get("not_convertible", 0),
+                "marks": gen_rec.get("marks", {}),
+                "errors": list(gen_rec.get("errors") or []),
+                "generic": gen_rec,
+            }
         return {"status": "not run", "reason": f"no converted SigmaHQ rules at {RULES_PATH}"}
     has_events = con.execute("SELECT count(*) FROM duckdb_tables() WHERE table_name = 'win_events'").fetchone()[0]
     prepare_4688(con)
@@ -261,9 +278,18 @@ def apply_marks(con, on_rule=None) -> dict:
             "not_run": [{"rid": r["rid"], "title": r["title"], "fields": missing_4688(r)}
                         for r in process if scope_4688(r) is None],
         }
+    from . import sigma_generic
+    gen_rec = sigma_generic.apply_marks(con, clear=False)
+    if gen_rec.get("status") == "ran":
+        record["generic"] = gen_rec
+        if gen_rec.get("errors"):
+            record["errors"].extend(gen_rec["errors"])
     return record
 
 
 @functools.lru_cache(maxsize=1)
 def by_rid() -> dict[str, dict]:
-    return {r["rid"]: r for r in bundle()["rules"]}
+    from . import sigma_generic
+    merged = dict(sigma_generic.by_rid())
+    merged.update({r["rid"]: r for r in bundle()["rules"]})
+    return merged

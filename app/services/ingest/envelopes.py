@@ -247,14 +247,28 @@ def match_and_ingest(
                         flat = parsers.flatten(obj)
                     except json.JSONDecodeError:
                         continue
-                    extracted = custom_profiles._extract_from_row(flat, detail["field_map"], detail.get("composite_ts"))
-                    rec = custom_profiles._to_canonical(extracted, payload, http_verdict=bool(detail.get("http_verdict")))
+                    consumed: set[str] = set()
+                    extracted = custom_profiles._extract_from_row(
+                        flat, detail["field_map"], detail.get("composite_ts"), detail.get("composite_url"),
+                        consumed_out=consumed,
+                    )
+                    extras = custom_profiles._pack_extras(flat, consumed)
+                    rec = custom_profiles._to_canonical(
+                        extracted, payload, http_verdict=bool(detail.get("http_verdict")), extras=extras
+                    )
                 elif mode == "kv":
                     kv = decode._parse_kv(payload)
                     if not kv:
                         continue
-                    extracted = custom_profiles._extract_from_row(kv, detail["field_map"], detail.get("composite_ts"))
-                    rec = custom_profiles._to_canonical(extracted, payload, http_verdict=bool(detail.get("http_verdict")))
+                    consumed = set()
+                    extracted = custom_profiles._extract_from_row(
+                        kv, detail["field_map"], detail.get("composite_ts"), detail.get("composite_url"),
+                        consumed_out=consumed,
+                    )
+                    extras = custom_profiles._pack_extras(kv, consumed)
+                    rec = custom_profiles._to_canonical(
+                        extracted, payload, http_verdict=bool(detail.get("http_verdict")), extras=extras
+                    )
 
                 if rec is None:
                     continue
@@ -268,35 +282,12 @@ def match_and_ingest(
                 if not rec.get("hostname") and env_host:
                     rec["hostname"] = env_host[:160]
 
-                ts = rec.get("ts")
-                writer.writerow([
-                    start + total,
-                    ts.isoformat(sep=" ") if ts else "",
-                    rec.get("ts_raw") or "", rec.get("srcip") or "", rec.get("dstip") or "", rec.get("dstport") or "",
-                    rec.get("username") or "", rec.get("program") or "", rec.get("hostname") or "",
-                    rec.get("action") or "", rec.get("verdict") or "", rec.get("app") or "",
-                    "" if rec.get("risk") is None else rec.get("risk"),
-                    "" if rec.get("bytes_sent") is None else rec.get("bytes_sent"),
-                    rec.get("category") or "", (rec.get("raw") or payload)[:4000],
-                ])
+                rec["raw"] = (rec.get("raw") or payload)[:4000]
+                writer.writerow(custom_profiles.stage_24_row(start + total, rec))
                 total += 1
         report(0.9)
         if total:
-            cols = ("{row_id: 'BIGINT', ts: 'VARCHAR', ts_raw: 'VARCHAR', srcip: 'VARCHAR', dstip: 'VARCHAR', "
-                    "dstport: 'VARCHAR', username: 'VARCHAR', program: 'VARCHAR', hostname: 'VARCHAR', "
-                    "action: 'VARCHAR', verdict: 'VARCHAR', app: 'VARCHAR', risk: 'INTEGER', "
-                    "bytes_sent: 'BIGINT', category: 'VARCHAR', raw: 'VARCHAR'}")
-            con.execute(f"""
-                INSERT INTO raw_events
-                    (row_id, ts, ts_raw, srcip, dstip, dstport, username, program, hostname,
-                     action, verdict, app, risk, bytes_sent, category, raw)
-                SELECT row_id, try_cast(nullif(ts, '') AS TIMESTAMP), nullif(ts_raw, ''),
-                       nullif(srcip, ''), nullif(dstip, ''), nullif(dstport, ''),
-                       nullif(username, ''), nullif(program, ''), nullif(hostname, ''),
-                       nullif(action, ''), nullif(verdict, ''), nullif(app, ''),
-                       risk, bytes_sent, nullif(category, ''), nullif(raw, '')
-                FROM read_csv(?, header=false, columns={cols}, nullstr='', max_line_size=1048576)
-            """, [stage_path.as_posix()])
+            custom_profiles.load_stage_24(con, stage_path)
         report(1.0)
     finally:
         stage_path.unlink(missing_ok=True)
@@ -355,6 +346,7 @@ def match_and_ingest(
             "kind": mode,
             "field_map": detail["field_map"],
             "composite_ts": detail.get("composite_ts"),
+            "composite_url": detail.get("composite_url"),
             "http_verdict": bool(detail.get("http_verdict")),
             "log_class": detail.get("log_class"),
         }),

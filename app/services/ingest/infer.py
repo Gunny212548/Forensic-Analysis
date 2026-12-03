@@ -82,6 +82,26 @@ def _is_hostname(v: str) -> bool:
     return bool(_HOST_RE.match(s))
 
 
+def _is_domain(v: str) -> bool:
+    return custom_profiles._clean_domain(v) is not None
+
+
+def _is_url(v: str) -> bool:
+    s = v.strip()
+    if not s or " " in s:
+        return False
+    lo = s.lower()
+    return s.startswith("/") or lo.startswith("http://") or lo.startswith("https://")
+
+
+def _is_http_method(v: str) -> bool:
+    return v.strip().upper() in custom_profiles._HTTP_METHODS
+
+
+def _is_file_hash(v: str) -> bool:
+    return custom_profiles._clean_file_hash(v) is not None
+
+
 def _co_occurrence(records: list[dict[str, str]], col_a: str, col_b: str) -> float:
     """Fraction of rows (where either column is non-empty) that have BOTH non-empty."""
     either = 0
@@ -137,8 +157,14 @@ def _pick_or_coalesce(
 
 
 def _classify_log(mapped: dict, col_names_lower: set[str], http_verdict: bool) -> str:
-    if http_verdict or ({"url", "method", "status"} & col_names_lower and "srcip" in mapped):
+    if http_verdict or "url" in mapped or "http_status" in mapped or "http_method" in mapped or (
+        {"url", "method", "status"} & col_names_lower and "srcip" in mapped
+    ):
         return "web"
+    if "domain" in mapped and (col_names_lower & {"dns", "qname", "query", "rrname", "qtype", "rcode"}):
+        return "dns"
+    if col_names_lower & {"eventsource", "eventname", "cloudtrail", "awsregion", "operationname", "resourceid"}:
+        return "cloud"
     if "action" in mapped and "username" in mapped:
         return "authentication"
     if "srcip" in mapped and ("dstip" in mapped or "verdict" in mapped or "dstport" in mapped):
@@ -160,6 +186,7 @@ def infer_records(records: list[dict[str, str]], *, allow_headerless_names: bool
             "evidence": {},
             "low_candidates": {},
             "composite_ts": None,
+            "composite_url": None,
             "http_verdict": False,
             "log_class": "other",
         }
@@ -198,6 +225,10 @@ def infer_records(records: list[dict[str, str]], *, allow_headerless_names: bool
         auth_share = sum(1 for v in lo_vals if v in _AUTH_KEYS) / n
         auth_has_core = any(v in _CORE_AUTH for v in lo_vals)
         http_share = sum(1 for v in vals if v.isdigit() and 100 <= int(v) <= 599) / n
+        domain_s = sum(1 for v in vals if _is_domain(v)) / n
+        url_s = sum(1 for v in vals if _is_url(v)) / n
+        method_s = sum(1 for v in vals if _is_http_method(v)) / n
+        hash_s = sum(1 for v in vals if _is_file_hash(v)) / n
 
         text_ok = (
             ip_s < 0.1 and int_s < 0.5 and ts_s < 0.1 and epoch_s < 0.1
@@ -216,6 +247,10 @@ def infer_records(records: list[dict[str, str]], *, allow_headerless_names: bool
             "port": port_s,
             "int": int_s,
             "host": host_s,
+            "domain": domain_s,
+            "url": url_s,
+            "http_method": method_s,
+            "file_hash": hash_s,
             "verdict_share": verdict_share,
             "verdict_core": verdict_has_core,
             "auth_share": auth_share,
@@ -390,9 +425,10 @@ def infer_records(records: list[dict[str, str]], *, allow_headerless_names: bool
         if s["int"] < 0.95:
             continue
         t = s["all_toks"]
+        lo_c = c.strip().lower()
         if t & bytes_neg:
             continue
-        if (t & {"sentbyte", "bytesout", "outbytes", "bytessent"}) or (
+        if lo_c in ("cs-bytes", "sentbyte", "bytesout", "outbytes", "bytessent", "bytes_sent") or (t & {"sentbyte", "bytesout", "outbytes", "bytessent"}) or (
             (t & {"bytes", "byte"}) and (t & {"sent", "out", "tx", "egress", "initiator", "client", "upload"})
         ):
             b_cands.append((30, s["coverage"], c, "high", {"share": round(s["int"], 3), "samples": s["samples"]}))
@@ -460,9 +496,120 @@ def infer_records(records: list[dict[str, str]], *, allow_headerless_names: bool
             h_cands.append((25, s["coverage"], c, "high", {"samples": s["samples"]}))
     commit("hostname", h_cands)
 
+    # 11. Extended OCSF/ECS fields (Wave 1): bytes_recv, domain, url, http_method, http_status, user_agent, file_hash
+    # 11a. Inbound / response bytes (`bytes_recv`)
+    brecv_neg = {"sent", "out", "tx", "egress", "upload", "client", "packet", "packets", "request"}
+    br_cands = []
+    for c, s in stats.items():
+        if s["int"] < 0.95:
+            continue
+        t = s["all_toks"]
+        lo_c = c.strip().lower()
+        if t & brecv_neg:
+            continue
+        if lo_c in ("sc-bytes", "rcvdbyte", "bytes_in", "bytesin", "inbytes", "bytes_recv", "bytesrecv", "response_bytes") or (
+            (t & {"bytes", "byte"}) and (t & {"received", "recv", "in", "rx", "responder", "download", "server", "destination", "response"})
+        ):
+            br_cands.append((30, s["coverage"], c, "high", {"share": round(s["int"], 3), "samples": s["samples"]}))
+    commit("bytes_recv", br_cands)
+
+    # 11b. Domain / DNS query / HTTP host (`domain`)
+    dom_neg = {"user", "account", "ntdomain", "logon", "sid", "guid", "id", "src", "dst", "ip", "role"}
+    dom_cands = []
+    for c, s in stats.items():
+        if s["domain"] < 0.85:
+            continue
+        t = s["all_toks"]
+        lt = s["leaf_toks"]
+        lo_c = c.strip().lower()
+        if lt & dom_neg:
+            continue
+        if lo_c in ("dns.question.name", "qname", "rrname", "query", "query_name", "queryname", "cs-host", "sni", "host_header", "url.domain", "domain"):
+            dom_cands.append((40, s["coverage"], c, "high", {"share": round(s["domain"], 3), "samples": s["samples"]}))
+        elif (t & {"dns", "qname", "rrname", "sni", "fqdn"}) and not (lt & {"type", "class", "code", "rcode", "status"}):
+            dom_cands.append((35, s["coverage"], c, "high", {"share": round(s["domain"], 3), "samples": s["samples"]}))
+        elif ("domain" in lt) and not (t & {"user", "account", "logon"}):
+            dom_cands.append((30, s["coverage"], c, "high", {"share": round(s["domain"], 3), "samples": s["samples"]}))
+    commit("domain", dom_cands)
+
+    # 11c. HTTP URL / URI (`url`) + optional composite_url (IIS `cs-uri-stem` + `cs-uri-query`)
+    url_neg = {"file", "filepath", "image", "process", "executable", "exe", "bin", "parent", "reg", "registry", "dll"}
+    url_cands = []
+    composite_url: list[str] | None = None
+    for c, s in stats.items():
+        if s["url"] < 0.80:
+            continue
+        t = s["all_toks"]
+        lt = s["leaf_toks"]
+        lo_c = c.strip().lower()
+        if lt & url_neg:
+            continue
+        if lo_c in ("url.original", "url.full", "url.path", "request_uri", "cs-uri-stem", "uri", "url", "c-uri", "request_url"):
+            url_cands.append((40, s["coverage"], c, "high", {"share": round(s["url"], 3), "samples": s["samples"]}))
+        elif t & {"url", "uri", "endpoint"}:
+            url_cands.append((35, s["coverage"], c, "high", {"share": round(s["url"], 3), "samples": s["samples"]}))
+        elif has_http_companion and (lt & {"path", "stem", "request", "resource", "target"}):
+            url_cands.append((25, s["coverage"], c, "medium", {"share": round(s["url"], 3), "samples": s["samples"]}))
+    commit("url", url_cands)
+    col_by_lower = {k.strip().lower(): k for r in records for k in r if k}
+    if "cs-uri-stem" in col_by_lower and "cs-uri-query" in col_by_lower:
+        composite_url = [col_by_lower["cs-uri-stem"], col_by_lower["cs-uri-query"]]
+
+    # 11d. HTTP Method (`http_method`)
+    hm_cands = []
+    for c, s in stats.items():
+        if s["http_method"] < 0.95:
+            continue
+        t = s["all_toks"]
+        lo_c = c.strip().lower()
+        if t & {"auth", "login", "logon"}:
+            continue
+        if lo_c in ("cs-method", "http.request.method", "http_method", "method", "request_method", "verb") or (t & {"method", "verb"}):
+            hm_cands.append((35, s["coverage"], c, "high", {"share": round(s["http_method"], 3), "samples": s["samples"]}))
+    commit("http_method", hm_cands)
+
+    # 11e. HTTP Status (`http_status`)
+    has_http_any = has_http_companion or ("url" in field_map) or ("http_method" in field_map)
+    hs_cands = []
+    if has_http_any:
+        for c, s in stats.items():
+            if s["http_share"] < 0.95:
+                continue
+            t = s["all_toks"]
+            lo_c = c.strip().lower()
+            if lo_c in ("sc-status", "http.response.status_code", "http_status", "status_code", "statuscode", "status"):
+                hs_cands.append((40, s["coverage"], c, "high", {"share": round(s["http_share"], 3), "samples": s["samples"]}))
+            elif t & {"status", "statuscode", "code"}:
+                hs_cands.append((30, s["coverage"], c, "medium", {"share": round(s["http_share"], 3), "samples": s["samples"]}))
+    commit("http_status", hs_cands)
+
+    # 11f. User-Agent (`user_agent`)
+    ua_cands = []
+    for c, s in stats.items():
+        if not s["text"]:
+            continue
+        t = s["all_toks"]
+        lo_c = c.strip().lower()
+        if lo_c in ("cs(user-agent)", "user_agent.original", "http_user_agent", "user_agent", "useragent", "ua") or (
+            "user" in t and "agent" in t
+        ):
+            ua_cands.append((35, s["coverage"], c, "high", {"samples": s["samples"]}))
+    commit("user_agent", ua_cands)
+
+    # 11g. File Hash (`file_hash`)
+    fh_cands = []
+    for c, s in stats.items():
+        if s["file_hash"] < 0.95:
+            continue
+        t = s["all_toks"]
+        if t & {"hash", "md5", "sha1", "sha256", "checksum", "digest", "filehash"}:
+            rank = 40 if (t & {"sha256", "filehash"}) else 30
+            fh_cands.append((rank, s["coverage"], c, "high", {"share": round(s["file_hash"], 3), "samples": s["samples"]}))
+    commit("file_hash", fh_cands)
+
     # Minimum usability guard: must map at least a timestamp OR an entity (srcip / dstip / username).
     has_ts = ("ts" in field_map) or bool(composite_ts)
-    has_entity = bool({"srcip", "dstip", "username"} & set(field_map))
+    has_entity = bool({"srcip", "dstip", "username", "domain", "url", "file_hash"} & set(field_map))
     usable = bool(has_ts or has_entity)
     if not usable:
         return {
@@ -473,6 +620,7 @@ def infer_records(records: list[dict[str, str]], *, allow_headerless_names: bool
             "evidence": {},
             "low_candidates": low_candidates,
             "composite_ts": None,
+            "composite_url": None,
             "http_verdict": False,
             "log_class": "other",
         }
@@ -485,6 +633,7 @@ def infer_records(records: list[dict[str, str]], *, allow_headerless_names: bool
         "evidence": evidence,
         "low_candidates": low_candidates,
         "composite_ts": composite_ts,
+        "composite_url": composite_url,
         "http_verdict": http_verdict,
         "log_class": log_class,
     }
@@ -556,7 +705,27 @@ def validate_ai_suggestion(
         epoch_s = sum(1 for v in vals if _EPOCH_RE.match(v)) / n
         int_s = sum(1 for v in vals if v.isdigit()) / n
         return (epoch_s < 0.1 and int_s < 0.5, "text program check")
-    # app, category
+    if canon == "bytes_recv":
+        if at & {"sent", "out", "tx", "egress", "upload", "client", "packet", "packets"}:
+            return False, f"column '{column}' is outbound/packets, not bytes_recv"
+        share = sum(1 for v in vals if v.isdigit()) / n
+        return (share >= 0.95, f"non-negative int share {share:.0%}")
+    if canon == "domain":
+        share = sum(1 for v in vals if _is_domain(v)) / n
+        return (share >= 0.85, f"domain share {share:.0%}")
+    if canon == "url":
+        share = sum(1 for v in vals if _is_url(v)) / n
+        return (share >= 0.80, f"url share {share:.0%}")
+    if canon == "http_method":
+        share = sum(1 for v in vals if _is_http_method(v)) / n
+        return (share >= 0.95, f"http method share {share:.0%}")
+    if canon == "http_status":
+        share = sum(1 for v in vals if v.isdigit() and 100 <= int(v) <= 599) / n
+        return (share >= 0.95, f"http status share {share:.0%}")
+    if canon == "file_hash":
+        share = sum(1 for v in vals if _is_file_hash(v)) / n
+        return (share >= 0.95, f"file hash share {share:.0%}")
+    # app, category, user_agent
     ip_s = sum(1 for v in vals if _is_ip(v)) / n
     int_s = sum(1 for v in vals if v.isdigit()) / n
     return (ip_s < 0.1 and int_s < 0.5, "text check")

@@ -35,6 +35,7 @@ ADD --checksum=sha256:d88ab53693011ae9fe0681c5d8eecc07587d145a519a7f7fb0f4e208b2
 RUN mkdir /sigma && tar -xzf sigma.tar.gz -C /sigma --strip-components=1 && rm sigma.tar.gz
 COPY tools/sigma_build.py .
 RUN python sigma_build.py /sigma /out/windows_rules.json --commit ${SIGMA_COMMIT}
+RUN python sigma_build.py /sigma /out/generic_rules.json --commit ${SIGMA_COMMIT} --scope generic
 
 # --- stage 3: the app ------------------------------------------------------
 FROM python:3.12-slim

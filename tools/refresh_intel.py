@@ -25,8 +25,13 @@ from app.services.detection import intel  # noqa: E402
 FEEDS = {
     # abuse.ch Feodo Tracker - botnet C2 servers, with malware family.
     "feodo_c2.csv": "https://feodotracker.abuse.ch/downloads/ipblocklist.csv",
-    # abuse.ch ThreatFox - recent ip:port IOCs, malware family + confidence.
+    # abuse.ch ThreatFox - recent ip:port, domain, and hash IOCs, malware family + confidence.
     "threatfox.csv": "https://threatfox.abuse.ch/export/csv/ip-port/recent/",
+    "threatfox_domains.csv": "https://threatfox.abuse.ch/export/csv/domains/recent/",
+    # abuse.ch URLhaus - recent malware distribution URLs.
+    "urlhaus_recent.csv": "https://urlhaus.abuse.ch/downloads/csv_recent/",
+    # abuse.ch MalwareBazaar - recent malware sample hashes (SHA256 / MD5).
+    "malwarebazaar_recent.csv": "https://bazaar.abuse.ch/export/csv/recent/",
     # blocklist.de - hosts seen attacking (SSH brute force, mail, web).
     "blocklist_de.txt": "https://lists.blocklist.de/lists/all.txt",
     # CINS Army - poor-reputation addresses.
@@ -61,8 +66,11 @@ def main() -> int:
         ok += 1
 
     indicators = intel.load_indicators()
+    by_type: dict[str, int] = {}
+    for _, itype, _, _ in indicators:
+        by_type[itype] = by_type.get(itype, 0) + 1
     print(f"\n{ok} feed(s) refreshed, {failed} skipped -> "
-          f"{len(indicators):,} usable IP indicators")
+          f"{len(indicators):,} usable indicators ({by_type})")
 
     by_source: dict[str, int] = {}
     for _, _, source, _ in indicators:
