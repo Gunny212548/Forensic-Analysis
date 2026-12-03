@@ -13,7 +13,8 @@ Then prove it with the `validate-changes` skill: the product's own check, `tests
 `rules_firewall.build(product, prefix, service, unit)` - vertical / horizontal scan, allowed after
 probing, beaconing, feed matches - and add their own in `rules_<product>.py` (Palo Alto's PAN-DB
 category, Check Point's Threat Prevention verdict); `rules.py` imports every rule set to register it, so **a rule set never imports `rules.py`**:
-the vocabulary they share (`DENY_VERDICTS`, `IPV4_RE`, `NON_PUBLIC_IPV4_RE`) is `common.py` -
+the vocabulary they share (`DENY_VERDICTS`, `IPV4_RE`, `NON_PUBLIC_IPV4_RE`, `WEB_EXPLOIT_RE`,
+`SUPA_EXPLOIT_URL_RE`) is `common.py` (and shared Sigma helpers live in `sigma_common.py`) -
 importing `rules.py` from one made importing it first an `AttributeError` (a cycle, fixed
 2026-11-30; `tests/check_products.py` imports each module first, so add a new one to its
 `PRODUCT_MODULES`). `rules.py` appends each module's `RULES`,
@@ -39,7 +40,7 @@ SigmaHQ commit is a new pin**: `SIGMA_COMMIT` and the archive's `--checksum` in 
 then `tests/check_sigma.py` (its `KNOWN_DIFFER` re-measured, never widened silently) and the
 baseline's `sigma` sections re-taken and said so.
 
-The generic rules live in `rules.py` as `(rule_id, SQL)` pairs — each is one
+The generic rules (`R2000`–`R4005`) live in `rules_generic.py` (re-exported and orchestrated by `rules.py`) as `(rule_id, SQL)` pairs — each is one
 `INSERT INTO findings SELECT ...` over `raw_events`. Correlation rules join
 against a `GROUP BY ... HAVING` subquery. Conventions: `R1xxx` single-event
 host/auth, `R2xxx` correlation, `R3xxx` network/firewall. Insert `lvl` as
@@ -55,7 +56,7 @@ matching short entry to `RULE_LABELS` too: that is what names the rule's
 edges in the attack graph (`descr` is a full sentence with IPs in it, far too
 long for an edge). A rule with no label falls back to its bare id.
 
-**And a `RULE_META` entry in `rule_meta.py`** (gotcha #29): a fresh UUID v4,
+**And a `RULE_META` entry in `meta_*.py` (`meta_generic.py`, `meta_firewall.py`, `meta_windows.py`, `meta_auth_supa.py`, assembled by `rule_meta.py`)** (gotchas #29, #104): a fresh UUID v4,
 title, Sigma `status`, the ATT&CK techniques its SQL writes, logsource
 category, false positives and the ADS sections. `python
 tests/check_rule_meta.py` fails until the metadata exists and its

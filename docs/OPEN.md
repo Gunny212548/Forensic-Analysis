@@ -27,15 +27,13 @@ spec it belongs to.
 
 ## Known defects, not fixed
 
-- **The Dashboard's cold build** (gotcha #94): after a restart or a deploy every case is cold.
-  That is about 0.3 s per evidence item (43-65 s for 200; about 30 min for 5,611), and the
-  Tasks list is cold too (29 s for 200). The upload cascade was fixed on 2026-11-30.
-  - Options: warm the caches in a thread at start-up, keep each case's facts on disk, or compute
-    `collapsed_findings` once per case and reuse one connection.
-  - The user decides, because it is memory and CPU on this PC.
 - **A narrow screen**: the sidebar is a fixed 232 px, so a phone-width page has little room
   left. The old "top menu cuts Settings" is gone with the sidebar. Not urgent, since this is a
   desktop tool.
+
+*(Resolved 2026-12-03: the Dashboard's cold build — gotcha #94 — is now backed by a per-customer
+persistent SQLite WAL summary & entity index at `customers/<id>/index.sqlite`, `customer_index.py`,
+gotcha #104.)*
 
 ## Ideas, not designed
 
