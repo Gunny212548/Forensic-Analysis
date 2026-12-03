@@ -25,6 +25,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 from pathlib import Path
@@ -137,18 +138,41 @@ def _is_numeric_ip_host(host: str) -> bool:
         return True
 
 
+_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+})
+_METADATA_IPS = frozenset({
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
+
+
+def _normalize_ip(ip):
+    """Unwrap IPv4-mapped IPv6 (`::ffff:169.254.169.254` -> `169.254.169.254`)."""
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return mapped if mapped is not None else ip
+
+
+def _is_blocked_ip(ip) -> bool:
+    ip = _normalize_ip(ip)
+    return ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip in _METADATA_IPS
+
+
 def is_remote(base_url: str) -> bool:
     """True when the endpoint is not on this PC or its local network: a public address, a
     link-local/metadata address, a non-canonical numeric IP, or a name that is not the Docker
     host, localhost, a single label or a local-only suffix. A name is judged by its spelling,
     not resolved - a public name pointing at a private address is still called remote, which
     errs on the side of the warning."""
-    host = (urlparse(base_url).hostname or "").lower()
-    if not host or _is_numeric_ip_host(host):
+    host = (urlparse(base_url).hostname or "").lower().rstrip(".")
+    if not host or _is_numeric_ip_host(host) or host in _METADATA_HOSTS:
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        ip = _normalize_ip(ipaddress.ip_address(host))
+        if _is_blocked_ip(ip):
             return True
         return not (ip.is_private or ip.is_loopback)
     except ValueError:
@@ -318,15 +342,32 @@ def _kind_and_url(fields: dict) -> tuple[str, str]:
         raise Refused("the base URL must start with http:// or https:// and name a host")
     if u.query or u.fragment or u.username or u.password:
         raise Refused("the base URL takes no query, fragment or user name - put a key in API key")
-    host = u.hostname.lower()
+    host = u.hostname.lower().rstrip(".")
     if _is_numeric_ip_host(host):
         raise Refused("the base URL must use a standard IP address or hostname")
+    if host in _METADATA_HOSTS:
+        raise Refused("cloud metadata hostnames are not allowed")
     try:
-        ip = ipaddress.ip_address(host)
+        ip = _normalize_ip(ipaddress.ip_address(host))
     except ValueError:
         ip = None
-    if ip is not None and (ip.is_link_local or ip.is_multicast or ip.is_unspecified):
-        raise Refused("link-local, multicast and unspecified addresses are not allowed")
+    if ip is not None:
+        if _is_blocked_ip(ip):
+            raise Refused("link-local, multicast, metadata and unspecified addresses are not allowed")
+    else:
+        # Best-effort DNS resolution guard against metadata/link-local aliases (e.g. nip.io).
+        # Offline/air-gapped hosts where DNS cannot resolve still pass for synthetic/test names.
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            infos = []
+        for info in infos:
+            try:
+                resolved = _normalize_ip(ipaddress.ip_address(info[4][0]))
+            except (ValueError, IndexError):
+                continue
+            if _is_blocked_ip(resolved):
+                raise Refused("host resolves to a link-local, multicast, metadata or unspecified address")
     return kind, base_url
 
 

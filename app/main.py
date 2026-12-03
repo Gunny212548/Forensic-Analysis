@@ -97,6 +97,8 @@ app.include_router(ai_forensic_router.router)
 # (routers/auth.py; docs/specs/google_login.md).
 PUBLIC_API = {"/api/health", "/api/auth/login", "/api/auth/config",
               "/api/auth/google/start", "/api/auth/google/callback"}
+# Interactive API docs & OpenAPI schema require a signed-in session (not public).
+PROTECTED_DOCS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
 # What a signed-in account may call whatever its role: who it is, and signing out.
 SELF_API = {"/api/auth/me", "/api/auth/logout", "/api/auth/password"}
 
@@ -104,7 +106,7 @@ SELF_API = {"/api/auth/me", "/api/auth/logout", "/api/auth/password"}
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/") and path not in PUBLIC_API:
+    if (path.startswith("/api/") and path not in PUBLIC_API) or path in PROTECTED_DOCS:
         user = auth.user_from_token(request.cookies.get(auth.COOKIE_NAME))
         if user is None:
             return JSONResponse({"detail": "Sign-in required"}, status_code=401)
@@ -152,15 +154,24 @@ def _refuse_oversized_body(path: str, length: str) -> JSONResponse | None:
 
 
 # Added after require_login, so it wraps it: the headers go on the 401s too.
-# Only what is certain to be safe for this bundle: no framing (the review and
-# lifecycle buttons must not sit under an attacker's page), no MIME sniffing,
-# no referrer to other sites. A script-src CSP is not here - it has not been
-# tried against the built bundle in a browser (docs/specs/login_hardening_design.md).
+# Every asset is self-bundled in Vite (`static/`), so a strict CSP with no external
+# origins works air-gapped and provides defense-in-depth against XSS and clickjacking.
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
-    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "frame-ancestors 'none'"
+    ),
 }
 
 
@@ -169,7 +180,85 @@ async def security_headers(request: Request, call_next):
     response = await call_next(request)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+    )
+    if is_https:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
+
+
+class _StreamTooLarge(Exception):
+    def __init__(self, limit: int):
+        self.limit = limit
+
+
+class StreamBodyLimitMiddleware:
+    """Pure-ASGI streamed byte-counter middleware enforcing body size caps even when
+    requests use `Transfer-Encoding: chunked` without a `Content-Length` header."""
+
+    def __init__(self, asgi_app):
+        self.asgi_app = asgi_app
+
+    @staticmethod
+    def _limit_for(method: str, path: str) -> int | None:
+        if method != "POST":
+            return None
+        if path == "/api/upload":
+            return config.MAX_UPLOAD_BYTES + MULTIPART_SLACK
+        for pattern, limit in BODY_LIMITS:
+            if pattern.match(path):
+                return limit
+        return None
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.asgi_app(scope, receive, send)
+            return
+        limit = self._limit_for(scope.get("method", ""), scope.get("path", ""))
+        if limit is None:
+            await self.asgi_app(scope, receive, send)
+            return
+
+        seen = 0
+        exceeded = False
+        response_started = False
+
+        async def guarded_receive():
+            nonlocal seen, exceeded
+            msg = await receive()
+            if msg.get("type") == "http.request":
+                seen += len(msg.get("body") or b"")
+                if seen > limit:
+                    exceeded = True
+                    raise _StreamTooLarge(limit)
+            return msg
+
+        async def tracked_send(msg):
+            nonlocal response_started
+            if exceeded:
+                return  # suppress Starlette's multipart 400 so we always answer 413
+            if msg.get("type") == "http.response.start":
+                response_started = True
+            await send(msg)
+
+        try:
+            await self.asgi_app(scope, guarded_receive, tracked_send)
+        except _StreamTooLarge:
+            exceeded = True
+
+        if exceeded and not response_started:
+            resp = JSONResponse(
+                {"detail": f"Request body exceeds limit ({limit // _MB} MB)"},
+                status_code=413,
+            )
+            for name, value in SECURITY_HEADERS.items():
+                resp.headers.setdefault(name, value)
+            await resp(scope, receive, send)
+
+
+app.add_middleware(StreamBodyLimitMiddleware)
 
 
 # Multipart framing (boundaries, part headers, the small form fields) that

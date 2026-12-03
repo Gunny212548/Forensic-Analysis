@@ -38,11 +38,18 @@ def _case_workers() -> list[dict]:
             if authz.can(u, authz.REVIEW) and not u.get("disabled")]
 
 
+def _public_manifest(manifest: dict) -> dict:
+    """Strip internal server stack traces before returning a case manifest over HTTP."""
+    if "traceback" not in manifest:
+        return manifest
+    return {k: v for k, v in manifest.items() if k != "traceback"}
+
+
 @router.get("")
 def list_cases(company_id: str | None = None):
     if company_id is not None and storage.load_company(company_id) is None:
         raise HTTPException(404, "Customer not found")
-    return storage.list_manifests(company_id)
+    return [_public_manifest(m) for m in storage.list_manifests(company_id)]
 
 
 @router.get("/{case_id}")
@@ -50,7 +57,7 @@ def get_case(case_id: str):
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
-    return manifest
+    return _public_manifest(manifest)
 
 
 # Behaviour profiles (profiles.py): kind -> (one, highest-on-a-fact, the facts it ranks).

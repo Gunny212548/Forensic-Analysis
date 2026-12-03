@@ -33,7 +33,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 # How each check takes its scratch directory and the repo (its docstring's usage line).
 SCRATCH_REPO = ["arch_scale", "auth", "case_flow", "checkpoint_le", "customer_isolation", "ingest", "products",
-                "supabase_rules", "windows", "windows_rules", "workflow", "mcp", "triage"]   # <scratch> --repo DIR
+                "security_hardening", "supabase_rules", "windows", "windows_rules", "workflow", "mcp", "triage"]   # <scratch> --repo DIR
 REPO_SCRATCH = ["ai_forensic_suite", "attack_path_benchmark", "authz", "google_login", "llm_settings", "projects",
                 "report", "threat_enrichment", "tracking", "universal_detection_v2", "universal_ingest"]           # [repo] --scratch DIR
 REPO_ONLY = ["breadth", "firewall_rules", "logic_hardening", "profiles", "signin_rules", "windows_host4"]            # --repo DIR

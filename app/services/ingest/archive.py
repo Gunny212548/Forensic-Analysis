@@ -93,6 +93,8 @@ class GzipCounter:
             if not out:
                 break
             self.size += len(out)
+            if self.size > self.limit:
+                raise TooLarge(self.size)
         if not self._d.eof:
             raise ValueError("gzip stream is truncated")
         return self.size

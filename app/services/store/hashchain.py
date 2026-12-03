@@ -26,6 +26,8 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import filelock
+
 GENESIS = "0" * 64
 SEAL = "seal:"
 _lock = threading.Lock()
@@ -75,7 +77,7 @@ def append_many(path: Path, new: list[dict]) -> list[dict]:
     that many append() calls would - but the file is read once and written
     once, under one hold of the lock. A batch of N decisions one append() at
     a time re-read the whole log N times."""
-    with _lock:
+    with _lock, filelock.lock(path):
         raw = _lines(path)
         # A file whose last line lacks its newline gets one first, and the
         # seal is taken over the bytes as they will then stand - which are

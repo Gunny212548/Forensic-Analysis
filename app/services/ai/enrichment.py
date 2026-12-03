@@ -74,9 +74,15 @@ def _now_iso() -> str:
 
 
 def _settings_dir() -> Path:
-    d = Path(config.DATA_DIR) / "settings"
+    # Keep third-party API keys in AUTH_DIR (apart from customer DATA_DIR, gotcha #41),
+    # matching auth.py and llm_settings.py.
+    d = Path(config.AUTH_DIR) / "enrichment"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _legacy_settings_path() -> Path:
+    return Path(config.DATA_DIR) / "settings" / "enrichment.json"
 
 
 def _cache_dir() -> Path:
@@ -97,9 +103,14 @@ def cache_path() -> Path:
     return _cache_dir() / "enrichment_cache.json"
 
 
-def _atomic_write_json(path: Path, data: dict) -> None:
+def _atomic_write_json(path: Path, data: dict, *, secret: bool = True) -> None:
     tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    if secret:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
     os.replace(tmp, path)
 
 
@@ -116,7 +127,11 @@ def _default_settings() -> dict:
 def _load_settings() -> dict:
     p = settings_path()
     if not p.is_file():
-        return _default_settings()
+        legacy = _legacy_settings_path()
+        if legacy.is_file():
+            p = legacy
+        else:
+            return _default_settings()
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):

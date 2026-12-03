@@ -16,6 +16,8 @@ import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -306,8 +308,50 @@ def _iter_parsed(path: Path, profile: dict, max_lines: int | None = None):
             yield _to_canonical(gd, s, http_verdict=http_v), None
 
 
+REGEX_DRY_RUN_TIMEOUT_S = 5.0
+
+
 def dry_run(path: Path, profile: dict, max_lines: int = MAX_DRY_RUN_LINES) -> dict:
-    """Mandatory deterministic verify gate: test a declarative profile on up to 1,000 sample lines."""
+    """Mandatory deterministic verify gate: test a declarative profile on up to 1,000 sample lines.
+
+    User/AI-supplied `regex` profiles execute inside an isolated subprocess with a hard
+    wall-clock `kill()` timeout so no pathological regex can ever hang a FastAPI worker thread.
+    """
+    clean = validate_profile(profile)
+    if clean["kind"] == "regex" and not os.environ.get("FORENSIC_REGEX_DRYRUN_CHILD"):
+        repo_root = str(Path(__file__).resolve().parents[3])
+        env = {
+            k: os.environ[k]
+            for k in ("PATH", "PATHEXT", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL")
+            if k in os.environ
+        }
+        env["DATA_DIR"] = str(config.DATA_DIR)
+        env["FORENSIC_REGEX_DRYRUN_CHILD"] = "1"
+        payload = json.dumps({"path": str(path), "profile": clean, "max_lines": max_lines})
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "app.services.ingest.regex_dryrun"],
+                input=payload,
+                capture_output=True,
+                text=True,
+                cwd=repo_root,
+                env=env,
+                timeout=REGEX_DRY_RUN_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError(
+                f"Custom regex dry-run timed out after {REGEX_DRY_RUN_TIMEOUT_S:.0f}s (possible ReDoS)"
+            ) from exc
+        if proc.returncode != 0:
+            err_tail = (proc.stderr or "").strip().splitlines()
+            msg = err_tail[-1] if err_tail else f"exit code {proc.returncode}"
+            raise ValueError(f"Custom regex dry-run failed: {msg}")
+        return json.loads(proc.stdout)
+    return _dry_run_inprocess(path, clean, max_lines=max_lines)
+
+
+def _dry_run_inprocess(path: Path, profile: dict, max_lines: int = MAX_DRY_RUN_LINES) -> dict:
+    """In-process dry-run implementation."""
     clean = validate_profile(profile)
     sample_lines = 0
     parsed_rows = 0
