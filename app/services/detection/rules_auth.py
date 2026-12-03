@@ -25,6 +25,7 @@ docs/specs/windows_rules.md), moved here unchanged on 2026-11-27 - Windows' find
 import math
 
 from . import lines
+from .severity import WEIGHT
 
 MIN_FAILURES = 2   # B1: one failed sign-in is an event, not guessing (D14)
 MIN_SOURCES = 2    # B3: "from one or more remote IPs" - several, so at least two
@@ -330,17 +331,19 @@ def build(product: str, prefix: str, t: str, attempts_sql: str) -> dict:
             QUALIFY row_number() OVER (PARTITION BY r.row_id, g.account ORDER BY g.n DESC, g.attempt_id) = 1
         """),
         # B5 low-and-slow guessing (T1110.001; Javed & Paxson §4.1-4.2): the failed attempts of a
-        # coordinated epoch whose (source, account) never signs in in the evidence, nor the source
-        # as an account one letter away (a forgotten user name, §4.2). The paper finds the
-        # "coordination glue" by hand: the analyst decides who took part.
+        # coordinated epoch whose (source, account) had never signed in before (nor within 5 minutes
+        # after — an owner mistyping on a fresh dynamic VPN/DHCP IP and immediately signing in),
+        # nor the source as an account one letter away (a forgotten user name, §4.2). Requiring
+        # `first_ok <= a.ts + 5 min` ensures a low-and-slow attack that eventually succeeds hours
+        # or days later is NOT hidden while preserving zero-FP owner-typo filtering on dynamic IPs.
         (b4, f"""
             INSERT INTO findings
-            WITH ok AS (SELECT DISTINCT source, account FROM {A} WHERE outcome = 'success'),
+            WITH ok AS (SELECT source, account, min(ts) AS first_ok FROM {A} WHERE outcome = 'success' GROUP BY 1, 2),
             p AS (SELECT a.attempt_id, a.account, a.source, a.source_kind, e.epoch, e.start_ts, e.end_ts
                   FROM {A} a JOIN {t}_b5_attempts b USING (attempt_id)
                   JOIN {t}_b5_epochs e ON b.event_no BETWEEN e.first_event AND e.last_event
                   WHERE a.outcome = 'fail'
-                    AND NOT EXISTS (SELECT 1 FROM ok WHERE ok.source = a.source
+                    AND NOT EXISTS (SELECT 1 FROM ok WHERE ok.source = a.source AND ok.first_ok <= a.ts + INTERVAL 5 MINUTE
                                     AND (ok.account = a.account OR levenshtein(ok.account, a.account) = 1))),
             s AS (SELECT epoch, count(*) AS n, count(DISTINCT source) AS sources, count(DISTINCT account) AS accounts
                   FROM p GROUP BY epoch)
@@ -348,20 +351,25 @@ def build(product: str, prefix: str, t: str, attempts_sql: str) -> dict:
                    'Low-and-slow guessing: failed sign-in for ' || p.account || ' from ' || p.source_kind || ' ' ||
                    p.source || ' during a site-wide rise in failures ' || strftime(p.start_ts, '%Y-%m-%d %H:%M') ||
                    ' - ' || strftime(p.end_ts, '%Y-%m-%d %H:%M') || ' (' || s.n || ' such failures from ' ||
-                   s.sources || ' sources against ' || s.accounts || ' accounts; this pair never signed in; ' ||
+                   s.sources || ' sources against ' || s.accounts || ' accounts; this pair had not signed in before; ' ||
                    $note || ')',
                    ['T1110.001'], '', p.account
             FROM p JOIN s USING (epoch) JOIN {AR} r USING (attempt_id)
             QUALIFY row_number() OVER (PARTITION BY r.row_id, p.account ORDER BY p.epoch, p.attempt_id) = 1
         """),
         # B4 failures, then a success: an account signed in from a source the rules
-        # above flagged - for that account (guessing), or for any account the
-        # sprayer tried (T1110 DET0463 AN1275 / AN1276, AN1522, AN1524). A pair that
-        # signed in before the failures began is said to be likely the owner
-        # (Javed & Paxson §4.2) - flagged all the same, the analyst decides.
+        # above flagged within 24 hours after the flagged failures - for that account
+        # (guessing), or for any account the sprayer tried (T1110 DET0463 AN1275 / AN1276,
+        # AN1522, AN1524). A pair that signed in before the failures began is noted as
+        # likely the owner (Javed & Paxson §4.2) and capped to medium so owner mistypes
+        # do not page at high.
         (a1, f"""
             INSERT INTO findings
-            SELECT r.row_id, '{a1}', NULL,
+            SELECT r.row_id, '{a1}',
+                   CASE WHEN EXISTS (SELECT 1 FROM {A} o
+                                     WHERE o.outcome = 'success' AND o.account = s.account
+                                       AND o.source = s.source AND o.ts < p.first_flag)
+                        THEN {WEIGHT['medium']} ELSE NULL END,
                    'Signed in as ' || s.account || ' from ' || s.source || ' after ' || p.rids ||
                    ' flagged failures from that source' ||
                    CASE WHEN EXISTS (SELECT 1 FROM {A} o
@@ -372,7 +380,7 @@ def build(product: str, prefix: str, t: str, attempts_sql: str) -> dict:
                         ELSE '' END,
                    ['T1078'], s.source, s.account
             FROM {A} s
-            JOIN (SELECT a.source, a.account, min(a.ts) AS first_flag,
+            JOIN (SELECT a.source, a.account, min(a.ts) AS first_flag, max(a.ts) AS last_flag,
                          string_agg(DISTINCT f.rid, ', ' ORDER BY f.rid) AS rids,
                          bool_or(f.rid = '{b2}') AS spray
                   FROM findings f
@@ -385,7 +393,9 @@ def build(product: str, prefix: str, t: str, attempts_sql: str) -> dict:
              -- the spray branch leaves out computer accounts ("...$", Microsoft 4769).
              AND (p.account = s.account OR (p.spray AND coalesce(s.account, '') NOT LIKE '%$'))
             JOIN {AR} r ON r.attempt_id = s.attempt_id
-            WHERE s.outcome = 'success' AND s.ts > p.first_flag
+            WHERE s.outcome = 'success'
+              AND s.ts > p.first_flag
+              AND s.ts <= p.last_flag + INTERVAL 24 HOUR
             QUALIFY row_number() OVER (PARTITION BY r.row_id ORDER BY p.first_flag) = 1
         """),
     ]

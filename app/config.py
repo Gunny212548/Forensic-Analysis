@@ -46,6 +46,18 @@ LOGIN_WINDOW_SECONDS = int(os.environ.get("LOGIN_WINDOW_SECONDS", "900"))
 # in a queue: each ingest holds a DuckDB and a file stream, and ten at once is
 # an out-of-memory kill rather than ten times the speed.
 JOB_WORKERS = max(1, int(os.environ.get("JOB_WORKERS", "2")))
+# Run each case pipeline in an isolated worker subprocess (services/ingest/worker.py)
+# so a DuckDB / EVTX out-of-memory kill or native crash cannot take down FastAPI.
+JOB_SUBPROCESS = os.environ.get("JOB_SUBPROCESS", "0").strip().lower() in ("1", "true", "yes")
+JOB_SUBPROCESS_TIMEOUT = max(60, int(os.environ.get("JOB_SUBPROCESS_TIMEOUT", "3600")))
+
+# Per-connection DuckDB resource guards (services/store/db.py): spill cleanly to
+# DATA_DIR/tmp/duckdb_spill instead of exhausting container RAM on large ingests.
+DUCKDB_MEMORY_LIMIT = os.environ.get("DUCKDB_MEMORY_LIMIT", "2GB").strip()
+DUCKDB_THREADS = max(0, int(os.environ.get("DUCKDB_THREADS", "0")))
+
+# Offline threat-intel feed staleness threshold in days (services/detection/intel.py).
+INTEL_STALE_DAYS = max(1, int(os.environ.get("INTEL_STALE_DAYS", "14")))
 
 # The Overview compares mean time to contain (finding created -> Contained, true
 # positives only) with this target, in hours (IAI-65).

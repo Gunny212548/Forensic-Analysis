@@ -404,13 +404,16 @@ RULES += [
                      FROM product_events e JOIN win_events w USING (row_id)
                      WHERE w.provider = '{SYSMON}' AND w.event_id = 10
                        AND lower(w.data['TargetImage']) LIKE '%\\lsass.exe'
-                       AND (try_cast(trim(w.data['GrantedAccess']) AS BIGINT) & 16) <> 0),
+                       AND (try_cast(trim(w.data['GrantedAccess']) AS BIGINT) & 16) <> 0
+                       AND NOT regexp_matches(lower(coalesce(w.data['SourceImage'], '')),
+                           '(msmpeng|nissrv|mpcmdrun|csfalconservice|sentinelagent|cb|cylancesvc|savservice)\\.exe$')),
         wr AS (SELECT e.row_id, e.ts, {HOST} AS host, lower(w.data['ProcessGuid']) AS g,
                       w.data['TargetFilename'] AS f
                FROM product_events e JOIN win_events w USING (row_id)
                WHERE w.provider = '{SYSMON}' AND w.event_id = 11),
         pairs AS (SELECT a.row_id AS arow, wr.row_id AS wrow, a.host, a.img, a.access, a.account, wr.f
-                  FROM acc a JOIN wr ON wr.host = a.host AND wr.g = a.g AND wr.ts >= a.ts),
+                  FROM acc a JOIN wr ON wr.host = a.host AND wr.g = a.g
+                                    AND wr.ts >= a.ts AND wr.ts <= a.ts + INTERVAL 5 MINUTE),
         r AS (SELECT arow AS row_id, arow, wrow FROM pairs UNION ALL SELECT wrow, arow, wrow FROM pairs)
         SELECT DISTINCT r.row_id, 'WIN-HOST-2', NULL,
                'LSASS opened by ' || p.img || ' (access ' || p.access || ') on ' || p.host ||
@@ -511,9 +514,11 @@ RULES += [
     """),
     # T2 a sign-in attempt from a listed address (R3004's feed match, on the
     # attempts of the BRUTE rules' preparation - every event of the attempt).
-    ("WIN-INTEL-2", """
+    # High when the sign-in succeeded; medium when it failed.
+    ("WIN-INTEL-2", f"""
         INSERT INTO findings
-        SELECT r.row_id, 'WIN-INTEL-2', NULL,
+        SELECT r.row_id, 'WIN-INTEL-2',
+               CASE WHEN a.outcome = 'success' THEN NULL ELSE {WEIGHT['medium']} END,
                'Sign-in ' || CASE a.outcome WHEN 'success' THEN 'succeeded' ELSE 'failed' END || ' for ' ||
                a.account || ' from known-bad indicator ' || a.source ||
                ' [' || i.source || CASE WHEN i.note <> '' THEN ': ' || i.note ELSE '' END || ']',
@@ -697,10 +702,10 @@ ENTITY = ("WIN-BRUTE-1", "WIN-BRUTE-2", "WIN-BRUTE-3", "WIN-BRUTE-4", "WIN-AUTH-
 PREPARE = {**_SIGN_IN["PREPARE"], "WIN-LAT-1": prepare_sessions,
            "WIN-HOST-1": prepare_host_1, "WIN-MAL-1": prepare_mal_1}
 LEVEL = {"WIN-BRUTE-1": "medium", "WIN-BRUTE-2": "medium", "WIN-BRUTE-3": "medium", "WIN-BRUTE-4": "medium",
-         "WIN-AUTH-1": "high", "WIN-LAT-1": "medium", "WIN-LAT-2": "medium", "WIN-LAT-3": "high",
+         "WIN-AUTH-1": "high", "WIN-LAT-1": "medium", "WIN-LAT-2": "medium", "WIN-LAT-3": "medium",
          "WIN-LAT-4": "medium",
          "WIN-HOST-1": "high", "WIN-HOST-2": "high", "WIN-MAL-1": "high", "WIN-INTEL-1": "high",
-         "WIN-INTEL-2": "medium",
+         "WIN-INTEL-2": "high",
          # Story 5f: high; a finding the event itself lowers writes medium (rules.apply_rules).
          "WIN-MAL-2": "high", "WIN-HOST-3": "high", "WIN-HOST-4": "high"}
 LABELS = {"WIN-BRUTE-1": "password guessing", "WIN-BRUTE-2": "password spray",

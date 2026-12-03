@@ -141,10 +141,15 @@ def _breadth_sql(con) -> str:
           FROM findings f JOIN raw_events r USING (row_id)
           JOIN fa_tactics t ON t.rid = f.rid AND t.mitre = coalesce(f.mitre, []::VARCHAR[])
           WHERE r.ts IS NOT NULL AND {not_denied}),
-        e AS (SELECT 'src' AS k, s AS v, row_id, rid, ts, tactic FROM ft WHERE s IS NOT NULL
-              UNION ALL SELECT 'user', u, row_id, rid, ts, tactic FROM ft WHERE u IS NOT NULL),
+        e AS (SELECT 'src' AS k, s AS v, row_id, rid, ts, tactic,
+                     CASE WHEN rid LIKE 'SIGMA-%' THEN 'SIGMA:' || coalesce(tactic, '') ELSE rid END AS src_rule
+              FROM ft WHERE s IS NOT NULL
+              UNION ALL
+              SELECT 'user', u, row_id, rid, ts, tactic,
+                     CASE WHEN rid LIKE 'SIGMA-%' THEN 'SIGMA:' || coalesce(tactic, '') ELSE rid END
+              FROM ft WHERE u IS NOT NULL),
         w AS (SELECT k, v, ts AS t0,
-                     count(DISTINCT tactic) OVER win AS nt, count(DISTINCT rid) OVER win AS nr
+                     count(DISTINCT tactic) OVER win AS nt, count(DISTINCT src_rule) OVER win AS nr
               FROM e WINDOW win AS (PARTITION BY k, v ORDER BY ts
                                     RANGE BETWEEN CURRENT ROW AND INTERVAL {BREADTH_DAYS} DAY FOLLOWING)),
         q AS (SELECT DISTINCT k, v, t0 FROM w WHERE nt >= {BREADTH_TACTICS} AND nr >= {BREADTH_RULES})
@@ -170,61 +175,86 @@ def _escalations(has_http: bool = False) -> list[tuple[str, str]]:
         if has_http
         else f"(r.verdict IS NULL OR r.verdict NOT IN {DENY_VERDICTS})"
     )
-    post_intrusion = f"{behaviour} IN ('R2007', 'R3003', 'R3002', 'R3001') AND {not_denied}"
+    post_intrusion = (
+        f"(({behaviour} IN ('R2007', 'R3003', 'R3002', 'R3001', 'R3007', 'R3008', 'R3009', 'R4004') "
+        f"  AND {not_denied}) "
+        f" OR f.rid IN ('WIN-HOST-2', 'WIN-HOST-4') "
+        f" OR (f.rid IN ('WIN-MAL-2', 'WIN-HOST-3') AND coalesce(f.lvl, {WEIGHT['high']}) >= {WEIGHT['high']}))"
+    )
     return [
-        # The success must come *after* the attack started, from the
+        # The success must come *after* the attack started (within 24h), from the
         # attacking source itself: the owner logging in from their usual
         # address while someone else sprays the account is not a compromise
         # (the Azure case, gotcha #13) - which is why this pairs on the
-        # source, not the account. And the source must have brute-forced
-        # (R2000, >=3 failures), not merely been one of a spray's sources: on
-        # the ESXi auth.log, a host that failed twice and got in 9 seconds
-        # later was a typo, and R2005 membership alone had escalated it.
-        # Counted by behaviour (generic_sql), so every product's sign-in rules escalate as the
-        # generic ones did (until 2026-11-27 the ids were literal and none did). Not a pair that
-        # signed in before the failures began (Q140, the user, 2026-11-27; Javed & Paxson §4.2: a
-        # past successful login of the source / user pair is benign) - that is the owner mistyping:
-        # this PC's own Security log (WIN-BRUTE-1 + WIN-AUTH-1, 39 rows) escalated without it.
+        # source, not the account. Covers both single-account brute-force (R2000)
+        # and password spraying (R2009 / *-BRUTE-2). Not a pair that signed in
+        # before the failures began (Q140, Javed & Paxson §4.2).
         ("credential-compromise", f"""
             INSERT INTO escalations
             SELECT f.row_id, f.rid, 'credential-compromise'
             FROM findings f
             JOIN raw_events r USING (row_id)
             JOIN (
-                SELECT DISTINCT a.srcip, a.username
+                SELECT DISTINCT a.srcip, a.u_lo
                 FROM (
-                    SELECT r.srcip, r.username, min(r.ts) AS first_attack
+                    SELECT r.srcip, lower(r.username) AS u_lo,
+                           min(r.ts) AS first_attack, max(r.ts) AS last_attack
                     FROM findings f
                     JOIN raw_events r USING (row_id)
-                    WHERE {behaviour} = 'R2000'
+                    WHERE {behaviour} IN ('R2000', 'R2009')
                       AND r.srcip IS NOT NULL AND r.username IS NOT NULL
-                    GROUP BY r.srcip, r.username
+                    GROUP BY r.srcip, lower(r.username)
                 ) a
                 JOIN raw_events s
-                  ON s.srcip = a.srcip AND s.username = a.username
-                WHERE s.action = 'auth_success' AND s.ts > a.first_attack
+                  ON s.srcip = a.srcip AND lower(s.username) = a.u_lo
+                WHERE s.action = 'auth_success'
+                  AND s.ts > a.first_attack
+                  AND s.ts <= a.last_attack + INTERVAL 24 HOUR
                   AND NOT EXISTS (SELECT 1 FROM raw_events o
-                                  WHERE o.srcip = a.srcip AND o.username = a.username
+                                  WHERE o.srcip = a.srcip AND lower(o.username) = a.u_lo
                                     AND o.action = 'auth_success' AND o.ts < a.first_attack)
-            ) hit ON r.srcip = hit.srcip AND r.username = hit.username
+            ) hit ON r.srcip = hit.srcip AND lower(r.username) = hit.u_lo
             WHERE {behaviour} IN {_AUTH_RULES}
         """),
-        # Two *different* behaviours, not two rows: one beaconing pair produces
-        # hundreds of R2007 rows and is still a single behaviour.
+        # Two *different* post-intrusion behaviours on the same host within 7 days
+        # (untimed fallback if ts IS NULL): one beaconing pair produces hundreds of
+        # R2007 rows and is still a single behaviour.
         ("compromised-host", f"""
             INSERT INTO escalations
-            SELECT f.row_id, f.rid, 'compromised-host'
-            FROM findings f
-            JOIN raw_events r USING (row_id)
-            JOIN (
-                SELECT r.srcip
+            WITH ev AS (
+                SELECT f.row_id, f.rid, r.ts,
+                       coalesce(nullif(f.entity_src, ''), r.srcip,
+                                nullif(upper(split_part(coalesce(r.hostname, ''), '.', 1)), '')) AS host_key,
+                       {behaviour} AS beh
                 FROM findings f
                 JOIN raw_events r USING (row_id)
-                WHERE {post_intrusion} AND r.srcip IS NOT NULL
-                GROUP BY r.srcip
-                HAVING count(DISTINCT {behaviour}) >= 2
-            ) h ON r.srcip = h.srcip
-            WHERE {post_intrusion}
+                WHERE {post_intrusion}
+            ),
+            ev_k AS (SELECT * FROM ev WHERE host_key IS NOT NULL),
+            w AS (
+                SELECT host_key, ts AS t0,
+                       count(DISTINCT beh) OVER (
+                           PARTITION BY host_key ORDER BY ts
+                           RANGE BETWEEN CURRENT ROW AND INTERVAL {BREADTH_DAYS} DAY FOLLOWING
+                       ) AS nb
+                FROM ev_k WHERE ts IS NOT NULL
+            ),
+            q AS (SELECT DISTINCT host_key, t0 FROM w WHERE nb >= 2),
+            timed AS (
+                SELECT e.row_id, e.rid
+                FROM ev_k e ASOF JOIN q ON e.host_key = q.host_key AND e.ts >= q.t0
+                WHERE e.ts IS NOT NULL AND e.ts <= q.t0 + INTERVAL {BREADTH_DAYS} DAY
+            ),
+            untimed AS (
+                SELECT e.row_id, e.rid
+                FROM ev_k e
+                JOIN (SELECT host_key FROM ev_k WHERE ts IS NULL
+                      GROUP BY host_key HAVING count(DISTINCT beh) >= 2) u
+                  ON e.host_key = u.host_key
+                WHERE e.ts IS NULL
+            )
+            SELECT DISTINCT row_id, rid, 'compromised-host'
+            FROM (SELECT * FROM timed UNION ALL SELECT * FROM untimed)
         """),
     ]
 

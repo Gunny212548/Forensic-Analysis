@@ -8,15 +8,15 @@ runnable rule, and an in-house rule's twin (S-D7), only marks the events it matc
 (`sigma_marks`). Every match names its rule's author (DRL 1.1).
 """
 import functools
-import hashlib
-import json
 import os
 import re
 from pathlib import Path
 
+from . import sigma_common
+
 RULES_PATH = Path(os.environ.get("SIGMA_RULES", "/opt/sigma/windows_rules.json"))
-SUGGEST_LEVELS = ("high", "critical")
-SUGGEST_FOLDERS = ("rules", "rules-emerging-threats")
+SUGGEST_LEVELS = sigma_common.SUGGEST_LEVELS
+SUGGEST_FOLDERS = sigma_common.SUGGEST_FOLDERS
 # S-D7 (Q130): SigmaHQ rules on the events an in-house rule already decides - marks only. A twin
 # selects only event ids of the provider that rule reads, and decides nothing more about them.
 TWINS = {
@@ -89,12 +89,7 @@ WHERE lower(w.channel) = 'security' AND w.event_id = 4688 AND s.h IS NULL
 @functools.lru_cache(maxsize=1)
 def bundle() -> dict:
     """The converted rule set and its provenance; empty when the image has none."""
-    if not RULES_PATH.is_file():
-        return {"provenance": None, "rules": [], "sha256": None}
-    raw = RULES_PATH.read_bytes()
-    body = json.loads(raw)
-    body["sha256"] = hashlib.sha256(raw).hexdigest()
-    return body
+    return sigma_common.load_bundle(RULES_PATH)
 
 
 def runnable(r: dict) -> bool:
@@ -106,16 +101,14 @@ def suggests(r: dict) -> bool:
             and r["id"] not in TWINS)
 
 
-def _lit(s: str | None) -> str:
-    return "'" + (s or "").replace("'", "''") + "'"
+_lit = sigma_common.lit
 
 
 def _column(field: str) -> str:
     return COLUMNS.get(field, f"w.data[{_lit(field)}]")
 
 
-def _quoted(field: str) -> str:
-    return '"' + field.replace('"', '""') + '"'
+_quoted = sigma_common.quoted
 
 
 def scope_4688(r: dict) -> str | None:
@@ -166,19 +159,15 @@ def logs_cte(r: dict) -> str:
 
 def condition(r: dict) -> str:
     """The rule's condition, less what a filter of ours leaves out (S-D14)."""
-    cond = " OR ".join(f"({c})" for c in r["conditions"])
-    local = LOCAL_FILTERS.get(r["id"])
-    return f"({cond}) AND NOT COALESCE({local['filter']}, FALSE)" if local else cond
+    return sigma_common.condition(r, LOCAL_FILTERS)
 
 
 def local_filter(r: dict) -> dict | None:
     """What a filter of ours leaves out of this rule and why, for its card (S-D14)."""
-    f = LOCAL_FILTERS.get(r["id"])
-    return {"what": f["what"], "why": f["why"]} if f else None
+    return sigma_common.local_filter(r, LOCAL_FILTERS)
 
 
-def author(r: dict) -> str:
-    return r.get("author") or "unknown author"
+author = sigma_common.author
 
 
 def finding_sql(r: dict) -> str:

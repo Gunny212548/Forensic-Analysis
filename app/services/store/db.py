@@ -19,6 +19,7 @@ risk in case/graph_queries.py. The one import from above the store is the intel 
 schema (`init`).
 """
 
+import re
 from pathlib import Path
 
 import duckdb
@@ -26,6 +27,8 @@ import duckdb
 from ... import config
 from ..detection import intel
 from . import storage
+
+_MEM_LIMIT_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
 
 LEGACY_RAW_COLUMNS = [
     "row_id", "ts", "ts_raw", "srcip", "dstip", "dstport", "username",
@@ -119,6 +122,25 @@ def db_path(case_id: str) -> Path:
 DB_CONFIG = {"storage_compatibility_version": "v1.5.0"}
 
 
+def _apply_limits(con: duckdb.DuckDBPyConnection, read_only: bool) -> None:
+    """Apply per-connection memory & temp-spill guards so large ingests spill to disk
+    rather than exhausting container RAM (config.DUCKDB_MEMORY_LIMIT / DUCKDB_THREADS)."""
+    mem = (config.DUCKDB_MEMORY_LIMIT or "").strip()
+    if mem and _MEM_LIMIT_RE.match(mem):
+        con.execute(f"SET memory_limit = '{mem}'")
+    spill = Path(config.DATA_DIR) / "tmp" / "duckdb_spill"
+    try:
+        if not read_only or spill.parent.exists():
+            spill.mkdir(parents=True, exist_ok=True)
+        if spill.is_dir():
+            escaped = spill.as_posix().replace("'", "''")
+            con.execute(f"SET temp_directory = '{escaped}'")
+    except OSError:
+        pass
+    if config.DUCKDB_THREADS > 0:
+        con.execute(f"SET threads = {int(config.DUCKDB_THREADS)}")
+
+
 def connect(case_id: str, read_only: bool = False) -> duckdb.DuckDBPyConnection:
     if not read_only:
         # A writable connection creates the file - only ever in an owner's store.
@@ -128,6 +150,7 @@ def connect(case_id: str, read_only: bool = False) -> duckdb.DuckDBPyConnection:
     # Set on every connection, not just the ingest one, so a zone-less
     # timestamp means the same thing wherever it is cast (config.EVENT_TZ_*).
     con.execute(f"SET TimeZone = '{config.EVENT_TZ_NAME}'")
+    _apply_limits(con, read_only=read_only)
     return con
 
 
