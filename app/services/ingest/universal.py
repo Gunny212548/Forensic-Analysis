@@ -29,7 +29,8 @@ BASIS_INFERRED = "inferred"
 BASIS_UNREADABLE = "unreadable"
 
 # Built-in profiles whose basis is "observed" rather than "documented".
-_OBSERVED_PROFILES = {"vmware-esxi-observed", "supabase-access-csv", "windows-splunk-text"}
+_OBSERVED_PROFILES = {"vmware-esxi-observed", "supabase-access-csv",
+                      "windows-splunk-text", "windows-eventviewer-csv"}
 
 
 def item_basis(mapping: dict | None) -> str:

@@ -262,7 +262,7 @@ RULES += [
               UNION ALL SELECT row_id, start_row FROM win_rdp_acts)
         SELECT r.row_id, 'WIN-LAT-1', NULL,
                CASE hit.how WHEN 'logon' THEN 'RDP to ' ELSE 'RDP session reconnected on ' END ||
-               hit.host || ' as ' || hit.account || ' from ' || hit.source ||
+               coalesce(hit.host, '?') || ' as ' || hit.account || ' from ' || hit.source ||
                ' - a pair seen on 1 of the ' || span.days || ' days of the evidence - then ran: ' || hit.progs,
                ['T1021.001'], coalesce(hit.source, ''), hit.account
         FROM hit CROSS JOIN span JOIN r ON r.start_row = hit.row_id
@@ -291,7 +291,7 @@ RULES += [
         r AS (SELECT row_id, row_id AS act FROM a UNION ALL SELECT logon_row, row_id FROM a
               UNION ALL SELECT sh.row_id, a.row_id FROM sh JOIN a ON a.logon_row = sh.logon_row AND sh.ts <= a.ts)
         SELECT DISTINCT r.row_id, 'WIN-LAT-2', NULL,
-               'Network logon to ' || a.host || ' as ' || a.account || ' from ' || coalesce(a.source, '?') ||
+               'Network logon to ' || coalesce(a.host, '?') || ' as ' || a.account || ' from ' || coalesce(a.source, '?') ||
                coalesce(', opened ' || (SELECT string_agg(DISTINCT sh.share, ', ') FROM sh
                                         WHERE sh.logon_row = a.logon_row AND sh.ts <= a.ts), '') ||
                ', then ' || CASE a.event_id WHEN 4697 THEN 'service' ELSE 'scheduled task' END || ' "' ||
@@ -340,7 +340,7 @@ RULES += [
                   WHERE pd.days = 1),
         r AS (SELECT wrow AS row_id, wrow, rrow FROM pairs UNION ALL SELECT rrow, wrow, rrow FROM pairs)
         SELECT r.row_id, 'WIN-LAT-4', NULL,
-               p.path || ' written to ' || p.share || ' on ' || p.host || ' as ' || p.account || ' from ' ||
+               p.path || ' written to ' || p.share || ' on ' || coalesce(p.host, '?') || ' as ' || p.account || ' from ' ||
                coalesce(p.source, '?') || ', then run there as ' ||
                CASE p.event_id WHEN 4697 THEN 'service "' || p.what || '"' ELSE 'process ' || p.what END ||
                {_habit("p.source", "p.account")},
@@ -364,7 +364,7 @@ RULES += [
                      AND lower(trim(w.data['Status'])) = '0x0'),
         ka AS (SELECT DISTINCT account FROM k)
         SELECT l.row_id, 'WIN-LAT-3', NULL,
-               'NTLM network logon to ' || l.host || ' as ' || l.account || ' from ' || l.source ||
+               'NTLM network logon to ' || coalesce(l.host, '?') || ' as ' || l.account || ' from ' || l.source ||
                ' - the account uses Kerberos in this evidence, never from this source (possible pass-the-hash)',
                ['T1550.002'], l.source, l.account
         FROM win_logons l JOIN ka USING (account)
@@ -416,7 +416,7 @@ RULES += [
                                     AND wr.ts >= a.ts AND wr.ts <= a.ts + INTERVAL 5 MINUTE),
         r AS (SELECT arow AS row_id, arow, wrow FROM pairs UNION ALL SELECT wrow, arow, wrow FROM pairs)
         SELECT DISTINCT r.row_id, 'WIN-HOST-2', NULL,
-               'LSASS opened by ' || p.img || ' (access ' || p.access || ') on ' || p.host ||
+               'LSASS opened by ' || p.img || ' (access ' || p.access || ') on ' || coalesce(p.host, '?') ||
                ', which then wrote ' || p.f,
                ['T1003.001'], '', coalesce(p.account, '')
         FROM pairs p JOIN r ON r.arow = p.arow AND r.wrow = p.wrow
@@ -495,7 +495,7 @@ RULES += [
               WHERE NOT EXISTS (SELECT 1 FROM win_fleet_beacons fb
                                 WHERE fb.program = x.program AND fb.dstip = x.dstip))
         SELECT c.row_id, 'WIN-MAL-1', NULL,
-               'Beaconing from ' || c.program || ' on ' || c.host || ' to ' || c.dstip || ' (' || b.n ||
+               'Beaconing from ' || c.program || ' on ' || coalesce(c.host, '?') || ' to ' || c.dstip || ' (' || b.n ||
                ' intervals at ~' || cast(round(b.avg_gap) AS INT) || 's, jitter ' ||
                cast(round(b.cv * 100) AS INT) || '%; silences over an hour left out)',
                ['T1071']
@@ -578,7 +578,7 @@ RULES += [
     ("WIN-MAL-2", f"""
         INSERT INTO findings
         WITH ev AS ({_DEFENDER} AND w.event_id IN {DEFENDER_DETECTION}),
-        k AS (SELECT *, host || '|' || coalesce(nullif(trim(d['Detection ID']), ''),
+        k AS (SELECT *, coalesce(host, '?') || '|' || coalesce(nullif(trim(d['Detection ID']), ''),
                                                 coalesce(d['Threat ID'], '') || '|' || coalesce(path, '')) AS det
               FROM ev),
         g AS (SELECT det, any_value(host) AS host,
@@ -599,7 +599,7 @@ RULES += [
         SELECT k.row_id, 'WIN-MAL-2',
                CASE WHEN g.remediated AND NOT g.failed THEN {WEIGHT['medium']} END,
                'Defender: ' || coalesce(g.threat, 'threat') ||
-               coalesce(' (' || g.cat || coalesce(', ' || g.sev, '') || ')', '') || ' on ' || g.host ||
+               coalesce(' (' || g.cat || coalesce(', ' || g.sev, '') || ')', '') || ' on ' || coalesce(g.host, '?') ||
                coalesce(' - ' || g.proc, '') || coalesce(', ' || g.usr, '') || coalesce(', via ' || g.via, '') ||
                ' - ' || CASE WHEN g.failed THEN 'the action failed' || coalesce(' (' || g.actions || ')', '')
                              WHEN g.remediated THEN g.actions
@@ -611,7 +611,7 @@ RULES += [
         SELECT row_id, 'WIN-MAL-2', {WEIGHT['medium']},
                'Defender deleted ' || coalesce(d['Threat Name'], 'a threat') ||
                coalesce(' (' || d['Category Name'] || coalesce(', ' || d['Severity Name'], '') || ')', '') ||
-               ' from quarantine on ' || host || coalesce(' - ' || path, '') ||
+               ' from quarantine on ' || coalesce(host, '?') || coalesce(' - ' || path, '') ||
                '; the detection itself is not in the evidence',
                []::VARCHAR[], host, ''
         FROM lone
@@ -645,7 +645,7 @@ RULES += [
                CASE o.event_id
                  {" ".join(f"WHEN {off} THEN 'Defender {what} on '" for off, (_, what) in DEFENDER_OFF.items())}
                  WHEN {DEFENDER_TAMPER_BLOCKED} THEN 'Tamper protection blocked a change to Defender on '
-                 ELSE 'Defender exclusion changed on ' END || o.host ||
+                 ELSE 'Defender exclusion changed on ' END || coalesce(o.host, '?') ||
                CASE WHEN o.event_id = {DEFENDER_CONFIG_CHANGED} THEN ': ' || o.d['New Value']
                     WHEN o.on_id IS NULL THEN ''
                     WHEN f.back_on IS NULL THEN ' - not turned back on in the evidence'
@@ -680,7 +680,7 @@ RULES += [
                                    AND p.host = c.host AND p.lid = c.lid AND p.ts <= c.ts),
         r AS (SELECT crow AS row_id, crow FROM pairs UNION SELECT prow, crow FROM pairs)
         SELECT r.row_id, 'WIN-HOST-4', NULL,
-               'Security log cleared on ' || any_value(p.host) || ' by ' || coalesce(any_value(p.account), '?') ||
+               'Security log cleared on ' || coalesce(any_value(p.host), '?') || ' by ' || coalesce(any_value(p.account), '?') ||
                ', the session that first ' ||
                string_agg(DISTINCT CASE p.setup WHEN 4697 THEN 'installed service ' WHEN 4698 THEN 'created task '
                                                 ELSE 'created account ' END || coalesce(p.what, '?'), ', ') ||

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { getCase, getIngest } from '../api.js'
+import { getCase, getIngest, saveProvenance } from '../api.js'
 import { fmtNum, fmtTime, statusOf } from '../format.js'
 import { Empty, SeverityPill } from './common.jsx'
 import { Section } from './cards.jsx'
@@ -116,7 +116,7 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
                 && can('case:reprocess') && (
                 <ParserDraftPanel caseId={caseId} onApplied={() => { reload(); onChanged?.() }} />
               )}
-              <IngestRecord caseId={caseId} status={manifest.status} reload={reload} />
+              <IngestRecord caseId={caseId} manifest={manifest} status={manifest.status} reload={reload} />
               {ready && (
                 <Section icon="dashboard" tone="muted" title="Events, in file order" defaultOpen={false} lazy
                          sub="Every event as it stands in the file"
@@ -136,9 +136,80 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
   )
 }
 
+/** Minimal inline date-order selector (W5, Q53): rendered only when a Windows CSV
+ *  item has an unresolved date order or an analyst-declared one. Never brings back
+ *  the removed Provenance form on ordinary files. */
+function DateOrderControl({ caseId, manifest, items, onSaved }) {
+  const { can, why } = useAccess()
+  const members = manifest?.members?.length
+    ? manifest.members.map((m) => ({ name: m.name, mapping: m.mapping }))
+    : [{ name: manifest?.original_filename || '', mapping: manifest?.mapping }]
+  const byName = Object.fromEntries((items || []).map((it) => [it.item, it.provenance?.date_order || '']))
+  const needing = members.filter((m) => {
+    const d = m.mapping?.windows?.date_order
+    return (d && !d.order) || Boolean(byName[m.name])
+  })
+  const [drafts, setDrafts] = useState({})
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+
+  if (!needing.length) return null
+
+  async function save(name) {
+    setBusy(name)
+    setError('')
+    try {
+      const value = drafts[name] !== undefined ? drafts[name] : (byName[name] || '')
+      await saveProvenance(caseId, members.length > 1 ? name : null, { date_order: value })
+      onSaved()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <div className="map-note">
+      {needing.map((m) => {
+        const cur = drafts[m.name] !== undefined ? drafts[m.name] : (byName[m.name] || '')
+        return (
+          <div key={m.name} className="lc-actions" style={{ marginTop: 4 }}>
+            <label htmlFor={`do-${m.name}`}>
+              {members.length > 1 ? <strong>{m.name}</strong> : 'Date order'}
+              {members.length > 1 ? ' date order' : ''}:
+            </label>
+            <select
+              id={`do-${m.name}`}
+              value={cur}
+              disabled={!can('evidence:provenance') || busy === m.name}
+              title={why('evidence:provenance')}
+              onChange={(e) => setDrafts((prev) => ({ ...prev, [m.name]: e.target.value }))}
+            >
+              <option value="">Not stated</option>
+              <option value="day-first">Day first (31/12/2026)</option>
+              <option value="month-first">Month first (12/31/2026)</option>
+            </select>
+            <button
+              type="button"
+              className="secondary"
+              disabled={!can('evidence:provenance') || busy === m.name}
+              title={why('evidence:provenance')}
+              onClick={() => save(m.name)}
+            >
+              {busy === m.name ? 'Saving...' : 'Save'}
+            </button>
+          </div>
+        )
+      })}
+      {error && <div className="lc-error">{error}</div>}
+    </div>
+  )
+}
+
 /** The file's warnings, its custody, the period it covers, the rules per product, the
  *  lines drawn, SigmaHQ and the method with Re-process - the case page's Ingest record. */
-function IngestRecord({ caseId, status, reload }) {
+function IngestRecord({ caseId, manifest, status, reload }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [version, setVersion] = useState(0)
@@ -175,6 +246,7 @@ function IngestRecord({ caseId, status, reload }) {
           ))}
         </div>
       )}
+      <DateOrderControl caseId={caseId} manifest={manifest} items={data.items} onSaved={saved} />
       <Section icon="shield-alert" tone="ok" title="Evidence and chain of custody"
                sub="The file's digest, checked before every run, and every action on it">
         <div className="ing-body" key={`${version}-${status}`}><Evidence caseId={caseId} /></div>

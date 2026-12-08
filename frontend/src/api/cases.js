@@ -140,6 +140,18 @@ export async function getIngest(caseId) {
   return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}/ingest`), 'Could not load the ingest record')
 }
 
+export async function saveProvenance(caseId, item, fields) {
+  const q = item ? `?item=${encodeURIComponent(item)}` : ''
+  return jsonOrThrow(
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/provenance${q}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(fields),
+    }),
+    'Could not save provenance',
+  )
+}
+
 export async function aiReviewAgain(caseId) {
   const resp = await fetch(`/api/cases/${encodeURIComponent(caseId)}/ai-review`, { method: 'POST' })
   return jsonOrThrow(resp, 'Could not start the AI review again')
