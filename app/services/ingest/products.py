@@ -33,6 +33,7 @@ PRODUCTS: dict[str, dict] = {
     "windows": {"name": "Microsoft Windows", "type": OS,
                 "profiles": ("windows-event-xml", "windows-evtx", "windows-splunk-text",
                              "windows-winlogbeat-json", "windows-nxlog-json",
+                             "windows-otrf-json",
                              "windows-eventviewer-csv", "windows-getwinevent-csv",
                              "windows-geteventlog-csv")},
     "linux": {"name": "Linux", "type": OS, "profiles": ("openssh-sshd", "linux-pam")},

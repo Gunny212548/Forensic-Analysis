@@ -508,10 +508,10 @@ def check_csv(lab: Path | None, scratch: Path, run, win, query, ev_dir: Path | N
                   "en-US, th-TH (Buddhist era) and PowerShell 5.1 give identical times")
 
 
-def check_json(lab: Path | None, scratch: Path, run, win, query) -> None:
-    """W4: Windows events as Winlogbeat / Elastic JSON and NXLog JSON."""
+def check_json(lab: Path | None, scratch: Path, run, win, query, otrf_dir: Path | None = None) -> None:
+    """W4 / W4c: Windows events as Winlogbeat / Elastic JSON, NXLog JSON, and OTRF Export-WinEvents flat JSON."""
     import json
-    from app.services.ingest import identify, winevent
+    from app.services.ingest import identify, universal, winevent
 
     print("JSON - Winlogbeat (synthetic, Elastic's winlog fields)")
     recs = [_winlogbeat(i, 4625, {"TargetUserName": "alice", "IpAddress": "203.0.113.7", "LogonType": "3",
@@ -577,6 +577,133 @@ def check_json(lab: Path | None, scratch: Path, run, win, query) -> None:
           f"4624's items under their own names, none of NXLog's or Logstash's fields among them ({row[2:5]})")
     check(w.get("keys_outside_template") == {"ProcessId": 10},
           f"keys no Windows template names are kept and counted ({w.get('keys_outside_template')})")
+
+    print("JSON - OTRF Export-WinEvents.ps1 flat JSON (v1, v2, Sysmon EventType, 1102 UserData, missing SourceName)")
+    flat_recs = [
+        # v1 (be0e8220) Security spray (6 accounts) -> WIN-BRUTE-2
+        *[{"SourceName": "Microsoft-Windows-Security-Auditing", "ProviderGuid": "{54849625-5478-4994-A5BA-3E3B0328C30D}",
+           "Level": "0", "Keywords": "0x8010000000000000", "Channel": "Security", "Hostname": "DC01.pandalab.com",
+           "TimeCreated": f"2023-07-19T09:03:0{i}.100Z", "@timestamp": f"2023-07-19T09:03:0{i}.100Z",
+           "EventID": 4625, "Message": "An account failed to log on.", "Task": "12544",
+           "TargetUserName": f"fuser{i}", "TargetDomainName": "PANDALAB", "IpAddress": "198.51.100.77",
+           "LogonType": "3", "Status": "0xc000006d", "SubStatus": "0xc000006a"} for i in range(6)],
+        # v1 Sysmon 13: EventType is a real Sysmon EventData item and MUST NOT be stripped!
+        {"SourceName": "Microsoft-Windows-Sysmon", "Level": "4", "Keywords": "0x8000000000000000",
+         "Channel": "Microsoft-Windows-Sysmon/Operational", "Hostname": "WS01.pandalab.com",
+         "TimeCreated": "2023-07-19T09:04:00.000Z", "@timestamp": "2023-07-19T09:04:00.000Z",
+         "EventID": 13, "Message": "Registry value set", "Task": "13",
+         "EventType": "SetValue", "Image": r"C:\Windows\System32\reg.exe",
+         "TargetObject": r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\Persist", "Details": "cmd.exe"},
+        # v1 Oct-2020 Event 1102: UserData (no top-level items) + space-ms no-zone TimeCreated -> recovered from Message!
+        {"SourceName": "Microsoft-Windows-Eventlog", "Channel": "Security", "Hostname": "WORKSTATION5",
+         "TimeCreated": "2020-10-18 10:56:05.751", "Task": "104", "EventID": 1102,
+         "Message": ("The audit log was cleared.\r\nSubject:\r\n"
+                     "\tSecurity ID:\tS-1-5-21-1-500\r\n"
+                     "\tAccount Name:\twardog\r\n"
+                     "\tDomain Name:\tWORKSTATION5\r\n"
+                     "\tLogon ID:\t0xC61D9")},
+        # v1 missing SourceName (observed in wmic_remote_xsl_jscript.zip) -> provider inferred on Sysmon channel
+        {"Channel": "Microsoft-Windows-Sysmon/Operational", "Hostname": "WS01.pandalab.com",
+         "TimeCreated": "2020-10-18 10:57:00.000", "Task": "1", "EventID": 1, "Message": "Process Create",
+         "Image": r"C:\Windows\System32\wmic.exe", "CommandLine": "wmic os get /format:evil.xsl",
+         "User": r"PANDALAB\wardog"},
+        # v2 (2c2ac935): Computer / EventSourceName / TimeGenerated / EventRecordID / EventData XML
+        {"EventSourceName": "Microsoft-Windows-Security-Auditing", "Provider": "Microsoft-Windows-Security-Auditing",
+         "Level": "0", "Keywords": "0x8020000000000000", "Channel": "Security", "Computer": "DC02.pandalab.com",
+         "TimeCreated": "2023-07-19T09:05:00.000Z", "TimeGenerated": "2023-07-19T09:05:01.000Z",
+         "EventRecordID": "9001", "EventID": 4624, "Message": "An account was successfully logged on.",
+         "Task": 12544,
+         "EventData": "<EventData><Data Name='TargetUserName'>bob</Data><Data Name='LogonType'>3</Data>"
+                      "<Data Name='IpAddress'>10.0.0.5</Data></EventData>"},
+    ]
+    flat_f = scratch / "otrf-flat.json"
+    flat_f.write_text("\n".join(json.dumps(r) for r in flat_recs) + "\n", encoding="utf-8")
+    r = identify.identify(flat_f, "json")
+    check((r["status"], r["profile"]) == ("supported", winevent.OTRF_FLAT_PROFILE_ID),
+          f"OTRF flat JSON identified as {winevent.OTRF_FLAT_PROFILE_ID} ({r['status']} {r['profile']})")
+    mf = run(flat_f, "json", "json")
+    wf = win(mf)
+    check(mf["status"] == "ready" and (wf.get("events"), wf.get("unreadable")) == (10, 0),
+          f"10 flat JSON events read, 0 unreadable ({mf['status']}, {wf})")
+    check(universal.item_basis(mf.get("mapping")) == universal.BASIS_DOCUMENTED,
+          f"OTRF flat JSON basis is documented ({universal.item_basis(mf.get('mapping'))})")
+    prods = dict(query(mf["case_id"], "SELECT coalesce(product, '-'), count(*) FROM raw_events GROUP BY 1"))
+    check(prods == {"windows": 10}, f"product marked windows ({prods})")
+    ours = {k: v for k, v in (mf.get("rules_matched") or {}).items() if not k.startswith("SIGMA-")}
+    check(ours == {"WIN-BRUTE-2": 6}, f"OTRF flat JSON spray fires WIN-BRUTE-2 ({ours})")
+    et = query(mf["case_id"], "SELECT data['EventType'], data FROM win_events WHERE event_id = 13")[0]
+    check(et[0] == "SetValue" and not (set(et[1]) & {"SourceName", "Hostname", "TimeCreated", "Message", "Task"}),
+          f"Sysmon 13 EventType kept and metadata keys stripped ({et[0]})")
+    e1102 = query(mf["case_id"], "SELECT e.ts, w.data['SubjectUserName'], w.data['SubjectLogonId'] "
+                  "FROM raw_events e JOIN win_events w USING (row_id) WHERE w.event_id = 1102")[0]
+    check(str(e1102[0]) == "2020-10-18 10:56:05.751000" and e1102[1] == "wardog" and e1102[2] == "0xc61d9",
+          f"1102 UserData recovered from Message & space-ms time kept as GMT+7 ({e1102})")
+    e1 = query(mf["case_id"], "SELECT provider, data['CommandLine'] FROM win_events WHERE event_id = 1")[0]
+    check(e1 == ("Microsoft-Windows-Sysmon", "wmic os get /format:evil.xsl"),
+          f"missing SourceName on Sysmon channel inferred as Microsoft-Windows-Sysmon ({e1})")
+    e4624 = query(mf["case_id"], "SELECT e.ts, w.computer, w.record_id, w.data['TargetUserName'] "
+                  "FROM raw_events e JOIN win_events w USING (row_id) WHERE w.event_id = 4624")[0]
+    check(str(e4624[0]) == "2023-07-19 16:05:01" and e4624[1:] == ("DC02.pandalab.com", "9001", "bob"),
+          f"v2 Export-WinEvents uses TimeGenerated->GMT+7, Computer, EventRecordID, EventData XML ({e4624})")
+
+    if otrf_dir is not None and otrf_dir.exists():
+        print(f"JSON - real OTRF flat datasets ({otrf_dir})")
+        flat_zips = 0
+        flat_events = 0
+        stray_flat: set[str] = set()
+        bad_zips = []
+        for zpath in sorted(otrf_dir.rglob("*.zip")):
+            with zipfile.ZipFile(zpath) as zf:
+                jnames = [n for n in zf.namelist() if n.lower().endswith(".json")]
+                if not jnames:
+                    continue
+                with zf.open(jnames[0]) as fh:
+                    sample_recs = []
+                    for raw_line in fh:
+                        txt = raw_line.decode("utf-8-sig", "replace").strip()
+                        if not txt or txt in ("[", "]", ","):
+                            continue
+                        if txt.endswith(","):
+                            txt = txt[:-1]
+                        try:
+                            obj = json.loads(txt)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(obj, dict):
+                            sample_recs.append(obj)
+                            if len(sample_recs) >= 5:
+                                break
+                if not sample_recs:
+                    continue
+                if winevent.json_shape(sample_recs[0]) == "nxlog":
+                    continue
+                flat_zips += 1
+                if winevent.json_shape(sample_recs[0]) != "flat":
+                    bad_zips.append((zpath.name, winevent.json_shape(sample_recs[0])))
+                    continue
+                for jn in jnames:
+                    with zf.open(jn) as fh:
+                        for raw_line in fh:
+                            txt = raw_line.decode("utf-8-sig", "replace").strip()
+                            if not txt or txt in ("[", "]", ","):
+                                continue
+                            if txt.endswith(","):
+                                txt = txt[:-1]
+                            try:
+                                obj = json.loads(txt)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(obj, dict):
+                                continue
+                            ev = winevent.parse_json_event(obj)
+                            if ev is None:
+                                bad_zips.append((zpath.name, "unparsed_record"))
+                                break
+                            flat_events += 1
+                            stray_flat |= set(ev.get("outside_template") or ())
+        check(flat_zips == 43 and not bad_zips and flat_events > 200000 and not stray_flat,
+              f"all {flat_zips} OTRF flat JSON zips ({flat_events:,} events): 100% flat shape, "
+              f"0 unparsed, 0 stray template keys (bad={bad_zips[:3]}, stray={sorted(stray_flat)[:5]})")
 
     if lab is None:
         return
@@ -733,6 +860,7 @@ def main() -> int:
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--evtx", help="lab .evtx folder kept outside the repo (W2, see the docstring)")
     ap.add_argument("--eventviewer", help="folder with real Event Viewer CSV/TXT exports (W5)")
+    ap.add_argument("--otrf", help="folder with OTRF Security-Datasets zips (W4c)")
     args = ap.parse_args()
     scratch = Path(args.scratch)
     shutil.rmtree(scratch, ignore_errors=True)
@@ -862,7 +990,8 @@ def main() -> int:
     if args.evtx:
         check_evtx(Path(args.evtx), run, win, query)
     check_splunk(Path(args.evtx) if args.evtx else None, scratch, run, win, query)
-    check_json(Path(args.evtx) if args.evtx else None, scratch, run, win, query)
+    check_json(Path(args.evtx) if args.evtx else None, scratch, run, win, query,
+               otrf_dir=Path(args.otrf) if args.otrf else None)
     check_csv(Path(args.evtx) if args.evtx else None, scratch, run, win, query,
               ev_dir=Path(args.eventviewer) if args.eventviewer else None)
     check_sigma_4688(scratch, run, query)

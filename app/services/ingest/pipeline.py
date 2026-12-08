@@ -571,7 +571,8 @@ def _plain_copy(path: Path):
 
 
 _WIN_CONTAINERS = {winevent.PROFILE_ID: "xml", winevent.SPLUNK_PROFILE_ID: "splunk",
-                   winevent.WINLOGBEAT_PROFILE_ID: "winlogbeat", winevent.NXLOG_PROFILE_ID: "nxlog"}
+                   winevent.WINLOGBEAT_PROFILE_ID: "winlogbeat", winevent.NXLOG_PROFILE_ID: "nxlog",
+                   winevent.OTRF_FLAT_PROFILE_ID: "otrf_flat"}
 _WIN_TABLES = {profile: table for table, (profile, _) in winevent.CSV_TABLES.items()}
 
 
@@ -585,7 +586,7 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
     dates read in the file's order or `declared_order`). Streamed one event at
     a time through two staging CSVs and bulk-loaded (gotcha #1). Returns the mapping."""
     evtx, splunk = container == "evtx", container == "splunk"
-    as_json = container in ("winlogbeat", "nxlog")
+    as_json = container in ("winlogbeat", "nxlog", "otrf_flat")
     as_csv = container == "csv"
     json_stats: dict = {}
     order = order_note = None
@@ -697,8 +698,15 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
         windows["unmatched_messages"] = unmatched
     if as_csv:
         windows["date_order"] = order_note
-    if container == "nxlog":
+    if container in ("nxlog", "otrf_flat"):
         windows["keys_outside_template"] = dict(outside.most_common(10))
+    if container == "otrf_flat":
+        notes += ["OTRF Export-WinEvents.ps1 unpacks EventData items onto the top level beside its "
+                  "fixed metadata keys; UserData events (such as 1102) carry no top-level items and "
+                  "are recovered from Message through Windows' message templates.",
+                  "Caveat: Export-WinEvents.ps1 formats TimeCreated with a 12-hour `hh` pattern "
+                  "and appends `Z` to local time in v1; older Oct-2020 exports omit the zone and "
+                  "are taken as GMT+7 (flagged unconfirmed)."]
     if container == "nxlog":
         notes += ["NXLog writes its own fields beside the event's items: the fields its reference "
                   "documents (and Logstash's) are set aside, every other key is an item under its "
@@ -715,6 +723,8 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
                                "winlogbeat": (winevent.WINLOGBEAT_PROFILE_ID, winevent.WINLOGBEAT_NAME,
                                               winevent.WINLOGBEAT_DOCS),
                                "nxlog": (winevent.NXLOG_PROFILE_ID, winevent.NXLOG_NAME, winevent.NXLOG_DOCS),
+                               "otrf_flat": (winevent.OTRF_FLAT_PROFILE_ID, winevent.OTRF_FLAT_NAME,
+                                             winevent.OTRF_FLAT_DOCS),
                                }.get(container, (winevent.PROFILE_ID, winevent.NAME, winevent.DOCS))
     return {
         "method": "documented",
@@ -725,7 +735,8 @@ def _ingest_winevents(con, path: Path, start: int, report=_noop, container: str 
         "fields": {f: {"columns": [c], "source": "documented"} for f, c in (
             ("ts", winevent.TIME_COLUMN[table] if as_csv else
              {"splunk": "Splunk's time line", "winlogbeat": "@timestamp",
-              "nxlog": "EventTime"}.get(container, "System/TimeCreated/@SystemTime")),
+              "nxlog": "EventTime", "otrf_flat": "TimeGenerated / TimeCreated"}.get(
+                  container, "System/TimeCreated/@SystemTime")),
             ("username", "TargetUserName / SubjectUserName / User"),
             ("srcip", "IpAddress / SourceIp"), ("dstip", "DestinationIp"), ("dstport", "DestinationPort"))},
         "heuristic_fields": [], "missing_fields": [],

@@ -131,6 +131,21 @@ NXLOG_DOCS = (
      "https://docs.nxlog.co/agent/current/im/msvistalog.html"),
     *DOCS,
 )
+OTRF_FLAT_PROFILE_ID = "windows-otrf-json"
+OTRF_FLAT_NAME = "Windows event log (OTRF Export-WinEvents JSON)"
+OTRF_FLAT_DOCS = (
+    ("OTRF Security-Datasets - Export-WinEvents.ps1 (v1 be0e8220 & v2 2c2ac935)",
+     "https://github.com/OTRF/Security-Datasets/blob/master/scripts/data-collectors/Export-WinEvents.ps1"),
+    *DOCS,
+)
+# Metadata keys written by OTRF's Export-WinEvents.ps1 (v1 & v2). Deliberately
+# excludes `EventType`, which is a real Sysmon 12/13/14/19-21 EventData item.
+_OTRF_FLAT_FIELDS = frozenset({
+    "SourceName", "ProviderGuid", "Level", "Keywords", "Channel", "Hostname",
+    "TimeCreated", "@timestamp", "EventID", "Message", "Task",
+    "EventSourceName", "Provider", "Computer", "TimeGenerated", "EventRecordID",
+    "EventData",
+})
 # NXLog's own fields (its reference, v5.11 and current), its core fields and two in its
 # own output sample (ExecutionThreadID, EventData); `Task` is observed in the OTRF
 # datasets' NXLog records, not listed. What is left of a record is the event's items.
@@ -1000,8 +1015,7 @@ def _unwrap(rec: dict) -> dict:
 
 
 def json_shape(rec: dict) -> str | None:
-    """"winlogbeat", "nxlog", "flat" (OTRF's later records: Windows' names at
-    the top, no shipper named - observed, not read) or None."""
+    """"winlogbeat", "nxlog", "flat" (OTRF Export-WinEvents.ps1 v1/v2) or None."""
     if not isinstance(rec, dict) or "_raw" in rec:
         return None
     rec = _unwrap(rec)
@@ -1010,7 +1024,14 @@ def json_shape(rec: dict) -> str | None:
         return "winlogbeat"
     if rec.get("SourceModuleType") == "im_msvistalog":
         return "nxlog"
-    if {"EventID", "Channel", "Hostname", "SourceName", "TimeCreated"} <= set(rec):
+    keys = set(rec)
+    if {"EventID", "Channel", "Hostname", "TimeCreated"} <= keys and (
+        "SourceName" in keys or ("Message" in keys and "Task" in keys)
+    ):
+        return "flat"
+    if {"EventID", "Channel", "Computer", "TimeCreated"} <= keys and (
+        "EventSourceName" in keys or "Provider" in keys
+    ):
         return "flat"
     return None
 
@@ -1055,11 +1076,37 @@ def _nxlog_event_data(xml: str) -> dict[str, str] | None:
     return data
 
 
+def _inferred_provider(channel: str | None, event_id: int | None) -> str | None:
+    """When an OTRF flat record omits SourceName (observed in one Oct-2020
+    dataset), name the provider only where the Windows channel uniquely settles it."""
+    if not channel:
+        return None
+    ch = channel_name(channel)
+    if ch == "Microsoft-Windows-Sysmon/Operational":
+        return SYSMON
+    if ch == "Security" and event_id is not None:
+        sec = _provider(SECURITY)
+        if sec and event_id in sec["events"]:
+            return SECURITY
+        if event_id in (1100, 1102):
+            return "Microsoft-Windows-Eventlog"
+    return None
+
+
+def _all_template_names(provider: str | None, event_id: int | None) -> set[str] | None:
+    """Union of item names across all versions of (provider, event_id), for
+    formats that omit Version (OTRF Export-WinEvents.ps1)."""
+    p = _provider(provider)
+    if not p or event_id not in p["events"]:
+        return None
+    return {n for t in p["events"][event_id] for n in t["names"]}
+
+
 def parse_json_event(rec: dict) -> dict | None:
-    """One Winlogbeat or NXLog record as parse_event's dict, or None when it
-    is neither (or carries no event ID)."""
+    """One Winlogbeat, NXLog or OTRF Export-WinEvents flat JSON record as
+    parse_event's dict, or None when it is none of them (or carries no event ID)."""
     shape = json_shape(rec)
-    if shape not in ("winlogbeat", "nxlog"):
+    if shape not in ("winlogbeat", "nxlog", "flat"):
         return None
     rec = _unwrap(rec)
     if shape == "winlogbeat":
@@ -1074,6 +1121,33 @@ def parse_json_event(rec: dict) -> dict | None:
               "time_created": rec.get("@timestamp"), "record_id": _text(w.get("record_id")) or None,
               "channel": w.get("channel"), "computer": w.get("computer_name"),
               "user_sid": (w.get("user") or {}).get("identifier") if isinstance(w.get("user"), dict) else None}
+    elif shape == "flat":
+        event_id = _int(rec.get("EventID"))
+        ch = channel_name(rec["Channel"]) if rec.get("Channel") else None
+        provider = rec.get("SourceName") or rec.get("Provider") or rec.get("EventSourceName") \
+            or _inferred_provider(ch, event_id)
+        data, outside = None, []
+        if isinstance(rec.get("EventData"), str):
+            data = _nxlog_event_data(rec["EventData"])
+        if data is None:
+            data = {k: _text(v) for k, v in rec.items() if k not in _OTRF_FLAT_FIELDS}
+            # Export-WinEvents.ps1 unpacks EventData only, leaving UserData events
+            # (e.g. 1102 LogFileCleared) with no top-level items: recover from Message.
+            if not data and rec.get("Message") and event_id is not None:
+                p_name, msg_data, matched = items_from_message(
+                    provider, event_id, _text(rec["Message"]).replace("\r\n", "\n").split("\n"))
+                if matched:
+                    data = msg_data
+                    provider = provider or p_name
+            named = _all_template_names(provider, event_id)
+            if named is not None:
+                outside = sorted(k for k in data if k not in named)
+        ev = {"provider": provider, "event_id": event_id,
+              "time_created": _text(rec.get("TimeGenerated") or rec.get("TimeCreated")
+                                    or rec.get("@timestamp")) or None,
+              "record_id": _text(rec.get("EventRecordID")) or None,
+              "channel": ch, "computer": rec.get("Hostname") or rec.get("Computer"),
+              "user_sid": None, "outside_template": outside}
     else:
         data, outside = None, []
         if isinstance(rec.get("EventData"), str):

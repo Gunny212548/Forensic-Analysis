@@ -179,10 +179,34 @@ Three JSON shapes of the same event are in circulation; each is identified by it
 
 As built (gotcha #60): an item Windows' template names stays an item even when NXLog has a
 field of that name (4778 `AccountName`); keys no template names are kept and counted; channel
-names compared case-insensitively; OTRF's later flat records (no shipper field) are no_reader.
+names compared case-insensitively; OTRF's later flat records (no shipper field) are now read in W4c below.
 Measured: Winlogbeat's JSON of 97 test `.evtx` = our reading but for what Winlogbeat itself
 changes (empty items out, `%%` rendered, GUID case, trimming); 42,362 OTRF NXLog events with no
 NXLog field taken for an item.
+
+## W4c - OTRF Export-WinEvents flat JSON (`windows-otrf-json`) - built 2026-12-08
+
+Producer read verbatim (`docs/standards/SOURCES.md`): `OTRF/Security-Datasets`
+`scripts/data-collectors/Export-WinEvents.ps1` (v1 commit `be0e8220`, 2021-08-02, and v2 master
+`2c2ac935`, 2022-09-25). Unpacks `$eventXml.Event.System` into a small fixed metadata set
+(`_OTRF_FLAT_FIELDS`) and unpacks `$eventXml.Event.EventData.Data` directly onto the top level.
+
+- **Metadata vs EventData:** `_OTRF_FLAT_FIELDS` excludes only `Export-WinEvents.ps1`'s own keys
+  (`SourceName`, `ProviderGuid`, `Level`, `Keywords`, `Channel`, `Hostname`, `TimeCreated`,
+  `@timestamp`, `EventID`, `Message`, `Task`, plus v2's `EventSourceName`, `Provider`, `Computer`,
+  `TimeGenerated`, `EventRecordID`, `EventData`). Deliberately keeps `EventType` (a real Sysmon
+  12/13/14/19–21 item, 49,004 rows across the 43 datasets).
+- **`UserData` recovery (Event 1102):** `Export-WinEvents.ps1` iterates `EventData.Data` only,
+  leaving `UserData` events (like 1102 `LogFileCleared`) with no top-level items; when `data` is
+  empty and `Message` is present, W3's `items_from_message()` recovers the named items.
+- **Missing `SourceName` (1 of 43 datasets, `wmic_remote_xsl_jscript.zip`):** provider is derived
+  only where the channel uniquely settles it (`Microsoft-Windows-Sysmon/Operational` -> Sysmon;
+  `Security` with Security-Auditing template IDs or 1100/1102 -> Eventlog); never guessed otherwise.
+- **Time caveat:** `Export-WinEvents.ps1` v1 formats `TimeCreated` with 12-hour `hh` and appends
+  `Z` to local time; Oct-2020 exports omit the zone (`YYYY-MM-DD HH:MM:SS.mmm`, taken as GMT+7
+  unconfirmed); v2 `TimeGenerated` is preferred over `TimeCreated`.
+- **Measured:** all 43 OTRF flat JSON datasets in `D:/logtest/internet/otrf/` (243,545 events):
+  100% recognised as `windows-otrf-json`, 0 unparsed records, 0 stray keys outside Windows templates.
 
 ## W5 design - CSV / TXT - approved 2026-10-21 (Q52-Q55 as proposed), built 2026-12-08
 

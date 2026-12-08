@@ -132,8 +132,14 @@ flattening drops empty values, which are items here. Identified by the first rec
 - **A time with no zone is now kept as written everywhere** (`_when`): it used to be taken as
   UTC, harmless while only SystemTime (`...Z`) reached it; NXLog's `2020-09-22 04:37:54` is the
   agent's local time (Q49 / #21).
-- OTRF's later datasets (from 2020-10) are flat JSON with no shipper field (`TimeCreated`, no
-  `SourceModuleType`): recognised and kept as no_reader, not guessed at.
+- OTRF's later datasets (from 2020-10) are flat JSON produced by `OTRF/Security-Datasets`
+  `scripts/data-collectors/Export-WinEvents.ps1` (v1 `be0e8220` & v2 `2c2ac935`): read since
+  2026-12-08 as `windows-otrf-json` (`documented`, registered under product `windows`). Uses its
+  own `_OTRF_FLAT_FIELDS` (never `_NXLOG_FIELDS`, which strips Sysmon's real `EventType` item),
+  falls back to `items_from_message()` when `EventData` is empty on `UserData` events (1102), and
+  infers provider on missing `SourceName` only where Windows channel uniquely settles it. Measured
+  across all 43 flat datasets in `D:/logtest/internet/otrf/`: 243,545 events, 0 unparsed, 0 stray
+  template keys.
 - Speed: ~16k events/s through the whole pipeline (OTRF purplesharp, 25,993 events, 1.6 s).
 
 ## W5 - Event Viewer CSV / TXT and PowerShell Export-Csv (2026-12-08)

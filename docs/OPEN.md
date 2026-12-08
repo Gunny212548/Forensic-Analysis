@@ -45,6 +45,9 @@ gotcha #104.)*
   3. Only then, semantic search over long documents.
 
   Measure each step against ground truth.
-- **A reader for OTRF's flat JSON** (gotcha #78): 43 public datasets have no reader.
 - **Linux, Cisco and the next products** in D13's order (`docs/specs/per_product_rules.md`). The
   user develops one product at a time and finishes it before the next.
+
+*(Resolved 2026-12-08: OTRF flat JSON reader — gotcha #78 — implemented as `windows-otrf-json`,
+backed by `OTRF/Security-Datasets` `Export-WinEvents.ps1` v1/v2 and verified across all 43 public
+OTRF flat datasets, 243,545 events, gotcha #60.)*
