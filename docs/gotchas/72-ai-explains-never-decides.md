@@ -87,4 +87,24 @@ difference between rounds is the change, not chance):
   review keeps the model's words. Old cases read clean without a re-run. The prompt was not changed
   (gotcha #13).
 
+- 2026-12-08, deterministic offline retrieval + `triage-gaps-names` (`app/services/ai/retrieval.py`,
+  `tools/build_attack_kb.py`, `app/data/attack_techniques.json`, `app/services/detection/rule_meta.py`,
+  `app/services/ai/triage.py`):
+  - SigmaHQ rules previously had a blank summary in `triage.facts()` because `RULE_META` stored no
+    `description` and SigmaHQ rules have no `ads.goal`. `rule_meta.py` now copies `description`, and
+    `retrieval.rule_summary` / `retrieval.rule_context` supply SigmaHQ descriptions, logsource scope,
+    and local filters (and ADS `blind_spots` stripped of `(gotcha #N)` pointers for in-house rules).
+  - Offline MITRE ATT&CK Enterprise STIX 2.1 (`v20.1`, 706 techniques + 149 official `revoked-by`
+    aliases such as `T1070.001 -> T1685.005`) is compiled to `app/data/attack_techniques.json` for
+    air-gapped O(1) lookup (`retrieval.attack_context`, capped at 3 techniques per suggestion).
+  - Prior analyst decisions in the same customer (`retrieval.customer_decision_history`, reading
+    strictly `customers/<company_id>/review/case-*.jsonl`, excluding the current case and `Unreviewed`
+    entries, matching `(rid, src_lower, norm_account)`) are added as historical record only with
+    JSON-quoted/truncated notes, and `SYSTEM` explicitly forbids treating them as a verdict or
+    recommending repeating them (gotchas #40, #72).
+  - Integrated `triage-gaps-names` into `triage.py` (`NONE_ELSE` framing absent findings as a rule
+    coverage gap, `" - only one internal host"` on single-host destinations, and weighing
+    self-declared app/domain names by host count) while preserving `main`'s `llm_settings.active()`
+    guard in `enqueue()` (gotcha #93).
+
 Check: `tests/check_triage.py`.

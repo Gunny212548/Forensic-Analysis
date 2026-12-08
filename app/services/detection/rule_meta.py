@@ -264,6 +264,7 @@ for _rid in (*rules_sigma.ENTITY, *rules_sigma_generic.ENTITY):
     _r = sigma.by_rid()[_rid]
     _sources = WINDOWS_SOURCES if "group" not in _r else [f"sigma-{_r['group']}"]
     RULE_META[_rid] = {"id": _r["id"], "title": _r["title"], "status": _r["status"],
+                       "description": _r.get("description") or "",
                        "techniques": _r["techniques"], "category": _r["logsource"].get("category")
                        or _r["logsource"].get("service"), "log_sources": _sources,
                        "falsepositives": _r.get("falsepositives") or [], "origin": "SigmaHQ"}

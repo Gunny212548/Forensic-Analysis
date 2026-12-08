@@ -21,9 +21,14 @@ SQL guards implemented and verified against 6 real public Event Viewer exports i
 
 ## Built, not measured
 
-- **`triage-gaps-names`** (pushed, not merged): triage now names "none" as a gap, names a one-host
-  destination, and weighs a name by who reaches it. Round 2 failed on 40 of 45 suggestions. Measure
-  it once a cloud model is chosen (gotcha #93).
+- **AI retrieval Steps 1–2 + `triage-gaps-names`** (2026-12-08, `app/services/ai/retrieval.py`,
+  `app/data/attack_techniques.json`, `app/services/ai/triage.py`, gotcha #72): `triage.facts()` now
+  carries SigmaHQ rule descriptions/logsource/local filters, in-house ADS blind spots, offline
+  MITRE ATT&CK STIX 2.1 (`v20.1`) technique definitions (with `revoked-by` aliases), customer-scoped
+  prior analyst decisions as historical fact only (gotcha #40, #72), and the `triage-gaps-names`
+  wording (absent other findings as a coverage gap, single-host destination note, weighing
+  self-declared app/domain names by host count). Measure against ground truth once a cloud model is
+  chosen (gotcha #93).
 
 ## Known defects, not fixed
 
@@ -37,14 +42,10 @@ gotcha #104.)*
 
 ## Ideas, not designed
 
-- **Retrieval for the AI** (2026-11-04): look facts up by id before any vector search.
-  1. ATT&CK technique text (offline STIX) and SigmaHQ's rule documentation, added to
-     `triage.facts()`.
-  2. The analyst's earlier decisions on the same rule and entity, within one customer (gotcha #40),
-     given as a fact and never as advice (gotcha #72).
-  3. Only then, semantic search over long documents.
-
-  Measure each step against ground truth.
+- **Retrieval for the AI — Step 3 (semantic search)** (2026-11-04): Steps 1–2 (deterministic lookup
+  of ATT&CK STIX, SigmaHQ rule documentation, ADS blind spots, and customer-scoped prior analyst
+  decisions) are implemented (2026-12-08, gotcha #72). Consider semantic search over long documents
+  only after Steps 1–2 are measured against ground truth.
 - **Linux, Cisco and the next products** in D13's order (`docs/specs/per_product_rules.md`). The
   user develops one product at a time and finishes it before the next.
 
