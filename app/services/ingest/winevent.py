@@ -40,6 +40,7 @@ events but not their fields.
 """
 
 import bisect
+import csv
 import functools
 import gzip
 import io
@@ -479,7 +480,8 @@ def timeline_row(ev: dict) -> dict:
         # what Windows wrote.
         srcip = _MAPPED_V4.sub("", srcip)
     return {
-        "ts": _when(ev["time_created"]),
+        # A CSV time was read already, in its file's date order (W5).
+        "ts": ev["ts"] if "ts" in ev else _when(ev["time_created"]),
         "ts_raw": ev["time_created"],
         "srcip": None if srcip == "LOCAL" else srcip,
         "dstip": _first(d, ("DestinationIp",)),
@@ -922,6 +924,41 @@ def _match_template(message: list[str], template: str, names: list[str],
             for k, v in values.items()}
 
 
+def _provider(name: str | None) -> dict | None:
+    """The exported templates of a provider named by its name or its display
+    name (Splunk writes "Microsoft Windows security auditing.")."""
+    by_display = _providers()
+    if name in by_display:
+        return by_display[name]
+    return next((p for p in by_display.values() if p["name"] == name), None)
+
+
+def items_from_message(source: str | None, event_id: int, message: list[str],
+                       version: int | None = None) -> tuple[str | None, dict[str, str], bool]:
+    """(provider name, items, whether a template fits) from a rendered
+    message: matched against the provider's message templates - the event's
+    own version first when it is known, then newest first. A message no
+    template fits is kept whole as `Message`."""
+    message = list(message)
+    while message and not message[-1].strip():
+        message.pop()
+    provider = _provider(source)
+    data, matched = None, False
+    if provider:
+        templates = sorted(provider["events"].get(event_id, []), key=lambda t: t["version"] != version)
+        for template in templates:
+            data = _match_template(message, template["message"], template["names"],
+                                   tuple(template.get("hex", ())))
+            if data is not None:
+                matched = True
+                break
+    if data is None:
+        data = {"Message": "\n".join(message)}
+    # A character XML cannot hold, as Windows' event XML writes it (see .evtx).
+    data = {k: _ILLEGAL.sub("_", v) for k, v in data.items()}
+    return (provider["name"] if provider else source), data, matched
+
+
 def parse_splunk(text: str) -> dict | None:
     """One Splunk WinEventLog record as parse_event's dict, or None when it
     has no EventCode. Items named from the provider's message templates
@@ -941,24 +978,9 @@ def parse_splunk(text: str) -> dict | None:
         event_id = int(header.get("EventCode", ""))
     except ValueError:
         return None
-    while message and not message[-1].strip():
-        message.pop()
-    display = header.get("SourceName")
-    provider = _providers().get(display or "")
-    data, matched = None, False
-    if provider:
-        for template in provider["events"].get(event_id, []):
-            data = _match_template(message, template["message"], template["names"],
-                                   tuple(template.get("hex", ())))
-            if data is not None:
-                matched = True
-                break
-    if data is None:
-        data = {"Message": "\n".join(message)}
-    # A character XML cannot hold, as Windows' event XML writes it (see .evtx).
-    data = {k: _ILLEGAL.sub("_", v) for k, v in data.items()}
+    provider, data, matched = items_from_message(header.get("SourceName"), event_id, message)
     return {
-        "provider": provider["name"] if provider else display,
+        "provider": provider,
         "event_id": event_id,
         "time_created": lines[0].strip(),
         "record_id": header.get("RecordNumber"),
@@ -1081,3 +1103,235 @@ def parse_json_event(rec: dict) -> dict | None:
 def iter_json_records(path: Path, progress=None, stats: dict | None = None) -> Iterator[dict]:
     """Each JSON record of the file as decoded - nested, empty values kept."""
     return parsers.iter_json(path, progress, stats, flat=False)
+
+
+# --- CSV / TXT tables (W5) ---------------------------------------------------
+# None carries the items, only the rendered message: they are named by the W3
+# template matcher. Event Viewer's layout is observed (Microsoft documents no
+# export format); the PowerShell columns are the properties of EventLogRecord
+# (Get-WinEvent) and EventLogEntry (Get-EventLog), Microsoft .NET reference.
+
+EVENTVIEWER, GETWINEVENT, GETEVENTLOG = "eventviewer", "getwinevent", "geteventlog"
+CSV_TABLES = {
+    EVENTVIEWER: ("windows-eventviewer-csv", "Windows event log (Event Viewer CSV / text export)"),
+    GETWINEVENT: ("windows-getwinevent-csv", "Windows event log (PowerShell Get-WinEvent | Export-Csv)"),
+    GETEVENTLOG: ("windows-geteventlog-csv", "Windows event log (PowerShell Get-EventLog | Export-Csv)"),
+}
+CSV_DOCS = (
+    ("Microsoft - EventLogRecord (Get-WinEvent's objects: TimeCreated, MachineName, RecordId, ...)",
+     "https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.eventing.reader.eventlogrecord"),
+    ("Microsoft - EventLogEntry (Get-EventLog's objects: TimeGenerated is local time)",
+     "https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.eventlogentry"),
+    SPLUNK_DOCS[0],
+    *DOCS,
+)
+_EVENTVIEWER_TAIL = ["Date and Time", "Source", "Event ID", "Task Category"]
+TIME_COLUMN = {EVENTVIEWER: "Date and Time", GETWINEVENT: "TimeCreated", GETEVENTLOG: "TimeGenerated"}
+# A date in the exporting machine's culture: d/M/yyyy or M/d/yyyy (/, . or -), or
+# yyyy-MM-dd; a 12- or 24-hour time. Also named English short month (09-Jul-25 19:11:39).
+_CSV_TIME = re.compile(r"^\s*(\d{1,4})[/.-](\d{1,2})[/.-](\d{1,4})[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?"
+                       r"(?:[.,](\d{1,7}))?\s*([AaPp])?\.?[Mm]?\.?\s*$")
+_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+           "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+_CSV_TIME_MON = re.compile(r"^\s*(\d{1,2})[ /.-]([A-Za-z]{3})[ /.-](\d{2,4})[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?"
+                           r"(?:[.,](\d{1,7}))?\s*([AaPp])?\.?[Mm]?\.?\s*$")
+
+
+def _clean_header(header: list[str]) -> list[str]:
+    names = [c.strip().lstrip("\ufeff").strip('"') for c in header]
+    while names and not names[-1]:
+        names.pop()
+    return names
+
+
+def csv_table(header: list[str]) -> str | None:
+    """Which table a header is, or None."""
+    h = _clean_header(header)
+    if len(h) >= 5 and h[0] in ("Level", "Keywords") and h[1:5] == _EVENTVIEWER_TAIL:
+        return EVENTVIEWER
+    if {"Message", "Id", "ProviderName", "TimeCreated", "RecordId"} <= set(h):
+        return GETWINEVENT
+    if {"EventID", "MachineName", "Index", "Source", "Message", "TimeGenerated"} <= set(h):
+        return GETEVENTLOG
+    return None
+
+
+def _csv_reader(path: Path):
+    """(file, header, csv reader) past leading blank lines (observed in real
+    Event Viewer UTF-8 BOM tab-delimited exports) and PowerShell 5.1's `#TYPE`
+    line; the delimiter is a tab for Event Viewer's text export, else a comma."""
+    fh = parsers.open_text(path, newline="")
+    first = ""
+    for _ in range(20):
+        line = fh.readline()
+        if not line:
+            break
+        stripped = line.lstrip("\ufeff").strip()
+        if not stripped or stripped.startswith("#TYPE"):
+            continue
+        first = line
+        break
+    delimiter = "\t" if "\t" in first else ","
+    header = next(csv.reader([first], delimiter=delimiter), []) if first else []
+    return fh, header, csv.reader(fh, delimiter=delimiter)
+
+
+def csv_head(path: Path, rows: int = 200) -> tuple[str | None, list[str], list[list[str]]]:
+    """(table, header, first rows) - what identification looks at."""
+    try:
+        fh, header, reader = _csv_reader(path)
+    except (OSError, UnicodeError):
+        return None, [], []
+    with fh:
+        try:
+            head = [r for _, r in zip(range(rows), reader)]
+        except csv.Error:
+            head = []
+    return csv_table(header), header, head
+
+
+def csv_date_order(path: Path) -> tuple[str | None, str]:
+    """("day-first" / "month-first" / "year-first" / "named-month" / None, why)
+    from every date of the file: a first number above 12 is a day, a second
+    above 12 is a day too; both seen is a contradiction. Reads only the time column."""
+    fh, header, reader = _csv_reader(path)
+    table = csv_table(header)
+    column = _clean_header(header).index(TIME_COLUMN[table])
+    day_first = month_first = year_first = named_month = 0
+    with fh:
+        for row in reader:
+            val = row[column] if len(row) > column else ""
+            if _CSV_TIME_MON.match(val):
+                named_month += 1
+                continue
+            m = _CSV_TIME.match(val)
+            if not m:
+                continue
+            a, b = int(m.group(1)), int(m.group(2))
+            if len(m.group(1)) == 4:
+                year_first += 1
+            elif a > 12:
+                day_first += 1
+            elif b > 12:
+                month_first += 1
+    if named_month and not (day_first or month_first or year_first):
+        return "named-month", "dates name the month"
+    if year_first and not (day_first or month_first):
+        return "year-first", "dates are written year first"
+    if day_first and month_first:
+        return None, f"contradictory: {day_first:,} dates have a day first, {month_first:,} a month first"
+    if day_first:
+        return "day-first", f"{day_first:,} dates have a first number above 12"
+    if month_first:
+        return "month-first", f"{month_first:,} dates have a second number above 12"
+    return None, "no date in the file has a day above 12 - the order cannot be read from it"
+
+
+def parse_csv_time(text: str, order: str | None) -> datetime | None:
+    """A culture-formatted time in the given order; a year past 2400 is the
+    Thai Buddhist era (minus 543). No zone: as written, gotcha #21."""
+    raw = text or ""
+    mm = _CSV_TIME_MON.match(raw)
+    if mm:
+        d, mon, y_s, hh, mi, ss, frac, ampm = mm.groups()
+        mo = _MONTHS.get(mon.lower())
+        if mo is None:
+            return None
+        y = int(y_s)
+        if y < 100:
+            y += 2000
+        elif y > 2400:
+            y -= 543
+        h = int(hh)
+        if ampm:
+            h = h % 12 + (12 if ampm.lower() == "p" else 0)
+        try:
+            return datetime(y, mo, int(d), h, int(mi), int(ss or 0), int((frac or "0")[:6].ljust(6, "0")))
+        except ValueError:
+            return None
+    m = _CSV_TIME.match(raw)
+    if not m or order is None:
+        return None
+    a, b, c, hh, mi, ss, frac, ampm = m.groups()
+    if order == "year-first":
+        y, mo, d = int(a), int(b), int(c)
+    elif order == "day-first":
+        d, mo, y = int(a), int(b), int(c)
+    else:
+        mo, d, y = int(a), int(b), int(c)
+    if y < 100 and order != "year-first":
+        y += 2000
+    elif y > 2400:
+        y -= 543
+    h = int(hh)
+    if ampm:
+        h = h % 12 + (12 if ampm.lower() == "p" else 0)
+    try:
+        return datetime(y, mo, d, h, int(mi), int(ss or 0), int((frac or "0")[:6].ljust(6, "0")))
+    except ValueError:
+        return None
+
+
+@dataclass
+class CsvRecord:
+    """One row of a Windows event table, and the text it is kept as if unreadable."""
+    fields: dict
+    text: str
+    is_security: bool = False
+
+
+def iter_csv_records(path: Path, progress=None) -> Iterator[CsvRecord]:
+    fh, header, reader = _csv_reader(path)
+    table = csv_table(header)
+    names = _clean_header(header)
+    is_security = bool(names) and names[0] == "Keywords"
+    has_msg_col = "Message" in names
+    report = parsers._reporter(path, progress)
+    delimiter = reader.dialect.delimiter
+    with fh:
+        for n, row in enumerate(reader, 1):
+            if not any(c.strip() for c in row):
+                continue
+            fields = dict(zip(names, row))
+            if table == EVENTVIEWER:
+                if has_msg_col:
+                    # Preserve any extra trailing cells if an unquoted message held the delimiter.
+                    if names[-1] == "Message" and len(row) > len(names):
+                        fields["Message"] = delimiter.join(row[len(names) - 1:])
+                else:
+                    # Standard Event Viewer export: message is the unnamed column after the header
+                    # (column 6 for a single log, column 7 for a Custom View carrying `Log`).
+                    fields["Message"] = delimiter.join(row[len(names):]) if len(row) > len(names) else ""
+            yield CsvRecord(fields, delimiter.join(row), is_security=is_security)
+            if report and n % 2000 == 0:
+                report(fh)
+
+
+def parse_csv_record(rec: CsvRecord, table: str, order: str | None) -> dict | None:
+    """One row as parse_event's dict (with `ts` already read in the file's date
+    order), or None without an event ID."""
+    f = rec.fields
+    if table == EVENTVIEWER:
+        source, event_id, when = f.get("Source"), _int(f.get("Event ID")), f.get("Date and Time")
+        record_id = computer = version = None
+        channel = f.get("Log") or ("Security" if rec.is_security else None)
+    elif table == GETWINEVENT:
+        source, event_id, when = f.get("ProviderName"), _int(f.get("Id")), f.get("TimeCreated")
+        record_id, channel, computer = f.get("RecordId"), f.get("LogName"), f.get("MachineName")
+        version = _int(f.get("Version"))
+    else:
+        source, event_id, when = f.get("Source"), _int(f.get("EventID")), f.get("TimeGenerated")
+        record_id, channel, computer, version = f.get("Index"), None, f.get("MachineName"), None
+    if event_id is None:
+        return None
+    message = (f.get("Message") or "").replace("\r\n", "\n").split("\n")
+    provider, data, matched = items_from_message(source, event_id, message, version)
+    if not channel and provider == SECURITY:
+        channel = "Security"
+    return {
+        "provider": provider, "event_id": event_id, "time_created": when,
+        "ts": parse_csv_time(when, order),
+        "record_id": record_id or None, "channel": channel_name(channel) if channel else None,
+        "computer": computer or None, "user_sid": (f.get("UserId") or None) if table == GETWINEVENT else None,
+        "data": data, "template_matched": matched,
+    }

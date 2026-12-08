@@ -135,3 +135,31 @@ flattening drops empty values, which are items here. Identified by the first rec
 - OTRF's later datasets (from 2020-10) are flat JSON with no shipper field (`TimeCreated`, no
   `SourceModuleType`): recognised and kept as no_reader, not guessed at.
 - Speed: ~16k events/s through the whole pipeline (OTRF purplesharp, 25,993 events, 1.6 s).
+
+## W5 - Event Viewer CSV / TXT and PowerShell Export-Csv (2026-12-08)
+
+Three tabular Windows containers (`windows-eventviewer-csv` as `observed`; `windows-getwinevent-csv`
+and `windows-geteventlog-csv` as `documented`, all registered under product `windows` in
+`products.py` and `meta_windows.py`):
+
+- **Real Event Viewer layout quirks (verified on 6 public exports in `D:/logtest/windows/eventviewer/`):**
+  - Tab-delimited exports can start with a **UTF-8 BOM followed by a blank line** before the header
+    (`medusa-system-tab.txt`); `_csv_reader()` skips leading blank lines and PowerShell 5.1's
+    `#TYPE` line (up to 20 lines).
+  - Four header shapes exist in the wild: 5-column `Level` or `Keywords` (Security) with the
+    rendered message in an unnamed 6th column; 6-column ending in `Message` (`ducke-hyperv-*.csv`);
+    and Custom View 6-column ending in `Log` (`multipass-customview.csv`) with the message in an
+    unnamed 7th column (`Log` populates `win_events.channel`). Security exports (`Keywords` header
+    or `Microsoft-Windows-Security-Auditing` provider) set `channel = 'Security'`; other
+    single-log Event Viewer exports leave `channel = NULL` (never guessed).
+  - Real date formats include `M/D/YYYY h:mm:ss AM/PM`, `DD.MM.YYYY HH:mm:ss`, `DD-MM-YYYY HH:mm:ss`,
+    Thai Buddhist era (`> 2400`, `- 543`), and named English short months (`09-Jul-25 19:11:39`).
+- **Ambiguous dates never guessed (Q53).** Files whose dates are all `<= 12` (`ducke-hyperv-vmms.csv`,
+  `02.04.2017`) leave `ts = NULL` (Admiralty credibility 4) and emit an Ingest warning. Declaring
+  `date_order` via `PUT /api/cases/{id}/provenance` (or the conditional inline selector in
+  `EvidencePanel.jsx`, shown only when an item is unresolved or declared) sets `reprocess_needed`
+  and applies cleanly on re-process.
+- **Guard `NULL` host in SQL `||` concatenations (Q54).** Event Viewer CSV/TXT has no `Computer`
+  column, so `w.computer` and `raw_events.hostname` stay `NULL`. `sigma.py` and `rules_windows.py`
+  wrap `host` in `coalesce(..., '?')` inside `descr` and grouping keys so DuckDB's `NULL` string
+  concatenation never wipes out finding descriptions while keeping graph nodes honest.

@@ -184,6 +184,36 @@ Measured: Winlogbeat's JSON of 97 test `.evtx` = our reading but for what Winlog
 changes (empty items out, `%%` rendered, GUID case, trimming); 42,362 OTRF NXLog events with no
 NXLog field taken for an item.
 
+## W5 design - CSV / TXT - approved 2026-10-21 (Q52-Q55 as proposed), built 2026-12-08
+
+Three tables of the same event; none carries the items, only the **rendered message** - so the
+items are named by W3's template matcher (Security-Auditing, Eventlog), and any other provider's
+message is kept whole as `Message`:
+
+| table | how it is made | columns | missing |
+|---|---|---|---|
+| **Event Viewer** "Save All Events As" CSV / "Text (Tab delimited)" (`windows-eventviewer-csv`, basis `observed`) | Event Viewer GUI (single log or Custom View) | `Level` (or `Keywords` for Security), `Date and Time`, `Source`, `Event ID`, `Task Category`, optional `Log` (Custom View) or `Message`, else rendered message in the unnamed trailing column | computer, record id, version (and channel outside Security / Custom View) |
+| PowerShell `Get-WinEvent \| Export-Csv` (`windows-getwinevent-csv`, basis `documented`) | PS 7 and 5.1 (5.1 adds a `#TYPE` line) | `Message`, `Id`, `Version`, `RecordId`, `ProviderName`, `LogName`, `MachineName`, `TimeCreated` ... `Properties` | the items (`Properties` is written as the type name `System.Collections.Generic.List...`) |
+| PowerShell `Get-EventLog \| Export-Csv` (`windows-geteventlog-csv`, basis `documented`) | Windows PowerShell 5.1 | `EventID`, `MachineName`, `Index`, `Source`, `Message`, `ReplacementStrings`, `TimeGenerated` | channel, version |
+
+- **Q52 - scope.** All three share `winevent.py`'s CSV reader (`csv_table`, `_csv_reader`,
+  `csv_date_order`, `parse_csv_time`, `iter_csv_records`, `parse_csv_record`). All three map to
+  product `windows` (`products.py`, `meta_windows.py`) so `WIN-*` and Windows SigmaHQ rules run.
+- **Q53 - culture-formatted dates with no zone.** Read from the file: a year past 2400 is Thai
+  Buddhist era (`- 543`), named English short months (`09-Jul-25`) are unambiguous, and a first or
+  second number above 12 settles day/month order for the whole file. A file whose dates are all
+  `<= 12` (e.g. `02.04.2017`) gets `ts = NULL` and an Ingest warning until the analyst declares
+  `date_order` (`PUT /api/cases/{id}/provenance`, surfaced as a minimal inline selector in
+  `EvidencePanel.jsx` only when needed) and re-processes. Zone as Q44 (GMT+7, unconfirmed).
+- **Q54 - no computer in Event Viewer's export.** `raw_events.hostname` and `win_events.computer`
+  stay `NULL` (never guessed); `sigma.py` and `rules_windows.py` guard `|| host` concatenations
+  with `coalesce(..., '?')` so finding descriptions never turn `NULL`.
+- **Q55 - samples.** Verified on 6 real public Event Viewer exports kept outside the repo in
+  `D:/logtest/windows/eventviewer/` (`medusa-system-tab.txt` with UTF-8 BOM + leading blank line,
+  `nickolasnikolic-system-tab.txt`, `ducke-hyperv-vmms.csv` / `ducke-hyperv-worker.csv` with
+  ambiguous `02.04.2017`, `multipass-customview.csv` with `Log` column, and
+  `windows-exporter-system.csv`) plus synthetic Security/PowerShell tests in `tests/check_windows.py`.
+
 ## Questions
 
 - **Q40 - native fields.** As proposed: a `win_events` table with a `MAP` of the event's own

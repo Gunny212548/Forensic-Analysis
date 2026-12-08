@@ -179,7 +179,7 @@ def finding_sql(r: dict) -> str:
         INSERT INTO findings
         WITH {logs_cte(r)}
         SELECT row_id, {_lit(r['rid'])}, NULL,
-               {head} || "__fa_host" || coalesce(' as ' || "__fa_account", ''),
+               {head} || coalesce("__fa_host", '?') || coalesce(' as ' || "__fa_account", ''),
                {techs}, "__fa_host", "__fa_account"
         FROM logs
         WHERE {condition(r)}

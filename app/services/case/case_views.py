@@ -84,7 +84,7 @@ def ingest_warnings(manifest: dict) -> list[str]:
     # one and the report draft shows "-" without it (not a gate since 2026-11-03, report.gate).
     out = []
     if provenance.reprocess_needed(manifest):
-        out.append("A declared time zone or clock offset has not been applied yet - re-process to apply it")
+        out.append("A declared time zone, clock offset or date order has not been applied yet - re-process to apply it")
     for d in manifest.get("duplicate_of") or []:
         out.append(f"The same file (SHA-256) was already received as {d['case_id']} "
                    f"({d.get('original_filename') or 'unnamed'})")
@@ -92,6 +92,16 @@ def ingest_warnings(manifest: dict) -> list[str]:
         if a.get("rows_without_offset") and not a.get("zone"):
             out.append(f"{a['item']}: {a['rows_without_offset']:,} events state no time zone - "
                        "GMT+7 was assumed")
+    # A Windows event table whose day / month order neither the file nor the
+    # analyst settled has no times (W5, Q53).
+    members = manifest.get("members") or [{"name": manifest.get("original_filename"),
+                                           "mapping": manifest.get("mapping")}]
+    for m in members:
+        order = ((m.get("mapping") or {}).get("windows") or {}).get("date_order")
+        if order and not order.get("order"):
+            out.append(f"{m.get('name') or 'the file'}: the day / month order of its dates cannot be read "
+                       f"from it ({order.get('evidence')}) - its events have no time until the order is "
+                       "declared and the evidence re-processed")
     if manifest.get("status") == "ready" and manifest.get("periods") is None:
         out.append("Processed before the period and product of each file were recorded - "
                    "re-process to see them")

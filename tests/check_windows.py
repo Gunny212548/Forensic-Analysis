@@ -1,4 +1,4 @@
-"""Windows event logs, W1-W4: the core, event XML, .evtx, Splunk's WinEventLog text and JSON
+"""Windows event logs, W1-W5: the core, event XML, .evtx, Splunk's WinEventLog text, JSON and CSV/TXT tables
 (app/services/ingest/winevent.py, docs/specs/windows_event_logs.md).
 
     python tests/check_windows.py <scratch dir> [--repo DIR] [--evtx D:/logtest/windows]
@@ -297,6 +297,217 @@ def _winlogbeat(n: int, event_id: int, data: dict, when: str, **extra) -> dict:
                        "event_data": data, **extra}}
 
 
+def _rendered(event_id: int, values: dict, version: int = 0) -> str:
+    """The message Windows renders for a Security event: its exported template
+    with the values put in - synthetic events for the CSV checks."""
+    import json
+    meta = json.loads((REPO / "app" / "data" / "windows" / "Microsoft-Windows-Security-Auditing.json")
+                      .read_text(encoding="utf-8"))
+    t = next(e for e in meta["events"] if e["id"] == event_id and e["version"] == version)
+    text = t["message"]
+    for n in sorted(range(1, len(t["names"]) + 1), reverse=True):  # %12 before %1
+        text = re.sub(rf"%{n}(?:![^!]*!)?", values.get(t["names"][n - 1], "-").replace("\\", "\\\\"), text)
+    return text.replace("\n", "\r\n") + "\r\n\r\nThis event is generated when a logon request fails."
+
+
+def _getwinevent_csv(path: Path, rows: list[tuple[str, int, int, dict]]) -> None:
+    """A Get-WinEvent | Export-Csv table as Windows PowerShell 5.1 writes it."""
+    import csv
+    header = ["Message", "Id", "Version", "RecordId", "ProviderName", "LogName", "MachineName", "UserId",
+              "TimeCreated", "Properties"]
+    with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write("#TYPE System.Diagnostics.Eventing.Reader.EventLogRecord\r\n")
+        w = csv.writer(fh, quoting=csv.QUOTE_ALL)
+        w.writerow(header)
+        for n, (when, event_id, version, values) in enumerate(rows):
+            w.writerow([_rendered(event_id, values, version), event_id, version, 1000 + n,
+                        "Microsoft-Windows-Security-Auditing", "Security", "dc01.example.test", "", when,
+                        "System.Collections.Generic.List`1[System.Diagnostics.Eventing.Reader.EventProperty]"])
+
+
+def check_csv(lab: Path | None, scratch: Path, run, win, query, ev_dir: Path | None = None) -> None:
+    """W5: Windows event tables - Event Viewer CSV/TXT exports & PowerShell Export-Csv."""
+    import csv
+    from app.services.case import case_views
+    from app.services.ingest import identify, pipeline, provenance, universal, winevent
+    from app.services.store import storage
+
+    print("CSV - Get-WinEvent | Export-Csv (synthetic, th-TH Buddhist dates, spray -> WIN-BRUTE-2)")
+    base_fail = {"TargetDomainName": "EXAMPLE", "IpAddress": "203.0.113.7",
+                 "LogonType": "3", "Status": "0xC000006D", "SubStatus": "0xC000006A", "SubjectUserSid": "S-1-0-0"}
+    rows = [(f"14/2/2569 20:18:{i:02d}", 4625, 0, {**base_fail, "TargetUserName": f"user{i}"}) for i in range(6)]
+    rows.append(("14/2/2569 20:19:00", 4624, 2, {"TargetUserName": "user5", "IpAddress": "203.0.113.7",
+                                                  "LogonType": "10", "TargetDomainName": "EXAMPLE"}))
+    table = scratch / "getwinevent-th.csv"
+    _getwinevent_csv(table, rows)
+    r = identify.identify(table, "csv")
+    check((r["status"], r["profile"], r["sigma"]) == ("supported", "windows-getwinevent-csv",
+                                                       {"product": "windows", "service": "security"}),
+          f"Get-WinEvent identified past #TYPE, windows/security ({r['status']} {r['profile']})")
+    m = run(table, "csv", "csv")
+    w = win(m)
+    check(m["status"] == "ready" and (w.get("events"), w.get("unmatched_messages")) == (7, 0)
+          and (w.get("date_order") or {}).get("order") == "day-first",
+          f"7 events named from templates; day-first read from file ({w.get('date_order')})")
+    check(universal.item_basis(m.get("mapping")) == universal.BASIS_DOCUMENTED,
+          f"Get-WinEvent basis is documented ({universal.item_basis(m.get('mapping'))})")
+    prods = dict(query(m["case_id"], "SELECT coalesce(product, '-'), count(*) FROM raw_events GROUP BY 1"))
+    check(prods == {"windows": 7}, f"product marked windows ({prods})")
+    ours = {k: v for k, v in (m.get("rules_matched") or {}).items() if not k.startswith("SIGMA-")}
+    check(ours == {"WIN-BRUTE-2": 6, "WIN-AUTH-1": 1},
+          f"spray + follow-on logon fire WIN-BRUTE-2 & WIN-AUTH-1 ({ours})")
+    row = query(m["case_id"], "SELECT e.ts, e.hostname, w.data FROM raw_events e JOIN win_events w USING (row_id) "
+                "WHERE w.event_id = 4625 ORDER BY row_id LIMIT 1")[0]
+    check(str(row[0]) == "2026-02-14 20:18:00" and row[1] == "dc01.example.test"
+          and (row[2]["IpAddress"], row[2]["Status"]) == ("203.0.113.7", "0xc000006d"),
+          f"Buddhist year 2569 -> 2026, host from MachineName, items named ({row[0]}, {row[1]})")
+
+    print("CSV - Get-EventLog | Export-Csv")
+    gel = scratch / "geteventlog.csv"
+    with open(gel, "w", encoding="utf-8-sig", newline="") as fh:
+        wr = csv.writer(fh, quoting=csv.QUOTE_ALL)
+        wr.writerow(["EventID", "MachineName", "Index", "Source", "Message", "TimeGenerated"])
+        wr.writerow(["7036", "ws01.example.test", "501", "Service Control Manager",
+                     "The WinRM service entered the running state.", "28/11/2026 14:05:00"])
+    r = identify.identify(gel, "csv")
+    check((r["status"], r["profile"]) == ("supported", "windows-geteventlog-csv"),
+          f"Get-EventLog identified ({r['status']} {r['profile']})")
+    mgel = run(gel, "csv", "csv")
+    wgel = win(mgel)
+    check(mgel["status"] == "ready" and wgel.get("events") == 1 and wgel.get("unmatched_messages") == 1,
+          f"Get-EventLog 1 event, message kept whole ({wgel})")
+
+    print("CSV - Event Viewer exports (Security Keywords, BOM+blank tab, Custom View, named month, NULL host)")
+    ev_sec = scratch / "eventviewer-security.csv"
+    with open(ev_sec, "w", encoding="utf-8-sig", newline="") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["Keywords", "Date and Time", "Source", "Event ID", "Task Category"])
+        for i in range(6):
+            wr.writerow(["Audit Failure", f"11/28/2026 2:10:0{i} PM",
+                         "Microsoft-Windows-Security-Auditing", "4625", "Logon",
+                         _rendered(4625, {**base_fail, "TargetUserName": f"evuser{i}"}, 0)])
+        wr.writerow(["Audit Success", "11/28/2026 2:11:00 PM",
+                     "Microsoft-Windows-Security-Auditing", "4688", "Process Creation",
+                     _rendered(4688, {"SubjectUserName": "alice", "SubjectDomainName": "EXAMPLE",
+                                      "NewProcessName": r"C:\Windows\System32\rundll32.exe",
+                                      "CommandLine": r"rundll32.exe C:\Windows\System32\comsvcs.dll, MiniDump 624 C:\Temp\l.dmp full",
+                                      "ParentProcessName": r"C:\Windows\System32\cmd.exe"}, 2)])
+    r = identify.identify(ev_sec, "csv")
+    check((r["status"], r["profile"], r["sigma"]) == ("supported", "windows-eventviewer-csv",
+                                                       {"product": "windows", "service": "security"}),
+          f"Event Viewer Security Keywords CSV identified as windows/security ({r['status']} {r['profile']} {r['sigma']})")
+    mev = run(ev_sec, "csv", "csv")
+    wev = win(mev)
+    check(mev["status"] == "ready" and (wev.get("events"), wev.get("unmatched_messages")) == (7, 0)
+          and (wev.get("date_order") or {}).get("order") == "month-first",
+          f"Event Viewer Security CSV: 7 events, month-first ({wev})")
+    check(universal.item_basis(mev.get("mapping")) == universal.BASIS_OBSERVED,
+          f"Event Viewer basis is observed ({universal.item_basis(mev.get('mapping'))})")
+    ev_meta = query(mev["case_id"], "SELECT count(*) FILTER (WHERE computer IS NULL), "
+                    "count(*) FILTER (WHERE channel = 'Security') FROM win_events")[0]
+    check(ev_meta == (7, 7), f"Q54 computer stays NULL, Security channel inferred honestly ({ev_meta})")
+    ev_ours = {k: v for k, v in (mev.get("rules_matched") or {}).items() if not k.startswith("SIGMA-")}
+    check(ev_ours == {"WIN-BRUTE-2": 6}, f"Event Viewer Security spray fires WIN-BRUTE-2 ({ev_ours})")
+    null_descr = query(mev["case_id"], "SELECT count(*) FROM findings WHERE descr IS NULL")[0][0]
+    check(null_descr == 0, f"no finding has NULL descr even with w.computer IS NULL ({null_descr})")
+
+    # Tab-delimited with UTF-8 BOM + leading blank line + named month (observed in real exports).
+    ev_tab = scratch / "eventviewer-bom-tab.txt"
+    ev_tab.write_text(
+        "\ufeff\r\n"
+        "Level\tDate and Time\tSource\tEvent ID\tTask Category\r\n"
+        "Error\t09-Jul-25 19:11:39\tApplication Error\t1000\t(100)\t\"Faulting application name: app.exe\r\n"
+        "Faulting module name: ntdll.dll\"\r\n",
+        encoding="utf-8",
+    )
+    r = identify.identify(ev_tab, "log")
+    check((r["status"], r["profile"], r.get("read_as")) == ("supported", "windows-eventviewer-csv", "wincsv"),
+          f"BOM + leading blank line + tab .txt identified ({r['status']} {r['profile']} {r.get('read_as')})")
+    mtab = run(ev_tab, "log", "log")
+    row_tab = query(mtab["case_id"], "SELECT e.ts, w.data['Message'] FROM raw_events e "
+                    "JOIN win_events w USING (row_id)")[0]
+    check(str(row_tab[0]) == "2025-07-09 19:11:39" and "ntdll.dll" in (row_tab[1] or ""),
+          f"named-month date 09-Jul-25 parsed & multiline tab message intact ({row_tab[0]})")
+
+    # Custom View with `Log` column -> channel populated, message in column 7.
+    ev_cv = scratch / "eventviewer-customview.csv"
+    ev_cv.write_text(
+        "Level,Date and Time,Source,Event ID,Task Category,Log\r\n"
+        "Information,10/15/2020 4:58:15 PM,Multipass,1,None,Application,Daemon started\r\n",
+        encoding="utf-8",
+    )
+    mcv = run(ev_cv, "csv", "csv")
+    row_cv = query(mcv["case_id"], "SELECT e.ts, w.channel, w.data['Message'] FROM raw_events e "
+                   "JOIN win_events w USING (row_id)")[0]
+    check(str(row_cv[0]) == "2020-10-15 16:58:15" and row_cv[1] == "Application" and row_cv[2] == "Daemon started",
+          f"Custom View Log -> channel & unnamed 7th col -> Message ({row_cv})")
+
+    print("CSV - a date order the file does not settle (Q53 provenance + re-process)")
+    amb = scratch / "getwinevent-ambiguous.csv"
+    _getwinevent_csv(amb, [(f"3/4/2026 9:00:{s:02d} AM", 4625, 0, {**base_fail, "TargetUserName": "alice"}) for s in range(3)])
+    m = run(amb, "csv", "csv")
+    times = query(m["case_id"], "SELECT count(*) FILTER (WHERE ts IS NULL), count(*) FROM raw_events")[0]
+    warned = [x for x in case_views.ingest_warnings(m) if "day / month order" in x]
+    check(times == (3, 3) and warned and not (win(m).get("date_order") or {}).get("order"),
+          f"3/4/2026 is not guessed: no time, warning emitted ({times}, {len(warned)} warning)")
+    provenance.save(m["case_id"], None, {"date_order": "day-first"}, "check")
+    check(provenance.reprocess_needed(storage.load_manifest(m["case_id"])), "a declared order asks for a re-process")
+    pipeline.process_case(m["case_id"], storage.raw_path(m["case_id"], "csv"), "csv")
+    m = storage.load_manifest(m["case_id"])
+    ts = query(m["case_id"], "SELECT min(ts) FROM raw_events")[0][0]
+    check(str(ts) == "2026-04-03 09:00:00" and not provenance.reprocess_needed(m)
+          and not [x for x in case_views.ingest_warnings(m) if "day / month order" in x],
+          f"declared day-first and re-processed: 3 April ({ts})")
+
+    ev_dir = ev_dir or (lab / "eventviewer" if lab is not None else None)
+    if ev_dir is not None and ev_dir.exists():
+        print(f"CSV - real public Event Viewer exports ({ev_dir})")
+        # Expected: (filename, kind, expected_order, min_events)
+        real_ev = [
+            ("medusa-system-tab.txt", "log", "month-first", 100),
+            ("nickolasnikolic-system-tab.txt", "log", "month-first", 50),
+            ("ducke-hyperv-vmms.csv", "csv", None, 20),       # 02.04.2017 -> ambiguous (<= 12)
+            ("ducke-hyperv-worker.csv", "csv", None, 20),     # 02.04.2017 -> ambiguous (<= 12)
+            ("multipass-customview.csv", "csv", "month-first", 50),
+            ("windows-exporter-system.csv", "csv", "day-first", 2),
+        ]
+        for fname, fkind, exp_order, min_ev in real_ev:
+            fp = ev_dir / fname
+            if not fp.exists():
+                continue
+            ext = "csv" if fkind == "csv" else "log"
+            mf = run(fp, fkind, ext)
+            wf = win(mf)
+            got_order = (wf.get("date_order") or {}).get("order")
+            check(mf["status"] == "ready" and wf.get("events", 0) >= min_ev and got_order == exp_order,
+                  f"{fname}: ready, {wf.get('events')} events, date_order={got_order} (want {exp_order})")
+            if fname == "ducke-hyperv-vmms.csv":
+                provenance.save(mf["case_id"], None, {"date_order": "day-first"}, "check")
+                pipeline.process_case(mf["case_id"], storage.raw_path(mf["case_id"], "csv"), "csv")
+                ts_min = query(mf["case_id"], "SELECT min(ts) FROM raw_events")[0][0]
+                check(str(ts_min).startswith("2017-04-02 "),
+                      f"{fname}: declared day-first -> 2017-04-02 ({ts_min})")
+
+    if lab is None:
+        return
+    ps = lab / "powershell-csv"
+    if ps.exists():
+        print(f"CSV - lab PowerShell exports ({ps})")
+        times_map = {}
+        for name in ("getwinevent-en-US.csv", "getwinevent-th-TH.csv", "getwinevent-ps51.csv"):
+            if not (ps / name).exists():
+                continue
+            m = run(ps / name, "csv", "csv")
+            w = win(m)
+            check(m["status"] == "ready" and w.get("events", 0) > 0 and w.get("unmatched_messages") == 0,
+                  f"{name}: {w.get('events')} Security events, every message named ({w.get('date_order')})")
+            times_map[name] = query(m["case_id"], "SELECT list(ts ORDER BY ts) FROM raw_events")[0][0]
+        if len(times_map) == 3:
+            check(times_map["getwinevent-en-US.csv"] == times_map["getwinevent-th-TH.csv"]
+                  == times_map["getwinevent-ps51.csv"],
+                  "en-US, th-TH (Buddhist era) and PowerShell 5.1 give identical times")
+
+
 def check_json(lab: Path | None, scratch: Path, run, win, query) -> None:
     """W4: Windows events as Winlogbeat / Elastic JSON and NXLog JSON."""
     import json
@@ -521,6 +732,7 @@ def main() -> int:
     ap.add_argument("scratch")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--evtx", help="lab .evtx folder kept outside the repo (W2, see the docstring)")
+    ap.add_argument("--eventviewer", help="folder with real Event Viewer CSV/TXT exports (W5)")
     args = ap.parse_args()
     scratch = Path(args.scratch)
     shutil.rmtree(scratch, ignore_errors=True)
@@ -651,6 +863,8 @@ def main() -> int:
         check_evtx(Path(args.evtx), run, win, query)
     check_splunk(Path(args.evtx) if args.evtx else None, scratch, run, win, query)
     check_json(Path(args.evtx) if args.evtx else None, scratch, run, win, query)
+    check_csv(Path(args.evtx) if args.evtx else None, scratch, run, win, query,
+              ev_dir=Path(args.eventviewer) if args.eventviewer else None)
     check_sigma_4688(scratch, run, query)
 
     print()

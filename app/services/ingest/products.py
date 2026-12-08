@@ -32,7 +32,9 @@ PRODUCTS: dict[str, dict] = {
     "cisco": {"name": "Cisco Secure Firewall", "type": FIREWALL, "profiles": ()},  # no reader yet
     "windows": {"name": "Microsoft Windows", "type": OS,
                 "profiles": ("windows-event-xml", "windows-evtx", "windows-splunk-text",
-                             "windows-winlogbeat-json", "windows-nxlog-json")},
+                             "windows-winlogbeat-json", "windows-nxlog-json",
+                             "windows-eventviewer-csv", "windows-getwinevent-csv",
+                             "windows-geteventlog-csv")},
     "linux": {"name": "Linux", "type": OS, "profiles": ("openssh-sshd", "linux-pam")},
     "esxi": {"name": "VMware ESXi", "type": OS,
              "profiles": ("vmware-esxi", "vmware-esxi-observed")},

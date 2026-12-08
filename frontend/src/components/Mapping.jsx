@@ -103,8 +103,10 @@ function WindowsNote({ win, label }) {
   const bad = win.unreadable || 0
   const chunks = win.unreadable_chunks || 0
   const errors = win.reader_errors || []
+  const dateOrder = win.date_order
+  const dateAmbiguous = Boolean(dateOrder && !dateOrder.order)
   return (
-    <div className={`map-note${bad || chunks || errors.length ? ' map-warn' : ''}`}>
+    <div className={`map-note${bad || chunks || errors.length || dateAmbiguous ? ' map-warn' : ''}`}>
       {label}
       {n(win.events)} Windows events read{channels ? ` - ${channels}` : ''}.
       {bad > 0 && (
@@ -138,6 +140,18 @@ function WindowsNote({ win, label }) {
           {Object.entries(win.keys_outside_template)
             .map(([k, c]) => `${k} ×${n(c)}`)
             .join(' · ')}
+        </div>
+      )}
+      {dateOrder && (
+        <div className="map-sub">
+          {dateOrder.order ? (
+            <>Dates read {dateOrder.order} ({dateOrder.from}: {dateOrder.evidence}).</>
+          ) : (
+            <>
+              <strong>Date order could not be read</strong> ({dateOrder.evidence}) - events carry no
+              time until the day / month order is declared and the evidence re-processed.
+            </>
+          )}
         </div>
       )}
       {errors.length > 0 && <div className="map-sub">Reader messages: {errors.join(' · ')}</div>}
@@ -388,7 +402,8 @@ export function needsAttention(m) {
   if ((m.heuristic_fields || []).length || (m.missing_fields || []).length) return true
   if (m.json && (m.json.unparseable || m.json.broken_at_byte != null)) return true
   const w = m.windows
-  if (w && (w.unreadable || w.unreadable_chunks || (w.reader_errors || []).length || w.unmatched_messages)) return true
+  if (w && (w.unreadable || w.unreadable_chunks || (w.reader_errors || []).length || w.unmatched_messages
+            || (w.date_order && !w.date_order.order))) return true
   if (m.syslog?.year_inferred) return true
   return !!(m.coverage && (m.coverage.not_loaded > 0 || m.coverage.time_unparsed > 0))
 }

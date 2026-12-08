@@ -6,11 +6,6 @@ spec it belongs to.
 
 ## Waiting on the user
 
-- **`windows-w5-csv`** (W5, 2026-10-21, pushed, not merged): the PowerShell event tables are done
-  and checked. The Event Viewer CSV / TXT reader waits for a real export in
-  `D:/logtest/windows/eventviewer/`. A test merge on 2026-11-04 found three conflicts from drift:
-  `case_views`, `check_windows`, and `Provenance.jsx`, which `main` removed on 2026-10-27. These
-  need the user's call when W5 resumes.
 - **Q143** (`docs/specs/windows_rules.md`, story 5h): a host that stops logging. No document read
   so far gives a method.
 - **Sign in with Google** (gotcha #82): it has never been tried against Google. It needs the OAuth
@@ -18,6 +13,11 @@ spec it belongs to.
 - **Sysmon on this PC**: it was installed for SigmaHQ's noise round 2 (gotcha #84, done
   2026-11-16) and was still running on 2026-11-30. Uninstall it, as admin, with
   `D:\tools\sysmon\Sysmon64.exe -u` once no further round needs it.
+
+*(Resolved 2026-12-08 on branch `windows-w5-csv-v2`: W5 Event Viewer CSV / TXT and PowerShell
+`Export-Csv` readers, conditional inline `DateOrderControl` in `EvidencePanel.jsx`, and `NULL` host
+SQL guards implemented and verified against 6 real public Event Viewer exports in
+`D:/logtest/windows/eventviewer/`, gotcha #60.)*
 
 ## Built, not measured
 
