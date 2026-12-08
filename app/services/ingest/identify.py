@@ -201,10 +201,9 @@ def _table(path: Path) -> dict | None:
 
 
 def _windows_json(path: Path) -> dict | None:
-    """Windows events shipped as JSON (W4), by the shape of the first records:
+    """Windows events shipped as JSON (W4 / W4c), by the shape of the first records:
     Winlogbeat / Elastic Agent (`winlog.*`), NXLog im_msvistalog
-    (`SourceModuleType`), or OTRF's later flat records, which name no shipper -
-    recognised and kept, not read."""
+    (`SourceModuleType`), or OTRF Export-WinEvents.ps1 flat JSON."""
     head = list(islice(winevent.iter_json_records(path), JSON_RECORDS))
     shapes = Counter(winevent.json_shape(r) for r in head)
     shape = shapes.most_common(1)[0][0] if shapes else None
@@ -212,12 +211,10 @@ def _windows_json(path: Path) -> dict | None:
         return None
     records = [winevent._unwrap(r) for r in head if winevent.json_shape(r) == shape]
     if shape == "flat":
-        return _result(NO_READER, {"sigma": {"product": "windows"}},
-                       "Windows events, flat JSON (no shipper named)",
-                       "records carry EventID, Channel, Hostname, SourceName and TimeCreated at the top "
-                       "level, with no field that names the tool that wrote them - observed in the "
-                       "OTRF Security-Datasets; not read until its producer is known")
-    if shape == "winlogbeat":
+        channels = Counter(r.get("Channel") for r in records if r.get("Channel"))
+        name, profile, basis = winevent.OTRF_FLAT_NAME, winevent.OTRF_FLAT_PROFILE_ID, \
+            "records carry OTRF Export-WinEvents.ps1 flat Windows fields (EventID, Channel, Hostname/Computer, TimeCreated)"
+    elif shape == "winlogbeat":
         channels = Counter(r["winlog"].get("channel") for r in records if r["winlog"].get("channel"))
         name, profile, basis = winevent.WINLOGBEAT_NAME, winevent.WINLOGBEAT_PROFILE_ID, \
             "records carry winlog.event_id and winlog.channel / provider_name (Elastic's winlog fields)"

@@ -40,6 +40,8 @@ exactly 5 files drift, each a rule firing as designed (the list above minus PsEx
 OTRF zips and no parity suffix); `--update` run on `D:/logtest/internet` only (0 added, 5 updated, 387
 untouched), so the blind folder's answer-key files never enter the baseline.
 
-**43 of the 91 OTRF datasets are not analysed**: a flat JSON (`TimeCreated`, `SourceName`, `Hostname`,
-`Message`, the event's items at the top level) with no documented reader - kept as evidence, nothing
-guessed (gotcha #53). Supporting it needs that export's documentation first.
+**43 of the 91 OTRF datasets are now analysed (2026-12-08, W4c):** producer identified and read
+verbatim (`OTRF/Security-Datasets` `scripts/data-collectors/Export-WinEvents.ps1` v1 `be0e8220` &
+v2 `2c2ac935`, `docs/standards/SOURCES.md`). Read as `windows-otrf-json` (`documented`, product
+`windows`, `docs/specs/windows_event_logs.md` W4c); verified across all 43 zips (243,545 events,
+0 unparsed, 0 stray template keys).

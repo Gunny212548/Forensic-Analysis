@@ -5,8 +5,8 @@ META: dict[str, dict] = {}
 # Windows (docs/specs/windows_rules.md, story 5a): sign-ins from the Security log, one attempt however
 # many events record it (rules_windows.py).
 WINDOWS_SOURCES = ["windows-event-xml", "windows-evtx", "windows-splunk-text", "windows-winlogbeat-json",
-                   "windows-nxlog-json", "windows-eventviewer-csv", "windows-getwinevent-csv",
-                   "windows-geteventlog-csv"]
+                   "windows-nxlog-json", "windows-otrf-json", "windows-eventviewer-csv",
+                   "windows-getwinevent-csv", "windows-geteventlog-csv"]
 _WIN_ATTEMPT = ("Failures: 4625 SubStatus / Status 0xC000006A or 0xC0000064, 4771 Failure Code 0x18 or "
                 "0x6, 4776 Error Code 0xC000006A or 0xC0000064, 4768 Result Code 0x6 (Microsoft's event "
                 "pages; 4768 0x12 / 0x17 are refusals, not counted); a DC's 4771 / "
