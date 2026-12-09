@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import config  # noqa: E402
 from app.services.store import custody, storage  # noqa: E402
+from tools._runtime import drop_root_to_appuser  # noqa: E402
 
 LEGACY = ("cases", "db", "raw", "analysis", "review", "custody")
 
@@ -56,6 +57,7 @@ def case_files(data: Path, case_id: str) -> list[tuple[str, Path]]:
 
 
 def main() -> int:
+    drop_root_to_appuser(config.DATA_DIR)
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="move the files (default: dry run)")
     ap.add_argument("--actor", default="migrate_to_customers",

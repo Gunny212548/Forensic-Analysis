@@ -51,9 +51,15 @@ COPY app ./app
 COPY --from=frontend /static ./static
 # Outside app/: the dev compose mounts ./app over /app/app, which would hide it.
 COPY --from=sigma /out /opt/sigma
-# Feed refresh runs inside the container (it is the only part that needs
-# network access); analysis itself reads the downloaded files offline.
-COPY tools ./tools
+# Runtime operator scripts only (exclude build-time / Windows-only tools).
+COPY tools/_runtime.py \
+     tools/create_user.py \
+     tools/refresh_intel.py \
+     tools/prune_cases.py \
+     tools/backfill_custody.py \
+     tools/migrate_to_customers.py \
+     tools/backup_restore.py \
+     ./tools/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # Dedicated non-root runtime user (UID/GID 10001); entrypoint drops all caps via setpriv.
@@ -66,5 +72,8 @@ RUN groupadd --gid 10001 appuser \
 
 EXPOSE 8000
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8000/api/health', timeout=3).read()"]
+
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--no-server-header", "--timeout-graceful-shutdown", "25"]

@@ -23,7 +23,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import config  # noqa: E402
 from app.services.detection import intel  # noqa: E402
+from tools._runtime import drop_root_to_appuser  # noqa: E402
 
 # Keyless public threat-intel feeds (all 4 IOC types: IP, domain, URL, hash).
 FEEDS = {
@@ -56,7 +58,31 @@ ABUSECH_FEEDS = {
 }
 
 TIMEOUT = 45
+MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MB cap on raw HTTP download
 MAX_ZIP_EXTRACT_BYTES = 200 * 1024 * 1024  # 200 MB cap against zip bombs
+
+
+def _read_limited(stream, limit: int) -> bytes:
+    chunks = []
+    total = 0
+    while True:
+        piece = stream.read(65536)
+        if not piece:
+            break
+        total += len(piece)
+        if total > limit:
+            raise ValueError(f"download exceeds {limit // (1024 * 1024)} MB cap")
+        chunks.append(piece)
+    return b"".join(chunks)
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _extract_csv_from_zip(raw: bytes) -> bytes:
@@ -80,6 +106,7 @@ def _extract_csv_from_zip(raw: bytes) -> bytes:
 
 
 def main() -> int:
+    drop_root_to_appuser(config.DATA_DIR)
     target = intel.intel_dir()
     target.mkdir(parents=True, exist_ok=True)
 
@@ -100,7 +127,7 @@ def main() -> int:
                 url, headers={"User-Agent": "forensic-analyzer/1.0"}
             )
             with urllib.request.urlopen(request, timeout=TIMEOUT) as resp:
-                body = resp.read()
+                body = _read_limited(resp, MAX_DOWNLOAD_BYTES)
             if url.lower().endswith(".zip"):
                 body = _extract_csv_from_zip(body)
         except (urllib.error.URLError, OSError, TimeoutError, zipfile.BadZipFile, ValueError) as exc:
@@ -114,7 +141,7 @@ def main() -> int:
             print(f"  SKIP {name}: empty response{kept}")
             failed += 1
             continue
-        path.write_bytes(body)
+        _write_atomic(path, body)
         print(f"  ok   {name}: {len(body):,} bytes")
         ok += 1
 

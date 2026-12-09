@@ -26,10 +26,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app import config  # noqa: E402
 from app.services.access import auth, authz  # noqa: E402
+from tools._runtime import drop_root_to_appuser  # noqa: E402
 
 
 def main() -> int:
+    drop_root_to_appuser(config.AUTH_DIR)
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     add = sub.add_parser("add", help="create an account, or update one and reset its password")
@@ -84,6 +87,7 @@ def main() -> int:
             return 1
     existing = email in users
     try:
+        auth._check_password(password)
         if existing:
             auth.update_account(actor, email, name=args.name or None, role=args.role)
             auth.reset_password(actor, email, password)

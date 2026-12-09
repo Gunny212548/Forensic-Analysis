@@ -1,10 +1,10 @@
 """Remove duplicate cases from DATA_DIR, keeping one per distinct source file.
 
-Why this exists: nothing in the app deletes a case. `tests/check_parity.py`
-uploads the whole corpus on every run, and re-processing does not replace the
-old case either, so a few validation runs took one store from ~99 cases to
-619 - 548 of them byte-identical re-uploads of 71 files, 4.8 GB on disk and a
-dashboard nobody can read.
+Why this exists: while admins and managers can delete individual cases via the
+UI/API (`app/services/case/case_delete.py`), bulk validation runs such as
+`tests/check_parity.py` upload the whole corpus repeatedly without replacing
+older copies. A few validation runs can bloat a store with hundreds of
+byte-identical re-uploads.
 
 Duplicates are identified by the **md5 of the preserved raw file**, not by
 filename: the corpus contains two different exports both called
@@ -39,6 +39,7 @@ Dry run by default. Nothing is deleted without --apply.
 """
 
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -49,6 +50,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import config  # noqa: E402
+from app.services.case import case_delete, customer_index  # noqa: E402
+from app.services.store import filelock, hashchain, storage  # noqa: E402
+from tools._runtime import drop_root_to_appuser  # noqa: E402
 
 
 def md5(path: Path) -> str:
@@ -61,27 +65,18 @@ def md5(path: Path) -> str:
 
 def case_files(data: Path, case_id: str) -> list[Path]:
     """Every file belonging to one case, in its customer's store (`data`)."""
-    found = [
-        data / "cases" / f"{case_id}.json",
-        data / "db" / f"{case_id}.duckdb",
-        data / "db" / f"{case_id}.duckdb.wal",
-        data / "analysis" / f"{case_id}.json",
-        # The retired narrative's job sidecar (gotcha #86), on cases from before.
-        data / "analysis" / f"{case_id}.job.json",
-        # The AI's review of each suggestion (triage.py).
-        data / "analysis" / f"{case_id}.triage.json",
-        data / "review" / f"{case_id}.jsonl",
-        # Its chain of custody. A pruned case is a byte-identical duplicate
-        # (same digest as the copy kept), so the evidence itself survives;
-        # this log only described the copy being removed.
-        data / "custody" / f"{case_id}.jsonl",
-        data / "jobs" / f"{case_id}.json",
-    ]
-    found += list((data / "raw").glob(f"{case_id}.*"))
-    return [p for p in found if p.exists()]
+    return storage.case_files(data, case_id)
+
+
+def _is_busy(manifest: dict) -> bool:
+    if manifest.get("status") in ("queued", "processing"):
+        return True
+    ai_status = (manifest.get("ai_review") or {}).get("status")
+    return ai_status in ("queued", "running")
 
 
 def main() -> int:
+    drop_root_to_appuser(config.DATA_DIR)
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="actually delete (default: report only)")
     ap.add_argument(
@@ -95,7 +90,11 @@ def main() -> int:
     groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     orphans = 0
 
-    stores = sorted(d for d in root.iterdir() if d.is_dir()) if root.is_dir() else []
+    stores = (
+        sorted(d for d in root.iterdir() if d.is_dir() and storage.valid_company_id(d.name))
+        if root.is_dir()
+        else []
+    )
     for data in stores:
         for manifest_path in sorted((data / "cases").glob("*.json")):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -112,7 +111,7 @@ def main() -> int:
                     "uploaded_at": manifest.get("uploaded_at") or "",
                     # A case still queued or processing is never pruned: a worker
                     # would go on to run the deleted case (services/store/jobs.py).
-                    "busy": manifest.get("status") in ("queued", "processing"),
+                    "busy": _is_busy(manifest),
                     "reviewed": (data / "review" / f"{case_id}.jsonl").exists(),
                 }
             )
@@ -160,12 +159,64 @@ def main() -> int:
             print(f"  ... and {len(doomed) - 10} more")
         return 0
 
+    actor = f"cli:prune_cases:{getpass.getuser()}"
     removed = 0
+    skipped = 0
+    actual_freed = 0
     for m in doomed:
-        for p in case_files(m["store"], m["case_id"]):
-            p.unlink()
-        removed += 1
-    print(f"\ndeleted {removed} cases, freed {freed / 1e9:.2f} GB")
+        case_id = m["case_id"]
+        store: Path = m["store"]
+        company_id = store.name
+        with storage._case_lock(case_id):
+            manifest_file = store / "cases" / f"{case_id}.json"
+            manifest_lock = manifest_file.with_name(manifest_file.name + ".lock")
+            with filelock.lock(manifest_file):
+                if not manifest_file.is_file():
+                    skipped += 1
+                    continue
+                live_manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+                if _is_busy(live_manifest):
+                    skipped += 1
+                    continue
+                files = case_files(store, case_id)
+                rel_files = [p.relative_to(store).as_posix() for p in files]
+                evidence = live_manifest.get("evidence") or {}
+                log_file = case_delete.log_path(company_id)
+                log_file.parent.mkdir(parents=True, exist_ok=True)
+                hashchain.append(
+                    log_file,
+                    {
+                        "action": "case_pruned",
+                        "actor": actor,
+                        "case_id": case_id,
+                        "kept_instead": m["kept_instead"],
+                        "original_filename": live_manifest.get("original_filename"),
+                        "company_id": company_id,
+                        "company_name": live_manifest.get("company_name"),
+                        "project_id": live_manifest.get("project_id"),
+                        "uploaded_at": live_manifest.get("uploaded_at"),
+                        "evidence_sha256": evidence.get("sha256"),
+                        "size_bytes": live_manifest.get("size_bytes"),
+                        "files_removed": rel_files,
+                    },
+                )
+                for p in files:
+                    if p != manifest_lock:
+                        try:
+                            actual_freed += p.stat().st_size
+                        except OSError:
+                            pass
+                        p.unlink(missing_ok=True)
+            try:
+                actual_freed += manifest_lock.stat().st_size
+            except OSError:
+                pass
+            manifest_lock.unlink(missing_ok=True)
+            storage.forget_case(case_id)
+            customer_index.remove(company_id, case_id)
+            removed += 1
+    suffix = f", skipped {skipped} busy/gone" if skipped else ""
+    print(f"\ndeleted {removed} cases, freed {actual_freed / 1e9:.2f} GB{suffix}")
     return 0
 
 
