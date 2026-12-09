@@ -13,8 +13,10 @@ reentrant without deadlocking.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import threading
+import time
 from pathlib import Path
 
 try:
@@ -49,8 +51,16 @@ def _os_lock(fh) -> None:
         if os.fstat(fh.fileno()).st_size == 0:
             fh.write(b"\0")
             fh.flush()
-        fh.seek(0)
-        _msvcrt.locking(fh.fileno(), _msvcrt.LK_LOCK, 1)
+        for attempt in range(6):
+            fh.seek(0)
+            try:
+                _msvcrt.locking(fh.fileno(), _msvcrt.LK_LOCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno == errno.EDEADLK and attempt < 5:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                raise
 
 
 def _os_unlock(fh) -> None:

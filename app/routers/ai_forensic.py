@@ -130,8 +130,7 @@ def post_investigate(company_id: str, project_id: str, request: Request, body: d
 
 
 def _raw_file(case_id: str):
-    found = sorted(storage.case_dir(case_id, "raw").glob(f"{case_id}.*"))
-    return found[0] if found else None
+    return storage.raw_file(case_id)
 
 
 @router.post("/cases/{case_id}/parser/draft")
@@ -206,16 +205,16 @@ def post_parser_apply(case_id: str, request: Request, body: dict = Body(...)):
             raise HTTPException(409, "The evidence is already queued or processing")
         saved = custom_profiles.save_profile(manifest["company_id"], dry["profile"], actor, case_id=case_id)
         prev_status = manifest.get("status")
-        storage.update_case(case_id, custom_profile_id=saved["profile_id"])
+        storage.update_case(case_id, custom_profile_id=saved["profile_id"], status="queued")
         try:
             jobs.submit(case_id, raw, manifest["file_kind"])
         except jobs.JobActive as exc:
+            if prev_status and prev_status != "queued":
+                storage.update_status(case_id, prev_status)
             raise HTTPException(409, str(exc))
         custody.record(case_id, "custom_parser_applied", actor,
                        profile_id=saved["profile_id"], profile_name=saved["name"], kind=saved["kind"])
-        if prev_status != "queued":
-            storage.update_status(case_id, "queued")
-    return {"profile": saved, "dry_run": dry, "manifest": storage.load_manifest(case_id)}
+    return {"profile": saved, "dry_run": dry, "manifest": storage.public_manifest(storage.load_manifest(case_id))}
 
 
 # ----------------------------------------- Universal Ingest: Confirm / Correct / Reject / Profiles
@@ -397,10 +396,18 @@ def post_enrichment_lookup(request: Request, body: dict = Body(...)):
     body = body or {}
     company_id = body.get("company_id")
     case_id = body.get("case_id")
-    if case_id and not company_id:
-        man = storage.load_manifest(str(case_id))
-        if man:
-            company_id = man.get("company_id")
+    if company_id is not None and not isinstance(company_id, str):
+        raise HTTPException(400, "company_id must be a string")
+    if case_id is not None and not isinstance(case_id, str):
+        raise HTTPException(400, "case_id must be a string")
+    if case_id:
+        man = storage.load_manifest(case_id)
+        if man is not None:
+            case_company = man.get("company_id")
+            _authorize(request, authz.ANALYZE, case_company)
+            if company_id and company_id != case_company:
+                raise HTTPException(403, "case_id does not belong to company_id")
+            company_id = company_id or case_company
     _authorize(request, authz.ANALYZE, company_id)
     indicator = body.get("indicator")
     if not isinstance(indicator, str) or not indicator.strip():

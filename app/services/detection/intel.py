@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -530,15 +531,17 @@ def fill(con) -> int:
     return con.execute("SELECT count(*) FROM ioc").fetchone()[0]
 
 
+_status_lock = threading.Lock()
 _status_cache: tuple[tuple, dict] | None = None
 
 
-def status() -> dict:
+def status(*, rebuild: bool = True) -> dict:
     """Offline threat-intelligence feed freshness and indicator counts by type.
 
     Purely local (no network calls): inspects `DATA_DIR/intel/` file mtimes and
     the normalized staging CSV so the UI and operators can spot missing or stale
-    feeds (`config.INTEL_STALE_DAYS`).
+    feeds (`config.INTEL_STALE_DAYS`). Pass `rebuild=False` for fast metrics scrapes
+    so scrapes never trigger synchronous staging rebuilds.
     """
     global _status_cache
     directory = intel_dir()
@@ -564,19 +567,37 @@ def status() -> dict:
 
     counts = {"ip": 0, "domain": 0, "url": 0, "hash": 0, "total": 0}
     sig_key = (str(directory), tuple(sig))
-    if _status_cache and _status_cache[0] == sig_key:
-        counts = dict(_status_cache[1])
-    elif feeds:
-        staging, _ = build_staging()
-        if staging and staging.exists():
-            with open(staging, encoding="utf-8", newline="") as fh:
-                for row in csv.reader(fh):
-                    if len(row) >= 2:
-                        t = row[1]
-                        if t in counts:
-                            counts[t] += 1
-                        counts["total"] += 1
-        _status_cache = (sig_key, dict(counts))
+    with _status_lock:
+        if _status_cache and _status_cache[0] == sig_key:
+            counts = dict(_status_cache[1])
+        elif feeds and rebuild:
+            staging, _ = build_staging()
+            if staging and staging.exists():
+                with open(staging, encoding="utf-8", newline="") as fh:
+                    for row in csv.reader(fh):
+                        if len(row) >= 2:
+                            t = row[1]
+                            if t in counts:
+                                counts[t] += 1
+                            counts["total"] += 1
+            _status_cache = (sig_key, dict(counts))
+        elif feeds and not rebuild:
+            # Fast path for /api/metrics: read cached or already-built staging CSV without rebuilding.
+            if _status_cache and _status_cache[0][0] == str(directory):
+                counts = dict(_status_cache[1])
+            else:
+                staging = Path(config.DATA_DIR) / "tmp" / "ioc_indicators.csv"
+                if staging.is_file():
+                    try:
+                        with open(staging, encoding="utf-8", newline="") as fh:
+                            for row in csv.reader(fh):
+                                if len(row) >= 2:
+                                    t = row[1]
+                                    if t in counts:
+                                        counts[t] += 1
+                                    counts["total"] += 1
+                    except OSError:
+                        pass
 
     ages = [f["age_days"] for f in files]
     oldest = max(ages) if ages else None

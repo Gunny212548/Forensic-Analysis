@@ -49,14 +49,48 @@ import os
 import re
 import struct
 import tempfile
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from xml.etree import ElementTree
+from lxml import etree as _etree
 
 from ... import config
 from . import parsers
+
+_XML_LOCAL = threading.local()
+_XML_FORBIDDEN = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_XML_DECL = re.compile(r"^\s*<\?xml\b[^?]*\?>\s*", re.IGNORECASE)
+
+
+def _xml_parser():
+    """Return a per-thread hardened lxml XMLParser (lxml parsers are not thread-safe)."""
+    parser = getattr(_XML_LOCAL, "parser", None)
+    if parser is None:
+        parser = _etree.XMLParser(
+            resolve_entities=False,
+            no_network=True,
+            load_dtd=False,
+            huge_tree=False,
+            remove_comments=True,
+            remove_pis=True,
+        )
+        _XML_LOCAL.parser = parser
+    return parser
+
+
+def _parse_xml_safe(text: str):
+    """Parse an untrusted XML fragment with DTD/external-entity resolution disabled."""
+    if not text or _XML_FORBIDDEN.search(text):
+        return None
+    # Strip any XML declaration (e.g. encoding="UTF-16") because `text` is already a decoded str
+    # that we encode to UTF-8 bytes for lxml; preserves ElementTree.fromstring(str) behavior.
+    cleaned = _XML_DECL.sub("", text, count=1)
+    try:
+        return _etree.fromstring(cleaned.encode("utf-8"), parser=_xml_parser())
+    except (_etree.XMLSyntaxError, ValueError):
+        return None
 
 NS = "http://schemas.microsoft.com/win/2004/08/events/event"
 _NS = "{" + NS + "}"
@@ -377,30 +411,31 @@ def parse_event(text: str, fixes: dict[str, str] | None = None,
         text, illegal = _ILLEGAL.sub("_", text), False
     if illegal:
         text = _ILLEGAL.sub(lambda m: chr(_STAND_IN + ord(m.group())), text)
-    try:
-        root = ElementTree.fromstring(text)
-    except ElementTree.ParseError:
+    root = _parse_xml_safe(text)
+    if root is None:
         return None
-    if illegal:
-        for el in root.iter():
-            el.text = _restore(el.text)
     system = root.find(_NS + "System")
     if system is None:
         return None
+
+    def _unstand(val: str | None) -> str | None:
+        return _restore(val) if (illegal and val is not None) else val
 
     def sys(tag: str, attr: str | None = None) -> str | None:
         el = system.find(_NS + tag)
         if el is None:
             return None
-        return el.get(attr) if attr else (el.text or "").strip() or None
+        val = el.get(attr) if attr else (el.text or "").strip() or None
+        return _unstand(val)
 
     data: dict[str, str] = {}
     event_data = root.find(_NS + "EventData")
     if event_data is not None:
         i = 0
         for d in event_data.findall(_NS + "Data"):
+            raw_text = _unstand(d.text or "") or ""
             if fixes is not None and not empty_in_array and not d.get("Name") \
-                    and _LIB_EMPTY.match(d.text or ""):
+                    and _LIB_EMPTY.match(raw_text):
                 # A null value, which the library renders as an empty unnamed
                 # item and Windows leaves out (EventLog 6005/6006). An empty
                 # string in an array looks the same and Windows keeps it, so a
@@ -408,12 +443,16 @@ def parse_event(text: str, fixes: dict[str, str] | None = None,
                 continue
             i += 1
             # An unnamed item gets Winlogbeat's documented name, param<n>.
-            data[d.get("Name") or f"param{i}"] = (d.text or "")
+            data[d.get("Name") or f"param{i}"] = raw_text
     user_data = root.find(_NS + "UserData")
     if user_data is not None:
         for holder in user_data:
+            if not isinstance(holder.tag, str):
+                continue
             for child in holder:
-                data[_local(child.tag)] = (child.text or "")
+                if not isinstance(child.tag, str):
+                    continue
+                data[_local(child.tag)] = _unstand(child.text or "") or ""
     time_created = sys("TimeCreated", "SystemTime")
     if fixes is not None:
         data = {k: "" if _LIB_EMPTY.match(v) else fixes.get(v, v) for k, v in data.items()}
@@ -422,9 +461,9 @@ def parse_event(text: str, fixes: dict[str, str] | None = None,
         event_id = int(sys("EventID") or "")
     except ValueError:
         event_id = None
+    prov_el = system.find(_NS + "Provider")
     return {
-        "provider": (system.find(_NS + "Provider").get("Name")
-                     if system.find(_NS + "Provider") is not None else None),
+        "provider": _unstand(prov_el.get("Name")) if prov_el is not None else None,
         "event_id": event_id,
         "time_created": time_created,
         "record_id": sys("EventRecordID"),
@@ -1066,12 +1105,11 @@ def _template_names(provider: str | None, event_id: int | None, version: int | N
 
 def _nxlog_event_data(xml: str) -> dict[str, str] | None:
     """NXLog's `EventData` field, when it carries one: the items as Windows wrote them."""
-    try:
-        root = ElementTree.fromstring(_ILLEGAL.sub("_", xml))
-    except ElementTree.ParseError:
+    root = _parse_xml_safe(_ILLEGAL.sub("_", xml))
+    if root is None:
         return None
     data = {}
-    for i, d in enumerate((el for el in root.iter() if _local(el.tag) == "Data"), 1):
+    for i, d in enumerate((el for el in root.iter() if isinstance(el.tag, str) and _local(el.tag) == "Data"), 1):
         data[d.get("Name") or f"param{i}"] = d.text or ""
     return data
 

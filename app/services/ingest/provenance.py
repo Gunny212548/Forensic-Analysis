@@ -32,7 +32,7 @@ mean a different offset for different rows.
 import re
 from datetime import timedelta
 
-from ..store import custody, storage
+from ..store import custody, filelock, storage
 from ... import config
 
 FIELDS = ("source_system", "export_method", "exported_by", "exported_at",
@@ -102,7 +102,7 @@ def save(case_id: str, item: str | None, fields: dict, actor: str) -> dict:
     if item not in names:
         raise LookupError(f"no evidence item '{item}' in this case - items are {names}")
     clean = _clean(fields)
-    with storage._case_lock(case_id):
+    with storage.case_lock(case_id), filelock.lock(storage.manifest_path(case_id)):
         manifest = storage.load_manifest(case_id)
         provenance = manifest.get("provenance") or {}
         current = dict(provenance.get(item) or {})

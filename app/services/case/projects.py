@@ -208,13 +208,13 @@ def rename(company_id: str, project_id: str, name: str, actor: str) -> dict:
 def move_case(case_id: str, project_id: str, actor: str) -> dict:
     """Move a case into another project of its customer. Recorded on the case's chain of
     custody and in both projects' logs. Returns the case's manifest."""
-    manifest = storage.load_manifest(case_id)
-    if manifest is None:
-        raise LookupError(case_id)
-    company_id = manifest["company_id"]
-    if manifest.get("status") in case_delete.BUSY:
-        raise Refused(f"the evidence is {manifest.get('status')} - wait until it is done")
-    with storage.PROJECT_LOCK:
+    with storage.PROJECT_LOCK, storage.case_lock(case_id):
+        manifest = storage.load_manifest(case_id)
+        if manifest is None:
+            raise LookupError(case_id)
+        company_id = manifest["company_id"]
+        if manifest.get("status") in case_delete.BUSY:
+            raise Refused(f"the evidence is {manifest.get('status')} - wait until it is done")
         target = _open_project(company_id, project_id, "move evidence into it")
         source_id = manifest.get("project_id")
         if source_id == project_id:
@@ -231,7 +231,7 @@ def move_case(case_id: str, project_id: str, actor: str) -> dict:
         hashchain.append(storage.project_log_path(company_id, project_id),
                          {"action": "case_moved_in", "actor": actor, "case_id": case_id, **moved})
         storage.update_case(case_id, project_id=project_id, project_name=target["name"])
-    return storage.load_manifest(case_id)
+        return storage.load_manifest(case_id)
 
 
 def preview_delete(company_id: str, project_id: str) -> dict:
@@ -250,15 +250,19 @@ def delete(company_id: str, project_id: str, actor: str) -> dict:
     """Delete the project with every case in it. Each case goes as a deleted case does
     (case_delete.py, a line each in the customer's deleted/log.jsonl), then the project
     and its log, recorded on one more line there that carries the project's log."""
-    pre = preview_delete(company_id, project_id)
-    if pre["busy"]:
-        raise Refused("wait until this evidence is done: "
-                      + "; ".join(f"{b['file'] or b['case_id']} ({b['reason']})" for b in pre["busy"]))
     with storage.PROJECT_LOCK:
         project = storage.load_project(company_id, project_id)
         if project is None:
             raise LookupError(project_id)
-        cases = [case_delete.delete(m["case_id"], actor)["case_id"] for m in cases_of(company_id, project_id)]
+        manifests = cases_of(company_id, project_id)
+        busy = case_delete.busy(manifests)
+        if busy:
+            raise Refused("wait until this evidence is done: "
+                          + "; ".join(f"{b['file'] or b['case_id']} ({b['reason']})" for b in busy))
+        try:
+            cases = [case_delete.delete(m["case_id"], actor)["case_id"] for m in manifests]
+        except case_delete.Busy as exc:
+            raise Refused(str(exc)) from exc
         log = storage.project_log_path(company_id, project_id)
         project_log = hashchain.entries(log) if log.exists() else []
         deleted_log = case_delete.log_path(company_id)

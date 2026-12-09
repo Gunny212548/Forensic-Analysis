@@ -82,6 +82,27 @@ _RULE_ID = re.compile(rf"^{RULE_ID_PATTERN}$")
 MAX_ROWS = 200
 
 _write_lock = threading.Lock()
+_current_user = threading.local()
+
+
+def _actor_user() -> dict | None:
+    return getattr(_current_user, "user", None)
+
+
+def _require_read(company_id: str | None = None) -> None:
+    """Enforce the ADR-003 customer-scoped read seam inside MCP tool calls.
+    Fails closed when inside an active Server session and the actor account was removed."""
+    user = _actor_user()
+    if user is None:
+        if getattr(_current_user, "in_session", False):
+            raise ToolError("This account no longer exists and may not read case data")
+        return
+    if user.get("disabled"):
+        raise ToolError("This account is disabled and may not read case data")
+    try:
+        authz.require(user, authz.READ, company_id)
+    except authz.Forbidden as exc:
+        raise ToolError(str(exc)) from None
 
 
 class ToolError(Exception):
@@ -125,6 +146,7 @@ def _case(case_id) -> dict:
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise ToolError(f"No case {case_id}")
+    _require_read(manifest.get("company_id"))
     return manifest
 
 
@@ -155,9 +177,13 @@ def _custody_status(case_id: str, manifest: dict) -> dict:
 
 
 def tool_list_cases(args: dict) -> dict:
+    _require_read(None)
+    user = _actor_user()
     customer = (args.get("customer") or "").strip().lower()
     out = []
     for m in storage.list_manifests():
+        if user is not None and not authz.can(user, authz.READ, m.get("company_id")):
+            continue
         if customer and customer not in (m.get("company_name") or "").lower():
             continue
         out.append({
@@ -618,7 +644,13 @@ class Server:
         method, mid = msg["method"], msg.get("id")
         if "id" not in msg:
             return None  # notifications/initialized, notifications/cancelled, ...
-        params = msg.get("params") or {}
+        raw_params = msg.get("params")
+        if raw_params is None:
+            params = {}
+        elif not isinstance(raw_params, dict):
+            return _error(mid, -32602, "Invalid params: expected an object")
+        else:
+            params = raw_params
         if method == "initialize":
             asked = params.get("protocolVersion")
             return _result(mid, {
@@ -643,7 +675,12 @@ class Server:
                 return _error(mid, -32602, f"Unknown tool: {name}")
             fn, _, _, schema = TOOLS[name]
             args = params.get("arguments") or {}
+            user = auth.load_users().get(auth.normalize_email(self.actor))
+            _current_user.user = user
+            _current_user.in_session = True
             try:
+                if user is None or user.get("disabled") or not authz.can(user, authz.READ):
+                    raise ToolError("This account may not read case data")
                 data = fn(_check_args(schema, args))
                 outcome, is_error = "ok", False
             except ToolError as exc:
@@ -651,6 +688,9 @@ class Server:
             except Exception as exc:  # noqa: BLE001 - e.g. the DuckDB file is locked mid-processing
                 data = {"error": f"{type(exc).__name__}: {exc}"[:300]}
                 outcome, is_error = "error", True
+            finally:
+                _current_user.user = None
+                _current_user.in_session = False
             _log_access(self.actor, name, args if isinstance(args, dict) else {}, outcome)
             text = json.dumps(data, ensure_ascii=False, default=str)
             result = {"content": [{"type": "text", "text": text}], "isError": is_error}

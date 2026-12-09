@@ -23,6 +23,7 @@ disabled account cannot sign in and its sessions end at once.
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -33,17 +34,20 @@ from pathlib import Path
 
 from ... import config
 from . import authz
-from ..store import hashchain
+from ..store import filelock, hashchain, storage
 
 COOKIE_NAME = "fa_session"
 DEFAULT_ROLE = "analyst"
+_SESSION_PREFIX = b"session:v1:"
 
 # scrypt at the parameters hashlib documents as the interactive-login
 # baseline: ~50ms and 16MB per check, which is the point.
 _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 
 _lock = threading.Lock()
-_cache: dict = {"mtime": None, "users": {}}
+_cache: dict = {"stamp": None, "users": {}}
+_revoked_lock = threading.RLock()
+_revoked_cache: dict = {"path": None, "stamp": None, "items": {}}
 
 
 def _users_path() -> Path:
@@ -52,6 +56,63 @@ def _users_path() -> Path:
 
 def _secret_path() -> Path:
     return Path(config.AUTH_DIR) / "session_secret"
+
+
+def revoked_sessions_path() -> Path:
+    return Path(config.AUTH_DIR) / "revoked_sessions.json"
+
+
+def _norm_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address):
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
+def is_trusted_proxy(client_host: str | None) -> bool:
+    """True when `client_host` is allowed to supply X-Forwarded-Proto.
+    Matches `config.TRUSTED_PROXY_IPS` (comma-separated IPs, CIDRs, or `*`),
+    normalizing IPv4-mapped IPv6 addresses (`::ffff:127.0.0.1` -> `127.0.0.1`)."""
+    if not client_host:
+        return False
+    host = client_host.strip()
+    raw = (config.TRUSTED_PROXY_IPS or "").strip()
+    if not raw:
+        return False
+    tokens = [t.strip() for t in raw.split(",") if t.strip()]
+    if "*" in tokens:
+        return True
+    try:
+        client_ip = _norm_ip(ipaddress.ip_address(host))
+    except ValueError:
+        return False
+    for tok in tokens:
+        try:
+            if "/" in tok:
+                net = ipaddress.ip_network(tok, strict=False)
+                if client_ip.version == net.version and client_ip in net:
+                    return True
+            elif client_ip == _norm_ip(ipaddress.ip_address(tok)):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def is_https_request(request) -> bool:
+    """Single source of truth for HTTPS detection (HSTS + Secure cookies):
+    direct TLS / uvicorn `--proxy-headers` (`request.url.scheme == 'https'`),
+    explicit `PUBLIC_URL=https://...`, or `X-Forwarded-Proto: https` strictly
+    from a peer listed in `TRUSTED_PROXY_IPS`."""
+    if request.url.scheme == "https":
+        return True
+    if (config.PUBLIC_URL or "").lower().startswith("https://"):
+        return True
+    client_host = request.client.host if request.client else None
+    if is_trusted_proxy(client_host):
+        proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        if proto == "https":
+            return True
+    return False
 
 
 # --- passwords -------------------------------------------------------------
@@ -84,33 +145,47 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))
 def load_users() -> dict:
     """{email: user}. Re-read only when the file changes."""
     path = _users_path()
-    try:
-        mtime = path.stat().st_mtime_ns
-    except FileNotFoundError:
-        return {}
     with _lock:
-        if _cache["mtime"] != mtime:
-            data = json.loads(path.read_text(encoding="utf-8") or "[]")
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            _cache["users"] = {}
+            _cache["stamp"] = (str(path), None)
+            return {}
+        stamp = (str(path), st.st_mtime_ns, st.st_size)
+        if _cache["stamp"] != stamp:
+            for attempt in range(5):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8") or "[]")
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
             _cache["users"] = {u["email"]: u for u in data}
-            _cache["mtime"] = mtime
+            _cache["stamp"] = stamp
         return dict(_cache["users"])
 
 
 def save_users(users: dict) -> None:
     path = _users_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(sorted(users.values(), key=lambda u: u["email"]),
-                              ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+    storage.atomic_write_text(
+        path,
+        json.dumps(sorted(users.values(), key=lambda u: u["email"]), ensure_ascii=False, indent=2),
+        mode=0o600,
+    )
+    with _lock:
+        try:
+            st = path.stat()
+            stamp = (str(path), st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        _cache["users"] = {u["email"]: dict(u) for u in users.values()}
+        _cache["stamp"] = stamp
 
 
 def normalize_email(email: str) -> str:
-    return (email or "").strip().lower()
+    return email.strip().lower() if isinstance(email, str) else ""
 
 
 def public(user: dict) -> dict:
@@ -139,12 +214,7 @@ def _secret() -> bytes:
     path = _secret_path()
     with _lock:
         if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(secrets.token_hex(32), encoding="utf-8")
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
+            storage.atomic_write_text(path, secrets.token_hex(32), mode=0o600)
         return path.read_text(encoding="utf-8").strip().encode()
 
 
@@ -163,18 +233,95 @@ def _password_version(user: dict) -> str:
     return hmac.new(_secret(), user["password"].encode(), hashlib.sha256).hexdigest()[:16]
 
 
+def _load_revoked() -> dict[str, int]:
+    """{jti: exp_epoch} loaded from AUTH_DIR/revoked_sessions.json, cached on stamp."""
+    path = revoked_sessions_path()
+    path_str = str(path)
+    with _revoked_lock:
+        try:
+            st = path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            _revoked_cache.update(path=path_str, stamp=None, items={})
+            return {}
+        except OSError as exc:
+            logging.getLogger(__name__).warning("could not stat %s: %s", path_str, exc)
+            return dict(_revoked_cache["items"]) if _revoked_cache["path"] == path_str else {}
+        if _revoked_cache["path"] == path_str and _revoked_cache["stamp"] == stamp:
+            return dict(_revoked_cache["items"])
+        text = None
+        for attempt in range(5):
+            try:
+                text = path.read_text(encoding="utf-8")
+                break
+            except PermissionError:
+                if attempt == 4:
+                    logging.getLogger(__name__).warning("transient PermissionError reading %s", path_str)
+                    return dict(_revoked_cache["items"]) if _revoked_cache["path"] == path_str else {}
+                time.sleep(0.01 * (attempt + 1))
+            except OSError as exc:
+                logging.getLogger(__name__).warning("could not read %s: %s", path_str, exc)
+                return dict(_revoked_cache["items"]) if _revoked_cache["path"] == path_str else {}
+        try:
+            raw = json.loads(text or "{}")
+            if not isinstance(raw, dict):
+                raise ValueError("revoked_sessions.json root must be an object")
+            items = {str(k): int(v) for k, v in raw.items()}
+        except (ValueError, TypeError) as exc:
+            logging.getLogger(__name__).warning("could not parse %s: %s", path_str, exc)
+            return dict(_revoked_cache["items"]) if _revoked_cache["path"] == path_str else {}
+        _revoked_cache.update(path=path_str, stamp=stamp, items=items)
+        return dict(items)
+
+
+def _save_revoked(items: dict[str, int]) -> None:
+    path = revoked_sessions_path()
+    now = int(time.time())
+    pruned = {k: int(v) for k, v in items.items() if int(v) >= now}
+    storage.atomic_write_text(path, json.dumps(pruned, separators=(",", ":")), mode=0o600)
+    try:
+        st = path.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    _revoked_cache.update(path=str(path), stamp=stamp, items=pruned)
+
+
+def is_revoked(jti: str) -> bool:
+    if not jti:
+        return True
+    exp = _load_revoked().get(jti)
+    return exp is not None and exp >= time.time()
+
+
+def revoked_count() -> int:
+    now = time.time()
+    return sum(1 for exp in _load_revoked().values() if exp >= now)
+
+
+def _sign_session(payload: str) -> str:
+    return _b64(hmac.new(_secret(), _SESSION_PREFIX + payload.encode(), hashlib.sha256).digest())
+
+
 def issue_token(user: dict) -> str:
-    payload = _b64(json.dumps({"email": user["email"], "pv": _password_version(user),
-                               "exp": int(time.time()) + config.SESSION_HOURS * 3600}).encode())
-    sig = _b64(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
+    now = int(time.time())
+    payload = _b64(json.dumps({
+        "email": user["email"],
+        "pv": _password_version(user),
+        "tv": int(user.get("token_version") or 0),
+        "jti": secrets.token_hex(16),
+        "iat": now,
+        "exp": now + config.SESSION_HOURS * 3600,
+    }, separators=(",", ":")).encode())
+    sig = _sign_session(payload)
     return f"{payload}.{sig}"
 
 
-def user_from_token(token: str | None) -> dict | None:
+def _decode_token_payload(token: str | None) -> dict | None:
     if not token or "." not in token:
         return None
     payload, sig = token.rsplit(".", 1)
-    expected = _b64(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
+    expected = _sign_session(payload)
     # Bytes, not str: compare_digest raises TypeError on a str with a non-ASCII character, and
     # the cookie is whatever the client sent - that was a 500 instead of a 401.
     if not hmac.compare_digest(sig.encode("utf-8", "surrogateescape"), expected.encode()):
@@ -183,12 +330,43 @@ def user_from_token(token: str | None) -> dict | None:
         data = json.loads(_unb64(payload))
     except (ValueError, json.JSONDecodeError):
         return None
+    return data if isinstance(data, dict) else None
+
+
+def revoke_token(token: str | None) -> bool:
+    """Immediately revoke a valid session token's `jti` server-side (persisted in AUTH_DIR)."""
+    data = _decode_token_payload(token)
+    if data is None:
+        return False
+    jti = data.get("jti")
+    exp = data.get("exp")
+    if not isinstance(jti, str) or not jti or not isinstance(exp, (int, float)):
+        return False
+    if exp < time.time():
+        return False
+    path = revoked_sessions_path()
+    with _revoked_lock, filelock.lock(path):
+        items = _load_revoked()
+        items[jti] = int(exp)
+        _save_revoked(items)
+    return True
+
+
+def user_from_token(token: str | None) -> dict | None:
+    data = _decode_token_payload(token)
+    if data is None:
+        return None
     if data.get("exp", 0) < time.time():
+        return None
+    jti = data.get("jti")
+    if not isinstance(jti, str) or not jti or is_revoked(jti):
         return None
     user = load_users().get(data.get("email"))
     if user is None or not hmac.compare_digest(str(data.get("pv", "")).encode("utf-8", "surrogateescape"),
                                                _password_version(user).encode()):
         return None  # no such account any more, or its password changed since
+    if int(data.get("tv", 0)) != int(user.get("token_version") or 0):
+        return None  # invalidated by admin role change, disable, or password reset
     if user.get("disabled"):
         return None  # disabled since the session began
     return user
@@ -411,6 +589,8 @@ def update_account(actor: str, email: str, *, name: str | None = None, role: str
         after = {**user, **{k: v[1] for k, v in changes.items()}}
         if user.get("role") == authz.ADMIN and _admins_left({**users, email: after}) == 0:
             raise AccountError("this is the last enabled administrator")
+        if {"role", "disabled"} & set(changes):
+            after["token_version"] = int(user.get("token_version") or 0) + 1
         _audit_account(actor, "account_changed", email, changes=changes)
         users[email] = {k: v for k, v in after.items() if not (k == "disabled" and not v)}
         save_users(users)
@@ -426,7 +606,11 @@ def reset_password(actor: str, email: str, password: str) -> None:
         if email not in users:
             raise LookupError(f"no account {email}")
         _audit_account(actor, "password_reset", email)
-        users[email] = {**users[email], "password": hash_password(password)}
+        users[email] = {
+            **users[email],
+            "password": hash_password(password),
+            "token_version": int(users[email].get("token_version") or 0) + 1,
+        }
         save_users(users)
 
 
@@ -454,7 +638,11 @@ def change_own_password(email: str, current: str, new: str) -> dict:
         if not _check_hash(current or "", user["password"]):
             raise PermissionError("the current password is not right")
         _audit_account(email, "password_changed", email)
-        users[email] = {**user, "password": hash_password(new)}
+        users[email] = {
+            **user,
+            "password": hash_password(new),
+            "token_version": int(user.get("token_version") or 0) + 1,
+        }
         save_users(users)
         return users[email]
 

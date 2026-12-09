@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import threading
 from collections import OrderedDict
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
@@ -12,9 +13,9 @@ from ..services.ai import llm_settings, triage
 from ..services.case import case_delete, case_flow, case_views, investigation, projects, window
 from ..services.detection import profiles
 from ..services.findings import lifecycle, review
-from ..services.ingest import merge, provenance
+from ..services.ingest import merge, provenance, universal
 from ..services.report import attack_layer, stix_export, veris
-from ..services.store import custody, db, jobs, storage
+from ..services.store import activity_log, custody, db, jobs, storage
 from ..services.findings import finding_queries
 from ..services.case import event_queries
 from ..services.detection import areas, rule_meta
@@ -40,23 +41,27 @@ def _case_workers() -> list[dict]:
 
 def _public_manifest(manifest: dict) -> dict:
     """Strip internal server stack traces before returning a case manifest over HTTP."""
-    if "traceback" not in manifest:
-        return manifest
-    return {k: v for k, v in manifest.items() if k != "traceback"}
+    return storage.public_manifest(manifest)
 
 
 @router.get("")
-def list_cases(company_id: str | None = None):
-    if company_id is not None and storage.load_company(company_id) is None:
-        raise HTTPException(404, "Customer not found")
-    return [_public_manifest(m) for m in storage.list_manifests(company_id)]
+def list_cases(request: Request, company_id: str | None = None):
+    if company_id is not None:
+        _authorize(request, authz.READ, company_id)
+        if storage.load_company(company_id) is None:
+            raise HTTPException(404, "Customer not found")
+        return [_public_manifest(m) for m in storage.list_manifests(company_id)]
+    user = request.state.user
+    return [_public_manifest(m) for m in storage.list_manifests()
+            if authz.can(user, authz.READ, m.get("company_id"))]
 
 
 @router.get("/{case_id}")
-def get_case(case_id: str):
+def get_case(case_id: str, request: Request):
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     return _public_manifest(manifest)
 
 
@@ -71,12 +76,15 @@ _PROFILE_KINDS = {
 def list_profiles(
     case_id: str,
     kind: str,
+    request: Request,
     by: str = Query("fail_max_10m"),
     limit: int = Query(20, ge=1, le=200),
 ):
     """Source addresses or accounts highest on one profile fact."""
-    if storage.load_manifest(case_id) is None:
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     if kind not in _PROFILE_KINDS:
         raise HTTPException(404, f"No {kind} profiles - kinds are {sorted(_PROFILE_KINDS)}")
     _, many, ranked = _PROFILE_KINDS[kind]
@@ -90,11 +98,13 @@ def list_profiles(
 
 # :path, so an account name with a "/" in it still reaches the route.
 @router.get("/{case_id}/profiles/{kind}/{value:path}")
-def get_profile(case_id: str, kind: str, value: str):
+def get_profile(case_id: str, kind: str, value: str, request: Request):
     """One source address's or account's behaviour profile - layer C facts,
     not a verdict."""
-    if storage.load_manifest(case_id) is None:
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     if kind not in _PROFILE_KINDS:
         raise HTTPException(404, f"No {kind} profiles - kinds are {sorted(_PROFILE_KINDS)}")
     try:
@@ -108,45 +118,59 @@ def get_profile(case_id: str, kind: str, value: str):
 
 def _raw_file(case_id: str):
     """The preserved original, whatever its extension (.csv, .log.gz, .zip)."""
-    found = sorted(storage.case_dir(case_id, "raw").glob(f"{case_id}.*"))
-    return found[0] if found else None
+    return storage.raw_file(case_id)
 
 
 @router.get("/{case_id}/attack-layer")
-def get_attack_layer(case_id: str):
+def get_attack_layer(case_id: str, request: Request):
     """The case's techniques as an ATT&CK Navigator layer (format 4.5),
     served as a download (services/report/attack_layer.py)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     # A failed case may still hold findings from an earlier run - including
     # one refused because its evidence changed (custody.py). Exporting those
     # would hand on findings the tool itself no longer stands behind.
     if manifest.get("status") != "ready":
         raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
-    from ..services.ingest import universal
     if universal.has_inferred(manifest):
         raise HTTPException(409, "Column mapping is inferred and not confirmed yet - confirm or reject before exporting")
+    layer = attack_layer.build(case_id, manifest)
+    activity_log.record(
+        "evidence_exported",
+        request.state.user["email"],
+        case_id=case_id,
+        company_id=manifest.get("company_id"),
+        format="attack_layer",
+    )
     return JSONResponse(
-        attack_layer.build(case_id, manifest),
+        layer,
         headers={"Content-Disposition": f'attachment; filename="{case_id}-attack-layer.json"'},
     )
 
 
 @router.get("/{case_id}/stix")
-def get_stix(case_id: str):
+def get_stix(case_id: str, request: Request):
     """The case as a STIX 2.1 bundle, served as a download
     (services/report/stix_export.py). Ready cases only, as the layer export."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     if manifest.get("status") != "ready":
         raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
-    from ..services.ingest import universal
     if universal.has_inferred(manifest):
         raise HTTPException(409, "Column mapping is inferred and not confirmed yet - confirm or reject before exporting")
     bundle = stix_export.build(case_id, manifest, case_views.findings_view(case_id, manifest),
                                case_views.created_at(case_id, manifest))
+    activity_log.record(
+        "evidence_exported",
+        request.state.user["email"],
+        case_id=case_id,
+        company_id=manifest.get("company_id"),
+        format="stix",
+    )
     return JSONResponse(
         bundle,
         headers={"Content-Disposition": f'attachment; filename="{case_id}-stix21.json"'},
@@ -154,31 +178,42 @@ def get_stix(case_id: str):
 
 
 @router.get("/{case_id}/veris")
-def get_veris(case_id: str):
+def get_veris(case_id: str, request: Request, preview: bool = False):
     """The case as a VERIS 1.4 incident record (services/report/veris.py), as a
-    download. 409 unless the case is ready and has high/critical findings."""
+    download. 409 unless the case is ready and has high/critical findings.
+    Pass `?preview=1` from the UI panel so passive previews do not pollute the
+    export audit log."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     if manifest.get("status") != "ready":
         raise HTTPException(409, f"The evidence is {manifest.get('status')}, not processed - nothing to export")
-    from ..services.ingest import universal
     if universal.has_inferred(manifest):
         raise HTTPException(409, "Column mapping is inferred and not confirmed yet - confirm or reject before exporting")
     record = veris.build(case_id, manifest, case_views.findings_view(case_id, manifest))
     if record is None:
         raise HTTPException(409, "No high or critical finding - there is no incident to classify")
-    return JSONResponse(
-        record, headers={"Content-Disposition": f'attachment; filename="{case_id}-veris.json"'})
+    if not preview:
+        activity_log.record(
+            "evidence_exported",
+            request.state.user["email"],
+            case_id=case_id,
+            company_id=manifest.get("company_id"),
+            format="veris",
+        )
+    headers = {} if preview else {"Content-Disposition": f'attachment; filename="{case_id}-veris.json"'}
+    return JSONResponse(record, headers=headers)
 
 
 @router.get("/{case_id}/custody")
-def get_custody(case_id: str):
+def get_custody(case_id: str, request: Request):
     """The evidence digest and the full chain-of-custody log, with the log's
     own hash chain checked on every read (custody.py)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     return case_views.custody_view(case_id, manifest)
 
 
@@ -226,13 +261,14 @@ async def delete_case(case_id: str, request: Request):
 
 
 @router.get("/{case_id}/ingest")
-def get_ingest(case_id: str):
+def get_ingest(case_id: str, request: Request):
     """What the Ingest step shows beyond custody (story 3): the investigation's
     question, each evidence item's provenance and the time settings its last
     run applied, a duplicate upload, and the reproducibility record."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     return case_views.ingest_view(case_id, manifest)
 
 
@@ -300,15 +336,17 @@ def reprocess(case_id: str, request: Request, body: dict = Body(default={})):
         if raw is None:
             raise HTTPException(409, "The preserved original file is missing")
         prev_status = manifest.get("status")
+        if prev_status != "queued":
+            storage.update_status(case_id, "queued")
         try:
             jobs.submit(case_id, raw, manifest["file_kind"])
         except jobs.JobActive as exc:
+            if prev_status and prev_status != "queued":
+                storage.update_status(case_id, prev_status)
             raise HTTPException(409, str(exc))
         reason = str(body.get("reason") or "").strip()[:500] or "analyst request"
         custody.record(case_id, "reprocess_requested", request.state.user["email"], reason=reason)
-        if prev_status != "queued":
-            storage.update_status(case_id, "queued")
-    return storage.load_manifest(case_id)
+    return _public_manifest(storage.load_manifest(case_id))
 
 
 @router.post("/{case_id}/ai-review")
@@ -336,16 +374,36 @@ def ai_review_again(case_id: str, request: Request):
 async def merge_cases_route(request: Request, body: dict = Body(...)):
     """Concatenate several already-ingested line-log cases into one new case
     and run the normal pipeline over it (rules in services/ingest/merge.py)."""
-    _authorize(request, authz.MERGE)
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Request body must be a JSON object")
+    raw_company_id = body.get("company_id")
+    if raw_company_id is not None and not isinstance(raw_company_id, str):
+        raise HTTPException(400, "company_id must be a string")
+    raw_case_ids = body.get("case_ids")
+    if raw_case_ids is not None:
+        if not isinstance(raw_case_ids, list) or not all(isinstance(c, str) for c in raw_case_ids):
+            raise HTTPException(400, "case_ids must be a list of case ID strings")
+    checked_companies: set[str | None] = set()
+    if raw_company_id:
+        checked_companies.add(raw_company_id)
+    if raw_case_ids:
+        for cid in raw_case_ids:
+            m = storage.load_manifest(cid)
+            if m is not None:
+                checked_companies.add(m.get("company_id"))
+    if not checked_companies:
+        _authorize(request, authz.MERGE)
+    else:
+        for co_id in checked_companies:
+            _authorize(request, authz.MERGE, co_id)
     try:
-        return await merge.merge_cases(body, request.state.user["email"])
+        return _public_manifest(await merge.merge_cases(body, request.state.user["email"]))
     except merge.MergeRefused as exc:
         raise HTTPException(exc.status, exc.message)
 
 
-
-
 _EVENT_FACTS: "OrderedDict[tuple, object]" = OrderedDict()
+_EVENT_FACTS_LOCK = threading.Lock()
 _EVENT_FACTS_MAX = 256
 
 
@@ -357,22 +415,26 @@ def _cached(case_id: str, what: tuple, compute):
     except OSError:
         return compute()
     key = (case_id, st.st_mtime_ns, st.st_size, *what)
-    if key in _EVENT_FACTS:
-        _EVENT_FACTS.move_to_end(key)
-        return _EVENT_FACTS[key]
+    with _EVENT_FACTS_LOCK:
+        if key in _EVENT_FACTS:
+            _EVENT_FACTS.move_to_end(key)
+            return _EVENT_FACTS[key]
     value = compute()
-    _EVENT_FACTS[key] = value
-    while len(_EVENT_FACTS) > _EVENT_FACTS_MAX:
-        _EVENT_FACTS.popitem(last=False)
+    with _EVENT_FACTS_LOCK:
+        _EVENT_FACTS[key] = value
+        _EVENT_FACTS.move_to_end(key)
+        while len(_EVENT_FACTS) > _EVENT_FACTS_MAX:
+            _EVENT_FACTS.popitem(last=False)
     return value
 
 
 @router.get("/{case_id}/events")
 def get_case_events(
     case_id: str,
+    request: Request,
     only_flagged: bool = True,
     limit: int = Query(100, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=500_000),
     # "time" for the Timeline step (event time, then row); "row" is file order -
     # for the flagged lines, most severe first.
     order: str = Query("row", pattern="^(row|time)$"),
@@ -384,6 +446,7 @@ def get_case_events(
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     try:
         lo, hi = window.window(since, until)
     except ValueError as exc:
@@ -424,9 +487,10 @@ def get_case_events(
 @router.get("/{case_id}/findings/events")
 async def get_finding_events(
     case_id: str,
+    request: Request,
     key: str = Query(..., max_length=300, description="finding_key: rid|srcip|username"),
     limit: int = Query(100, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=500_000),
 ):
     """The events behind one finding, each with the file it came from: how a
     finding is traced back to its source (FR-4.1). Not the finding's own rows
@@ -434,6 +498,7 @@ async def get_finding_events(
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     # A case refused for integrity still lists its findings, so their events
     # must open too - that is how an analyst checks them against the evidence.
     if manifest.get("status") != "ready" and not case_views.integrity_refused(manifest):
@@ -447,12 +512,13 @@ async def get_finding_events(
 
 
 @router.get("/{case_id}/findings")
-def get_case_findings(case_id: str):
+def get_case_findings(case_id: str, request: Request):
     """Findings collapsed to the unit an analyst actually reviews, each with
     a computed confidence and its current review status."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
 
     findings = case_views.findings_view(case_id, manifest)
     counts = review.summary(case_id, [f["key"] for f in findings])
@@ -476,7 +542,7 @@ def get_case_findings(case_id: str):
         "ready_for_report": (
             counts.get(review.UNREVIEWED, 0) == 0
             and bool(findings)
-            and not __import__("app.services.ingest.universal", fromlist=["has_inferred"]).has_inferred(manifest)
+            and not universal.has_inferred(manifest)
         ),
         "reason_codes": review.REASON_CODES,
         # The Attack timeline's stages: ATT&CK's Enterprise tactics, in its order.
@@ -489,24 +555,26 @@ def get_case_findings(case_id: str):
 
 
 @router.get("/{case_id}/flow")
-def get_case_flow(case_id: str):
+def get_case_flow(case_id: str, request: Request):
     """The case as six steps and where it stands on each (case_flow.py).
     A plain `def`: it reads the case DuckDB and several logs, so FastAPI runs
     it in its threadpool rather than on the event loop."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     return case_flow.build(case_id, manifest)
 
 
 @router.get("/{case_id}/graph")
-def get_case_graph(case_id: str):
+def get_case_graph(case_id: str, request: Request):
     """The attack graph and the risk ranking of the confirmed groups, in SQL -
     no AI involved (gotcha #10). Empty, with
     `undecided`, while a suggestion is not decided (case_views.attack_path)."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     if not case_views.holds_findings(manifest):
         raise HTTPException(409, f"The evidence is not processed yet (status: {manifest.get('status')})")
     return case_views.attack_path(case_id)
@@ -515,6 +583,7 @@ def get_case_graph(case_id: str):
 @router.get("/{case_id}/graph/edge")
 async def get_case_graph_edge(
     case_id: str,
+    request: Request,
     src: str = Query(..., min_length=1, max_length=300, description="the edge's `from`, as /graph names it"),
     dst: str = Query(..., min_length=1, max_length=300, description="the edge's `to`, as /graph names it"),
 ):
@@ -524,6 +593,7 @@ async def get_case_graph_edge(
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     if not case_views.holds_findings(manifest):
         raise HTTPException(409, f"The evidence is not processed yet (status: {manifest.get('status')})")
     return await asyncio.to_thread(case_views.edge_story, case_id, src, dst)
@@ -719,8 +789,10 @@ def record_event_review(case_id: str, request: Request, body: dict = Body(...)):
 
 
 @router.get("/{case_id}/review-log")
-def get_review_log(case_id: str):
+def get_review_log(case_id: str, request: Request):
     """The full decision history for this case, oldest first (audit trail)."""
-    if storage.load_manifest(case_id) is None:
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
         raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.READ, manifest.get("company_id"))
     return {"case_id": case_id, "entries": review.log(case_id), "chain": review.verify(case_id)}

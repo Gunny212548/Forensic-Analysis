@@ -260,7 +260,7 @@ def main() -> int:
         else:
             check((auth_dir / "users.json").is_file(), "users.json created cleanly on Windows")
 
-        client = TestClient(app)
+        client = TestClient(app, client=("127.0.0.1", 50000))
         for doc_path in ("/docs", "/openapi.json", "/redoc"):
             r = client.get(doc_path)
             check(r.status_code == 401, f"unauthenticated GET {doc_path} refused with 401 ({r.status_code})")

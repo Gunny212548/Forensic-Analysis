@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CHUNK = 1024 * 1024
+MAX_ZIP_MEMBERS = 2000  # guard against zip-directory floods (manifest/temp-file DoS)
 
 # Extensions a log member may have. Anything else in a zip (a PDF with the
 # ticket, a screenshot, a nested zip) is skipped and listed, not decoded as
@@ -113,7 +114,12 @@ def plan_zip(path: Path) -> tuple[list[Member], list[dict]]:
     Reads the central directory only."""
     members, skipped = [], []
     with zipfile.ZipFile(path) as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_MEMBERS:
+            raise zipfile.BadZipFile(
+                f"zip archive has too many entries ({len(infos)}; limit is {MAX_ZIP_MEMBERS})"
+            )
+        for info in infos:
             name = info.filename
             base = name.rsplit("/", 1)[-1]
             if info.is_dir():

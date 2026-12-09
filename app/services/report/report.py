@@ -329,7 +329,7 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
                                "techniques": ", ".join(d.get("techniques") or f.get("mitre") or []) or "-"}
 
     # Limitations (ACPO 6.3, 6.5.3) and what better logging would have shown
-    limitations, logging = [], []
+    limitations, logging_recs = [], []
     for m in cases:
         for s in m.get("skipped_members") or []:
             name = s.get("name") if isinstance(s, dict) else s
@@ -350,7 +350,7 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
                 if a.get("status") == "n/a":
                     area, why = report_th.area(a.get("name") or ""), report_th.not_applicable(a.get("reason"))
                     limitations.append(f"{prod.get('name')} - {area}: ไม่มีกฎตรวจจับ เพราะ{why}")
-                    logging.append(f"{prod.get('name')} - {area}: {why}")
+                    logging_recs.append(f"{prod.get('name')} - {area}: {why}")
     limitations.append("รุ่นของโปรแกรมวิเคราะห์ยังไม่ถูกบันทึกในห่วงโซ่การครอบครอง จึงระบุได้เฉพาะรุ่นของกฎ SigmaHQ "
                        "และโมเดล AI")
     limitations.append("ยังไม่มีการบันทึกสมมติฐานทางเลือกและช่วงที่ไม่มีหลักฐานระหว่างขั้นการโจมตีในระบบ "
@@ -388,7 +388,7 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
         "evidence_count": str(len(evidence)), "case_count": str(len(cases)), "evidence": evidence,
         "standards": standards, "tools": tools, "attack_timeline": timeline, "edges": edges,
         "confirmed": confirmed, "rejected": rejected, "limitations": limitations,
-        "recommendations": recommendations, "logging_improvements": list(dict.fromkeys(logging)),
+        "recommendations": recommendations, "logging_improvements": list(dict.fromkeys(logging_recs)),
         "rules": list(rules.values()), "decisions": decisions,
     }
 

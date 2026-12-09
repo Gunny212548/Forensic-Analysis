@@ -26,13 +26,7 @@ class ActionError(Exception):
 
 
 def _raw_file(case_id: str) -> Path | None:
-    raw_dir = storage.case_dir(case_id, "raw")
-    if not raw_dir.is_dir():
-        return None
-    for p in sorted(raw_dir.iterdir()):
-        if p.is_file():
-            return p
-    return None
+    return storage.raw_file(case_id)
 
 
 def _find_target_mapping(manifest: dict, member: str | None) -> tuple[dict, int | None]:
@@ -164,7 +158,7 @@ def confirm(
                 from ..ai import triage
                 triage.enqueue(case_id)
 
-    return {"profile": saved, "manifest": updated, "reprocessed": False}
+    return {"profile": saved, "manifest": storage.public_manifest(updated), "reprocessed": False}
 
 
 def correct(
@@ -238,13 +232,17 @@ def correct(
             from . import pipeline
             pipeline.process_case(case_id, raw, manifest["file_kind"])
         else:
+            prev_status = manifest.get("status")
+            if prev_status != "queued":
+                storage.update_status(case_id, "queued")
             try:
                 jobs.submit(case_id, raw, manifest["file_kind"])
             except jobs.JobActive as exc:
+                if prev_status and prev_status != "queued":
+                    storage.update_status(case_id, prev_status)
                 raise ActionError(409, str(exc))
-            storage.update_status(case_id, "queued")
 
-    return {"profile": saved, "dry_run": dry, "manifest": storage.load_manifest(case_id), "reprocessed": True}
+    return {"profile": saved, "dry_run": dry, "manifest": storage.public_manifest(storage.load_manifest(case_id)), "reprocessed": True}
 
 
 def reject(
@@ -302,7 +300,7 @@ def reject(
                 custom_profile_id=None,
             )
             custody.record(case_id, "mapping_rejected", actor, reason=reason[:200])
-            return {"manifest": storage.load_manifest(case_id), "reprocessed": False}
+            return {"manifest": storage.public_manifest(storage.load_manifest(case_id)), "reprocessed": False}
 
         # Zip case: mark member rejected and re-process archive without that member.
         raw = _raw_file(case_id)
@@ -317,12 +315,16 @@ def reject(
             from . import pipeline
             pipeline.process_case(case_id, raw, manifest["file_kind"])
         else:
+            prev_status = manifest.get("status")
+            if prev_status != "queued":
+                storage.update_status(case_id, "queued")
             try:
                 jobs.submit(case_id, raw, manifest["file_kind"])
             except jobs.JobActive as exc:
+                if prev_status and prev_status != "queued":
+                    storage.update_status(case_id, prev_status)
                 raise ActionError(409, str(exc))
-            storage.update_status(case_id, "queued")
-        return {"manifest": storage.load_manifest(case_id), "reprocessed": True}
+        return {"manifest": storage.public_manifest(storage.load_manifest(case_id)), "reprocessed": True}
 
 
 def apply_existing(

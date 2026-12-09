@@ -69,7 +69,7 @@ def _deterministic_draft(lines: list[str]) -> dict:
             obj = json.loads("\n".join(lines)) if first.startswith("[") else json.loads(first)
             sample_obj = obj[0] if isinstance(obj, list) and obj else obj
             if isinstance(sample_obj, dict):
-                keys = list(custom_profiles._flatten(sample_obj).keys())
+                keys = list(parsers.flatten(sample_obj).keys())
         except Exception:
             pass
         if keys:

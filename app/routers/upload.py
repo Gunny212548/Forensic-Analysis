@@ -8,15 +8,15 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from .. import config
 from ..services.access import authz
 from ..services.ingest import archive
-from ..services.store import custody, jobs, storage
+from ..services.store import activity_log, custody, jobs, storage
 
 router = APIRouter(prefix="/api", tags=["upload"])
 
 
-def _authorize(user: dict, action: str) -> None:
+def _authorize(user: dict, action: str, company_id: str | None = None) -> None:
     """Ask the authz seam (services/access/authz.py); a refusal is a 403."""
     try:
-        authz.require(user, action)
+        authz.require(user, action, company_id)
     except authz.Forbidden as exc:
         raise HTTPException(403, str(exc))
 
@@ -89,6 +89,7 @@ def upload_log(
     # one is refused here and not only greyed out in the UI - the API is also
     # called by scripts (tests/check_parity.py).
     if company_id:
+        _authorize(user, authz.UPLOAD, company_id)
         company = storage.load_company(company_id)
         if company is None:
             raise HTTPException(404, "Company not found")
@@ -100,8 +101,16 @@ def upload_log(
             if company is None:
                 _authorize(user, authz.CUSTOMERS)  # a new customer is a manager's (IAI-14)
                 company = storage.create_company(company_name.strip())
+                activity_log.record(
+                    "company_created",
+                    user["email"],
+                    company_id=company["company_id"],
+                    company_name=company["name"],
+                )
     else:
         raise HTTPException(400, "A customer is required - every evidence item belongs to exactly one customer")
+
+    _authorize(user, authz.UPLOAD, company["company_id"])
 
     # Every new case is in a project - one investigation of the customer
     # (docs/specs/projects.md P1) - refused here as the customer is, because scripts
@@ -116,8 +125,15 @@ def upload_log(
         with storage.CREATE_LOCK:
             project = storage.find_project_by_name(company["company_id"], project_name)
             if project is None:
-                _authorize(user, authz.CUSTOMERS)  # so is a new project
+                _authorize(user, authz.CUSTOMERS, company["company_id"])  # so is a new project
                 project = storage.create_project(company["company_id"], project_name, user["email"])
+                activity_log.record(
+                    "project_created",
+                    user["email"],
+                    company_id=company["company_id"],
+                    project_id=project["project_id"],
+                    project_name=project["name"],
+                )
     # Check closed status and create the case atomically under PROJECT_LOCK so an upload
     # cannot race with projects.close() (Q111).
     with storage.PROJECT_LOCK:
@@ -183,6 +199,9 @@ def upload_log(
     except HTTPException:
         discard()
         raise
+    except Exception:
+        discard()
+        raise
 
     if size == 0:
         discard()
@@ -205,6 +224,13 @@ def upload_log(
             raise too_large
         extra = {"members": [{"name": m.name, "kind": m.kind, "bytes": m.size} for m in members],
                  "skipped_members": skipped}
+
+    # Enforce FR-2.2 disk capacity factor on actual/uncompressed size too (covers
+    # chunked uploads without Content-Length and inflated .gz / .zip archives).
+    cap_err = capacity_problem(uncompressed)
+    if cap_err is not None:
+        discard()
+        raise HTTPException(cap_err[0], cap_err[1])
 
     # Who handed the evidence over, from where, and its digest - recorded
     # before anything reads it (RFC 3227 chain of custody).

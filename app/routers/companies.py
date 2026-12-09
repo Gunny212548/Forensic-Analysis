@@ -5,18 +5,26 @@ from pydantic import BaseModel
 
 from ..services.access import authz
 from ..services.case import case_flow, customer_delete, overview, projects, task_views, tracking, window
-from ..services.store import storage
+from ..services.store import activity_log, storage
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
 # Every customer's projects at once - the Tasks page (2026-11-23: a project is a "task" on screen).
 tasks_router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 
+def _require_read(request: Request, company_id: str) -> None:
+    try:
+        authz.require(request.state.user, authz.READ, company_id)
+    except authz.Forbidden as exc:
+        raise HTTPException(403, str(exc))
+
+
 @tasks_router.get("")
-def list_all_projects():
+def list_all_projects(request: Request):
     """Every customer's projects with what each holds and its customer's name, Open first,
     then the latest activity (projects.summary_all). Sync: it reads case DuckDBs (cached)."""
-    return projects.summary_all()
+    user = request.state.user
+    return [r for r in projects.summary_all() if authz.can(user, authz.READ, r.get("company_id"))]
 
 
 class CompanyIn(BaseModel):
@@ -24,16 +32,25 @@ class CompanyIn(BaseModel):
 
 
 @router.get("")
-def list_companies():
-    return storage.list_companies()
+def list_companies(request: Request):
+    user = request.state.user
+    return [c for c in storage.list_companies() if authz.can(user, authz.READ, c.get("company_id"))]
 
 
 # The Customers page (FR-6.1). Separate from the plain list above because it
 # opens case DuckDBs, and the upload form only needs names. Sync on purpose,
 # like /api/overview: FastAPI runs a plain `def` in its threadpool.
 @router.get("/summary")
-def company_summary():
-    return overview.customers()
+def company_summary(request: Request):
+    user = request.state.user
+    data = overview.customers()
+    visible = [c for c in data["customers"] if authz.can(user, authz.READ, c.get("company_id"))]
+    return {
+        **data,
+        "customers": visible,
+        "total_cases": sum(c.get("cases", 0) for c in visible),
+        "accounts": sum(1 for c in visible if c.get("company_id")),
+    }
 
 
 @router.post("")
@@ -41,6 +58,10 @@ def create_company(payload: CompanyIn, request: Request):
     name = payload.name.strip()
     if not name:
         raise HTTPException(400, "Company name is required")
+    try:
+        authz.require(request.state.user, authz.CUSTOMERS)  # a new customer is a manager's (IAI-14)
+    except authz.Forbidden as exc:
+        raise HTTPException(403, str(exc))
     # Idempotent by name (case-insensitive) so re-submitting the same
     # company from the upload form's inline "add new" doesn't fork it.
     # Found and made under one lock: in the thread pool two submits of one name would otherwise
@@ -48,12 +69,16 @@ def create_company(payload: CompanyIn, request: Request):
     with storage.CREATE_LOCK:
         existing = storage.find_company_by_name(name)
         if existing:
+            _require_read(request, existing["company_id"])
             return existing
-        try:
-            authz.require(request.state.user, authz.CUSTOMERS)  # a new customer is a manager's (IAI-14)
-        except authz.Forbidden as exc:
-            raise HTTPException(403, str(exc))
-        return storage.create_company(name)
+        company = storage.create_company(name)
+        activity_log.record(
+            "company_created",
+            request.state.user["email"],
+            company_id=company["company_id"],
+            company_name=company["name"],
+        )
+        return company
 
 
 def _may_delete(request: Request, company_id: str) -> None:
@@ -92,7 +117,8 @@ async def delete_company(company_id: str, request: Request):
 # Each project with its status and what its cases hold (docs/specs/projects.md P1), Open
 # first. Sync: it reads case DuckDBs (cached, overview._case_facts).
 @router.get("/{company_id}/projects")
-def list_projects(company_id: str):
+def list_projects(company_id: str, request: Request):
+    _require_read(request, company_id)
     if storage.load_company(company_id) is None:
         raise HTTPException(404, "Company not found")
     return projects.summary(company_id)
@@ -146,18 +172,24 @@ class MoveIn(BaseModel):
 async def move_case(company_id: str, project_id: str, payload: MoveIn, request: Request):
     """Move one of the customer's cases into this project (P3): manager and admin; never
     across customers, into or out of a Closed project, or while the case is processed."""
+    try:
+        authz.require(request.state.user, authz.CUSTOMERS, company_id)
+    except authz.Forbidden as exc:
+        raise HTTPException(403, str(exc))
     manifest = storage.load_manifest(payload.case_id) if storage.valid_case_id(payload.case_id) else None
     if manifest is None or manifest.get("company_id") != company_id:
         raise HTTPException(404, "Evidence not found for this customer")
-    return await _project_change(request, authz.CUSTOMERS, company_id, projects.move_case,
-                                 payload.case_id, project_id)
+    moved = await _project_change(request, authz.CUSTOMERS, company_id, projects.move_case,
+                                  payload.case_id, project_id)
+    return storage.public_manifest(moved)
 
 
 # The whole investigation (P4), read-only for every role: the confirmed groups of every
 # case in time order, and the cases' attack graphs and risk ranking joined. Sync: they
 # read case DuckDBs.
 @router.get("/{company_id}/projects/{project_id}/timeline")
-def project_timeline(company_id: str, project_id: str):
+def project_timeline(company_id: str, project_id: str, request: Request):
+    _require_read(request, company_id)
     try:
         return projects.timeline(company_id, project_id)
     except LookupError:
@@ -165,7 +197,8 @@ def project_timeline(company_id: str, project_id: str):
 
 
 @router.get("/{company_id}/projects/{project_id}/graph")
-def project_graph(company_id: str, project_id: str):
+def project_graph(company_id: str, project_id: str, request: Request):
+    _require_read(request, company_id)
     try:
         return projects.graph(company_id, project_id)
     except LookupError:
@@ -175,8 +208,9 @@ def project_graph(company_id: str, project_id: str):
 # The task page (docs/specs/task_flow.md): every case of the task read as one. Read-only for every
 # role; decisions are still sent to each case (POST /api/cases/{id}/review). Sync: case DuckDBs.
 @router.get("/{company_id}/projects/{project_id}/flow")
-def task_flow(company_id: str, project_id: str):
+def task_flow(company_id: str, project_id: str, request: Request):
     """The task's six steps and where it stands on each, over every case (case_flow.build_task)."""
+    _require_read(request, company_id)
     try:
         return case_flow.build_task(company_id, project_id)
     except LookupError:
@@ -184,8 +218,9 @@ def task_flow(company_id: str, project_id: str):
 
 
 @router.get("/{company_id}/projects/{project_id}/findings")
-def task_findings(company_id: str, project_id: str):
+def task_findings(company_id: str, project_id: str, request: Request):
     """Every suggestion of every case of the task, each naming its case (task_views.findings)."""
+    _require_read(request, company_id)
     try:
         return task_views.findings(company_id, project_id)
     except LookupError:
@@ -196,6 +231,7 @@ def task_findings(company_id: str, project_id: str):
 def task_events(
     company_id: str,
     project_id: str,
+    request: Request,
     only_flagged: bool = False,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0, le=500_000),
@@ -204,6 +240,7 @@ def task_events(
 ):
     """The task's Timeline: the events of every case in event time, each naming its case and
     file (task_views.events). `since` / `until` as on a case's /events, GMT+7."""
+    _require_read(request, company_id)
     try:
         lo, hi = window.window(since, until)
     except ValueError as exc:
@@ -215,12 +252,13 @@ def task_events(
 
 
 @router.post("/{company_id}/projects/{project_id}/leads")
-def task_leads(company_id: str, project_id: str, body: dict = Body(...)):
+def task_leads(company_id: str, project_id: str, request: Request, body: dict = Body(...)):
     """The leads from a starting point - what happened next (`direction` forward) or how it got
     there (backward) - over every case of the task (tracking.task_leads, docs/specs/attack_tracking.md).
     `start`: {case_id, key} for an accepted suggestion, or {events: [{case_id, row_id}]} for Timeline
     rows or a confirmed lead; `side` "peer" follows a lead from where it went. A read: POST only
     because a lead's events do not fit in a query string."""
+    _require_read(request, company_id)
     start = body.get("start")
     direction = body.get("direction") or "forward"
     side = body.get("side") or "all"
@@ -247,9 +285,10 @@ def task_leads(company_id: str, project_id: str, body: dict = Body(...)):
 
 
 @router.post("/{company_id}/projects/{project_id}/leads/events")
-def task_lead_events(company_id: str, project_id: str, body: dict = Body(...)):
+def task_lead_events(company_id: str, project_id: str, request: Request, body: dict = Body(...)):
     """A page of a lead's events, described as the Timeline shows them, each with the analyst's
     decision (tracking.describe_events): {events: [{case_id, row_id}]}, at most 200 at once."""
+    _require_read(request, company_id)
     events = body.get("events")
     if (not isinstance(events, list) or not 0 < len(events) <= 200
             or not all(isinstance(e, dict) and isinstance(e.get("case_id"), str)
@@ -266,10 +305,12 @@ def task_lead_events(company_id: str, project_id: str, body: dict = Body(...)):
 def task_graph_edge(
     company_id: str,
     project_id: str,
+    request: Request,
     src: str = Query(..., min_length=1, max_length=300),
     dst: str = Query(..., min_length=1, max_length=300),
 ):
     """What happened on one edge of the task's attack path, over every case (task_views.edge_story)."""
+    _require_read(request, company_id)
     try:
         return task_views.edge_story(company_id, project_id, src, dst)
     except LookupError:
