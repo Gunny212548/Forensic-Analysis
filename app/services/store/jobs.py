@@ -126,12 +126,21 @@ def _read(case_id: str) -> dict | None:
     return _read_path(_job_path(case_id, create=False))
 
 
+_failed_cache: dict = {"at": 0.0, "data_dir": None, "count": 0}
+_FAILED_CACHE_TTL = 10.0
+
+
 def _finish(case_id: str) -> None:
     with _guard:
-        try:
-            _job_path(case_id, create=False).unlink(missing_ok=True)
-        except OSError:
-            log.exception("could not remove the job file of %s", case_id)
+        keep_for_recovery = False
+        if _stopping:
+            m = storage.load_manifest(case_id)
+            keep_for_recovery = m is not None and m.get("status") in ("queued", "processing")
+        if not keep_for_recovery:
+            try:
+                _job_path(case_id, create=False).unlink(missing_ok=True)
+            except OSError:
+                log.exception("could not remove the job file of %s", case_id)
         _queued.discard(case_id)
         _running.discard(case_id)
 
@@ -245,6 +254,9 @@ def _work() -> None:
             _enter(bool(job.get("suspect")))
             try:
                 with _guard:
+                    if _stopping:
+                        _queued.discard(case_id)
+                        continue
                     _running.add(case_id)
                     job["attempts"] = job.get("attempts", 0) + 1
                     job["running"] = True
@@ -290,6 +302,9 @@ def _subprocess_env() -> dict[str, str]:
 def _subprocess_runner(case_id: str, path: Path, kind: str) -> None:
     """Run pipeline.process_case in an isolated worker subprocess so an OOM kill
     or native crash cannot bring down the FastAPI API process."""
+    with _guard:
+        if _stopping:
+            return
     repo_root = str(Path(__file__).resolve().parents[3])
     cmd = [sys.executable, "-m", "app.services.ingest.worker", case_id, str(path), kind]
     proc = subprocess.Popen(
@@ -301,7 +316,22 @@ def _subprocess_runner(case_id: str, path: Path, kind: str) -> None:
         text=True,
     )
     with _guard:
-        _children[case_id] = proc
+        if _stopping:
+            terminate_now = True
+        else:
+            terminate_now = False
+            _children[case_id] = proc
+    if terminate_now:
+        try:
+            proc.terminate()
+            proc.wait(timeout=2.0)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return
     try:
         try:
             _out, err = proc.communicate(timeout=config.JOB_SUBPROCESS_TIMEOUT)
@@ -333,18 +363,20 @@ def _subprocess_runner(case_id: str, path: Path, kind: str) -> None:
             )
         return
 
-    # Parent FastAPI owns the long-lived background AI triage thread.
-    manifest = storage.load_manifest(case_id) or {}
-    if manifest.get("status") == "ready":
-        from ..ai import triage
-        from ..ingest import universal
-        flagged = manifest.get("flagged_count") or 0
-        has_inf = universal.has_inferred(manifest)
-        if flagged and not has_inf:
-            triage.enqueue(case_id)
-        else:
-            triage.path(case_id).unlink(missing_ok=True)
-            storage.update_case(case_id, ai_review=None)
+    # Parent FastAPI owns the long-lived background AI triage thread; serialize with
+    # case_lock so a concurrent delete cannot race triage enqueue after ready.
+    with storage.case_lock(case_id):
+        manifest = storage.load_manifest(case_id)
+        if manifest is not None and manifest.get("status") == "ready":
+            from ..ai import triage
+            from ..ingest import universal
+            flagged = manifest.get("flagged_count") or 0
+            has_inf = universal.has_inferred(manifest)
+            if flagged and not has_inf:
+                triage.enqueue(case_id)
+            else:
+                triage.path(case_id).unlink(missing_ok=True)
+                storage.update_case(case_id, ai_review=None)
 
 
 def _default_runner(case_id: str, path: Path, kind: str) -> None:
@@ -357,10 +389,11 @@ def _default_runner(case_id: str, path: Path, kind: str) -> None:
 
 # ------------------------------------------------------------ restart / stop
 
-def stop() -> None:
+def stop(wait_timeout: float = 5.0) -> None:
     """The app is shutting down on purpose (deploy, reboot). Jobs still running
     give their attempt back, so only an unannounced stop counts against a file,
-    and no worker starts anything new."""
+    and no worker starts anything new. Terminates active worker subprocesses
+    and escalates to kill if they do not exit within `wait_timeout`."""
     global _stopping, _recovered
     with _guard:
         _stopping = True
@@ -372,11 +405,59 @@ def stop() -> None:
                 job["running"] = False
                 job["stopped_at"] = _now()
                 _write(case_id, job)
-        for proc in list(_children.values()):
+        children = list(_children.values())
+    for proc in children:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    if children:
+        deadline = time.monotonic() + max(0.1, wait_timeout)
+        for proc in children:
+            rem = max(0.05, deadline - time.monotonic())
             try:
-                proc.terminate()
-            except OSError:
-                pass
+                proc.wait(timeout=rem)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+
+def workers_alive() -> bool:
+    """True when either workers have not been started yet (e.g. migration mode) or at least one is alive."""
+    with _guard:
+        if not _workers:
+            return not _recovered
+        return any(t.is_alive() for t in _workers)
+
+
+def stats() -> dict:
+    """Current job queue/worker counts and failed case count for `/api/metrics`."""
+    now = time.monotonic()
+    data_dir = str(config.DATA_DIR)
+    with _guard:
+        running = len(_running)
+        queued = max(0, len(_queued) - running)
+        alive = (not _recovered) if not _workers else any(t.is_alive() for t in _workers)
+        cached_ok = (
+            _failed_cache["data_dir"] == data_dir
+            and (now - _failed_cache["at"]) < _FAILED_CACHE_TTL
+        )
+        failed_cases = _failed_cache["count"]
+    if not cached_ok:
+        failed_cases = sum(1 for m in storage.list_manifests() if m.get("status") == "failed")
+        with _guard:
+            _failed_cache["at"] = time.monotonic()
+            _failed_cache["data_dir"] = data_dir
+            _failed_cache["count"] = failed_cases
+    return {
+        "queued": queued,
+        "running": running,
+        "failed_cases": failed_cases,
+        "workers_alive": alive,
+    }
 
 
 def recover() -> dict:

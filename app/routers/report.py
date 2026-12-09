@@ -12,16 +12,16 @@ from fastapi.responses import FileResponse
 
 from ..services.access import authz
 from ..services.report import report, report_skeleton
-from ..services.store import storage
+from ..services.store import activity_log, storage
 
 router = APIRouter(tags=["report"])
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
-def _require(request: Request, action: str) -> dict:
+def _require(request: Request, action: str, company_id: str | None = None) -> dict:
     try:
-        authz.require(request.state.user, action)
+        authz.require(request.state.user, action, company_id)
     except authz.Forbidden as exc:
         raise HTTPException(403, str(exc))
     return request.state.user
@@ -79,14 +79,16 @@ def skeleton_download(sha256: str, request: Request):
 
 # ---------------------------------------------------------------- every report
 @router.get("/api/reports")
-def reports_all():
+def reports_all(request: Request):
     """The Reports page: every draft and final of every project, newest first (`data:read`)."""
-    return {"files": report.all_files()}
+    user = request.state.user
+    return {"files": [f for f in report.all_files() if authz.can(user, authz.READ, f.get("company_id"))]}
 
 
 # ---------------------------------------------------------------- a project's report
 @router.get("/api/companies/{company_id}/projects/{project_id}/report")
-def report_listing(company_id: str, project_id: str):
+def report_listing(company_id: str, project_id: str, request: Request):
+    _require(request, authz.READ, company_id)
     _project(company_id, project_id)
     return report.listing(company_id, project_id)
 
@@ -97,7 +99,7 @@ async def report_draft(company_id: str, project_id: str, request: Request,
                        approver_name: str = Form(""), approver_position: str = Form(""),
                        coordinator_name: str = Form(""), coordinator_position: str = Form(""),
                        png: UploadFile | None = File(None), svg: UploadFile | None = File(None)):
-    user = _require(request, authz.ANALYZE)
+    user = _require(request, authz.ANALYZE, company_id)
     _project(company_id, project_id)
     png_bytes = await _read(png, report.IMAGE_MAX, "attack path picture")
     svg_bytes = await _read(svg, report.IMAGE_MAX, "attack path drawing")
@@ -117,7 +119,7 @@ async def report_draft(company_id: str, project_id: str, request: Request,
 @router.post("/api/companies/{company_id}/projects/{project_id}/report/final")
 async def report_final(company_id: str, project_id: str, request: Request,
                        version: str = Form(...), file: UploadFile = File(...)):
-    user = _require(request, authz.ANALYZE)
+    user = _require(request, authz.ANALYZE, company_id)
     _project(company_id, project_id)
     data = await _read(file, report.FINAL_MAX, "final") or b""
     try:
@@ -128,7 +130,8 @@ async def report_final(company_id: str, project_id: str, request: Request,
 
 
 @router.get("/api/companies/{company_id}/projects/{project_id}/report/files/{name}")
-def report_file(company_id: str, project_id: str, name: str):
+def report_file(company_id: str, project_id: str, name: str, request: Request):
+    user = _require(request, authz.READ, company_id)
     _project(company_id, project_id)
     try:
         path = report.file_path(company_id, project_id, name)
@@ -137,5 +140,12 @@ def report_file(company_id: str, project_id: str, name: str):
     known = {e.get("file") for e in report.drafts(company_id, project_id) + report.finals(company_id, project_id)}
     if name not in known or not path.exists():
         raise HTTPException(404, "Report file not found")
+    activity_log.record(
+        "report_downloaded",
+        user["email"],
+        company_id=company_id,
+        project_id=project_id,
+        file=name,
+    )
     media = "application/pdf" if name.endswith(".pdf") else DOCX
     return FileResponse(path, media_type=media, filename=name)

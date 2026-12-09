@@ -172,6 +172,33 @@ async def _chat(client, payload: dict, auto_retry_max_wait: float = AUTO_RETRY_M
     return body
 
 
+async def _post_limited(client, url: str, *, headers: dict, json_body: dict) -> tuple[int, dict, bytes]:
+    """POST and stream-read up to `llm_settings.MAX_RESPONSE_BYTES` to guard against oversized replies."""
+    if hasattr(client, "stream"):
+        async with client.stream("POST", url, headers=headers, json=json_body) as resp:
+            try:
+                raw = await llm_settings.read_response_limited(resp)
+            except llm_settings.EndpointError as exc:
+                raise AnalysisError(str(exc)) from exc
+            return resp.status_code, dict(resp.headers), raw
+    resp = await client.post(url, headers=headers, json=json_body)
+    raw = resp.content
+    if len(raw) > llm_settings.MAX_RESPONSE_BYTES:
+        raise AnalysisError(f"endpoint response exceeds {llm_settings.MAX_RESPONSE_BYTES // (1024 * 1024)} MB limit")
+    return resp.status_code, dict(resp.headers), raw
+
+
+def _retry_after_from(headers: dict, text: str) -> float | None:
+    header = headers.get("retry-after") or headers.get("Retry-After")
+    if header:
+        try:
+            return float(header)
+        except ValueError:
+            pass
+    match = re.search(r"try again in ([0-9.]+)s", text)
+    return float(match.group(1)) if match else None
+
+
 async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> dict:
     """One chat completion, with the per-minute-budget handling that every
     call in this module shares.
@@ -187,6 +214,10 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
     background job sleeps it off.
     """
     url = llm_settings.chat_url(s)
+    try:
+        llm_settings.validate_connect_url(url)
+    except llm_settings.EndpointError as exc:
+        raise AnalysisError(str(exc)) from exc
     # The model is the one in use now, whatever the caller wrote (triage.py / report_summary.py
     # record llm.model() beside what it wrote).
     payload = {**payload, "model": s["model"]}
@@ -194,10 +225,14 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
     if s["kind"] == "ollama":
         # An Ollama behind an authenticating proxy takes the key as a bearer, as Test connection
         # and Load models already sent it - without it every real call was a 401 after a passing test.
-        resp = await client.post(url, headers=headers, json=_to_ollama(payload, s))
-        if resp.status_code != 200:
-            raise AnalysisError(f"Ollama API error {resp.status_code} at {url}: {resp.text[:500]}")
-        return _from_ollama(json.loads(resp.content.decode("utf-8")), s)
+        status, _hdrs, raw = await _post_limited(client, url, headers=headers, json_body=_to_ollama(payload, s))
+        if status != 200:
+            raise AnalysisError(f"Ollama API error {status} at {url}: {raw.decode('utf-8', 'replace')[:500]}")
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AnalysisError(f"Invalid JSON from {url}: {exc}") from exc
+        return _from_ollama(body, s)
 
     if s["kind"] == "anthropic":
         payload = _to_anthropic(payload, s)
@@ -205,16 +240,16 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
         # Keys starting with "_" are ours (the grounding schema); an OpenAI-compatible endpoint
         # stays on plain JSON mode and only the after-the-fact check applies to it.
         payload = {k: v for k, v in payload.items() if not k.startswith("_")}
-    resp = await client.post(url, headers=headers, json=payload)
+    status, resp_headers, raw = await _post_limited(client, url, headers=headers, json_body=payload)
 
-    if resp.status_code == 429:
-        wait = _retry_after_seconds(resp)
+    if status == 429:
+        wait = _retry_after_from(resp_headers, raw.decode("utf-8", "replace"))
         if wait is not None and wait <= auto_retry_max_wait:
             await asyncio.sleep(wait + 1.0)
-            resp = await client.post(url, headers=headers, json=payload)
+            status, resp_headers, raw = await _post_limited(client, url, headers=headers, json_body=payload)
 
-    if resp.status_code == 429:
-        wait = _retry_after_seconds(resp)
+    if status == 429:
+        wait = _retry_after_from(resp_headers, raw.decode("utf-8", "replace"))
         when = f" Try again in about {int(wait) + 1}s." if wait else ""
         raise AnalysisRateLimited(
             f"{s['model']} is out of its per-minute budget at {url} "
@@ -223,10 +258,13 @@ async def _send(client, payload: dict, s: dict, auto_retry_max_wait: float) -> d
             wait,
         )
 
-    if resp.status_code != 200:
-        raise AnalysisError(f"API error {resp.status_code} at {url}: {resp.text[:500]}")
+    if status != 200:
+        raise AnalysisError(f"API error {status} at {url}: {raw.decode('utf-8', 'replace')[:500]}")
 
-    body = json.loads(resp.content.decode("utf-8"))
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AnalysisError(f"Invalid JSON from {url}: {exc}") from exc
     return _from_anthropic(body) if s["kind"] == "anthropic" else body
 
 

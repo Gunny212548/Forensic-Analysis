@@ -24,6 +24,7 @@ from . import json_call
 
 MAX_RARE_DEFAULT = 40
 MAX_RARE_CAP = 50
+MAX_SCAN_ROWS = 100_000
 _DECODE_MAX_BYTES = 16_384
 
 # PowerShell -EncodedCommand / -enc / -e / -ec (UTF-16LE base64) and FromBase64String('...')
@@ -124,7 +125,8 @@ def extract_rare_commands(company_id: str, project_id: str, limit: int = MAX_RAR
     limit = max(1, min(int(limit or MAX_RARE_DEFAULT), MAX_RARE_CAP))
     cases = [m for m in projects.cases_of(company_id, project_id) if case_views.holds_findings(m)]
     if not cases:
-        return {"stats": {"total_command_rows": 0, "unique_templates": 0, "baseline_filtered": 0,
+        return {"stats": {"total_command_rows": 0, "scanned_rows": 0, "truncated": False,
+                          "unique_templates": 0, "baseline_filtered": 0,
                           "rare_count": 0, "total_hosts": 0}, "commands": []}
 
     con, _ = tracking.open_task([m["case_id"] for m in cases])
@@ -137,6 +139,9 @@ def extract_rare_commands(company_id: str, project_id: str, limit: int = MAX_RAR
             WHERE hostname IS NOT NULL AND (product IS NULL OR product NOT IN {tracking.FIREWALLS})
         """).fetchone()[0] or 0)
 
+        # Pre-aggregate identical (image, cmd, hostname, username, day) in SQL before
+        # applying the row cap, prioritizing flagged and rarest commands so noisy routine
+        # fleet traffic never amputates late-window attacker commands.
         rows = con.execute("""
             WITH win_cmds AS (
                 SELECT r.case_id, r.case_row, r.ts, r.hostname, r.username,
@@ -156,23 +161,45 @@ def extract_rare_commands(company_id: str, project_id: str, limit: int = MAX_RAR
                 FROM raw_events r
                 WHERE r.product = 'linux'
                   AND r.raw LIKE '%COMMAND=%'
+            ),
+            all_cmds AS (
+                SELECT * FROM win_cmds UNION ALL SELECT * FROM linux_cmds
             )
-            SELECT case_id, case_row, ts, hostname, username, image, cmd, flagged
-            FROM (SELECT * FROM win_cmds UNION ALL SELECT * FROM linux_cmds)
+            SELECT any_value(case_id) AS case_id,
+                   min(case_row) AS case_row,
+                   min(ts) AS first_ts,
+                   max(ts) AS last_ts,
+                   hostname,
+                   username,
+                   image,
+                   cmd,
+                   bool_or(flagged) AS flagged,
+                   count(*)::BIGINT AS cnt
+            FROM all_cmds
             WHERE length(trim(cmd)) > 0
-            ORDER BY ts NULLS LAST, case_id, case_row
-        """).fetchall()
+            GROUP BY hostname, username, image, cmd, substr(coalesce(CAST(ts AS VARCHAR), ''), 1, 10)
+            ORDER BY bool_or(flagged) DESC, count(*) ASC, max(ts) DESC NULLS LAST, any_value(case_id), min(case_row)
+            LIMIT ?
+        """, [MAX_SCAN_ROWS + 1]).fetchall()
     finally:
         con.close()
 
+    truncated = len(rows) > MAX_SCAN_ROWS
+    if truncated:
+        rows = rows[:MAX_SCAN_ROWS]
+
+    scanned_rows = 0
     buckets: dict[str, dict] = {}
-    for cid, crow, ts, host, user, image, cmd, flagged in rows:
+    for cid, crow, first_ts, last_ts, host, user, image, cmd, flagged, cnt in rows:
+        cnt = int(cnt or 1)
+        scanned_rows += cnt
         norm = normalize_command(cmd)
         if not norm:
             continue
         short_host = (host or "unknown").split(".", 1)[0].lower()
-        ts_str = str(ts)[:19] if ts is not None else ""
-        day = ts_str[:10] if len(ts_str) >= 10 else ""
+        first_str = str(first_ts)[:19] if first_ts is not None else ""
+        last_str = str(last_ts)[:19] if last_ts is not None else first_str
+        day = first_str[:10] if len(first_str) >= 10 else ""
         b = buckets.get(norm)
         if b is None:
             b = {
@@ -184,23 +211,22 @@ def extract_rare_commands(company_id: str, project_id: str, limit: int = MAX_RAR
                 "hosts": set(),
                 "accounts": set(),
                 "days": set(),
-                "first_ts": ts_str or None,
-                "last_ts": ts_str or None,
+                "first_ts": first_str or None,
+                "last_ts": last_str or None,
                 "has_finding": False,
                 "samples": [],
             }
             buckets[norm] = b
-        b["total_count"] += 1
+        b["total_count"] += cnt
         b["hosts"].add(short_host)
         if user:
             b["accounts"].add(str(user))
         if day:
             b["days"].add(day)
-        if ts_str:
-            if not b["first_ts"] or ts_str < b["first_ts"]:
-                b["first_ts"] = ts_str
-            if not b["last_ts"] or ts_str > b["last_ts"]:
-                b["last_ts"] = ts_str
+        if first_str and (not b["first_ts"] or first_str < b["first_ts"]):
+            b["first_ts"] = first_str
+        if last_str and (not b["last_ts"] or last_str > b["last_ts"]):
+            b["last_ts"] = last_str
         if flagged:
             b["has_finding"] = True
         if len(b["samples"]) < 5:
@@ -210,7 +236,7 @@ def extract_rare_commands(company_id: str, project_id: str, limit: int = MAX_RAR
                 "row_id": int(crow),
                 "host": host,
                 "account": user,
-                "ts": ts_str or None,
+                "ts": first_str or None,
             })
 
     rare: list[dict] = []
@@ -252,7 +278,9 @@ def extract_rare_commands(company_id: str, project_id: str, limit: int = MAX_RAR
 
     return {
         "stats": {
-            "total_command_rows": len(rows),
+            "total_command_rows": scanned_rows,
+            "scanned_rows": scanned_rows,
+            "truncated": truncated,
             "unique_templates": len(buckets),
             "baseline_filtered": baseline_filtered,
             "rare_count": len(kept),

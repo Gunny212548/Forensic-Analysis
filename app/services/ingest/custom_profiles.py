@@ -89,7 +89,6 @@ from .regex_guard import (
 KINDS = ("csv", "json", "kv", "regex", "cef", "leef", "xml")
 MAX_DRY_RUN_LINES = 1000
 REGEX_BATCH_BUDGET_S = 2.0  # per 1,000 lines watchdog against pathological inputs
-_flatten = parsers.flatten  # backward-compat alias for parser_gen.py
 
 
 def validate_profile(profile: dict) -> dict:

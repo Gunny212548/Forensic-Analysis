@@ -15,6 +15,7 @@ In case/ since 2026-11-30 (it was findings/findings_index.py): it lists every ca
 suggestions through case_views, a view over cases (docs/specs/store_split.md).
 """
 
+from collections import OrderedDict
 import threading
 
 from . import case_views
@@ -24,8 +25,14 @@ from ..store import custody, filestamp, storage
 from ..detection.rules import RULE_LABELS
 from ..detection.severity import WEIGHT
 
-_cache: dict[str, tuple[tuple, list[dict]]] = {}
+_cache: "OrderedDict[str, tuple[tuple, list[dict]]]" = OrderedDict()
+_CACHE_MAX = 512
 _lock = threading.Lock()
+
+
+def evict(case_id: str) -> None:
+    with _lock:
+        _cache.pop(case_id, None)
 
 STATUS_RANK = {lifecycle.OPEN: 0, lifecycle.INVESTIGATING: 1, lifecycle.CONTAINED: 2,
                lifecycle.RESOLVED: 3}
@@ -42,11 +49,10 @@ OPEN_FILTER = "open"
 
 def _stamp(case_id: str, company_id: str) -> tuple:
     from ..store import db
-    # The custody log is in it because each row's confidence grades the source's
-    # reliability from it (a failed integrity check moves B to E).
-    # The case's own ids, not the customer's registry file - see finding_ids.stamp.
-    return filestamp.of(db.db_path(case_id), review.review_path(case_id),
-                        custody.custody_path(case_id)) + (finding_ids.stamp(case_id),)
+    # Include the case manifest so metadata changes (e.g. projects.rename updating
+    # project_name) invalidate cached rows immediately, alongside db, review, custody, and ids.
+    return filestamp.of(storage.manifest_path(case_id), db.db_path(case_id),
+                        review.review_path(case_id), custody.custody_path(case_id)) + (finding_ids.stamp(case_id),)
 
 
 def case_rows(manifest: dict) -> list[dict]:
@@ -56,6 +62,7 @@ def case_rows(manifest: dict) -> list[dict]:
     with _lock:
         hit = _cache.get(case_id)
         if hit and hit[0] == stamp:
+            _cache.move_to_end(case_id)
             return hit[1]
 
     rows = []
@@ -92,7 +99,12 @@ def case_rows(manifest: dict) -> list[dict]:
             "evidence_problem": case_views.integrity_refused(manifest),
         })
     with _lock:
-        _cache[case_id] = (stamp, rows)
+        # Guard against resurrecting a deleted case or caching stale rows over a concurrent update.
+        if storage.manifest_path(case_id).exists() and _stamp(case_id, company_id) == stamp:
+            _cache[case_id] = (stamp, rows)
+            _cache.move_to_end(case_id)
+            while len(_cache) > _CACHE_MAX:
+                _cache.popitem(last=False)
     return rows
 
 
@@ -106,12 +118,14 @@ def _matches(row: dict, q: str) -> bool:
 def listing(company_id: str | None = None, status: str | None = None, severity: str | None = None,
             q: str | None = None, limit: int = 100, offset: int = 0,
             area: str | None = None, unassigned: bool = False, decision: str | None = None,
-            project_id: str | None = None) -> dict:
+            project_id: str | None = None, *, company_allowed=None) -> dict:
     """Workflow findings for one customer, or for every customer - with `project_id`,
     for one investigation of it (docs/specs/projects.md P2). The counts in the header
     describe that scope, before the status / severity / text filters narrow the table."""
     rows = []
     for m in storage.list_manifests(company_id):
+        if company_allowed is not None and not company_allowed(m.get("company_id")):
+            continue
         if project_id is not None and m.get("project_id") != project_id:
             continue
         if m.get("company_id") and case_views.holds_findings(m):

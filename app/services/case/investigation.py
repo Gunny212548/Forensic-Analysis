@@ -114,7 +114,3 @@ def _save(case_id: str, clean: dict, actor: str) -> dict:
         current.update(updated_by=actor, updated_at=entry["ts"])
         storage.update_case(case_id, question={k: v for k, v in current.items() if v is not None})
     return get(storage.load_manifest(case_id))
-
-
-def answered(manifest: dict) -> bool:
-    return bool(get(manifest)["question"].get("question"))

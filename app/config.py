@@ -42,6 +42,15 @@ LOGIN_MAX_FAILURES = int(os.environ.get("LOGIN_MAX_FAILURES", "5"))
 LOGIN_GLOBAL_MAX_FAILURES = int(os.environ.get("LOGIN_GLOBAL_MAX_FAILURES", "60"))
 LOGIN_WINDOW_SECONDS = int(os.environ.get("LOGIN_WINDOW_SECONDS", "900"))
 
+# Reverse-proxy IP/CIDR allowlist (comma-separated, e.g. "127.0.0.1,::1,10.0.0.0/8").
+# Only requests from trusted proxies (or direct TLS / https PUBLIC_URL) may promote
+# X-Forwarded-Proto to HTTPS for HSTS and Secure cookies.
+TRUSTED_PROXY_IPS = os.environ.get("TRUSTED_PROXY_IPS", "127.0.0.1,::1").strip()
+
+# Per-user sliding-window rate limits (requests per minute; 0 disables).
+RATE_LIMIT_HEAVY_PER_MIN = max(0, int(os.environ.get("RATE_LIMIT_HEAVY_PER_MIN", "60")))
+RATE_LIMIT_AI_PER_MIN = max(0, int(os.environ.get("RATE_LIMIT_AI_PER_MIN", "60")))
+
 # How many cases the pipeline processes at once (services/store/jobs.py). More wait
 # in a queue: each ingest holds a DuckDB and a file stream, and ten at once is
 # an out-of-memory kill rather than ten times the speed.

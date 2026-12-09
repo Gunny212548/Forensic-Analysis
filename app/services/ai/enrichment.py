@@ -2,7 +2,7 @@
 
 Design (docs/specs/threat_enrichment.md):
 - Off by default (air-gap safe). Admin enables each provider with `confirm_remote=True`
-  and supplies an API key stored in `DATA_DIR/settings/enrichment.json` (never returned
+  and supplies an API key stored in `AUTH_DIR/enrichment/enrichment.json` (never returned
   in plaintext; public view exposes `has_key` only).
 - Strict data-leak guard (`classify_indicator`): ONLY globally routable public IPs,
   valid hex file hashes (MD5/SHA1/SHA256), and public external domains may be queried.
@@ -26,7 +26,7 @@ from pathlib import Path
 import httpx
 
 from ... import config
-from ..store import hashchain
+from ..store import hashchain, storage
 
 PROVIDERS = ("virustotal", "abuseipdb")
 PROVIDER_NAMES = {
@@ -46,6 +46,7 @@ DEFAULT_CACHE_TTL_HOURS = 24
 MIN_CACHE_TTL_HOURS = 1
 MAX_CACHE_TTL_HOURS = 168
 HTTP_TIMEOUT_SECONDS = 15.0
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB cap on upstream enrichment responses
 
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$|^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
@@ -104,14 +105,11 @@ def cache_path() -> Path:
 
 
 def _atomic_write_json(path: Path, data: dict, *, secret: bool = True) -> None:
-    tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    if secret:
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-    os.replace(tmp, path)
+    storage.atomic_write_text(
+        path,
+        json.dumps(data, indent=2, ensure_ascii=False),
+        mode=0o600 if secret else None,
+    )
 
 
 def _default_settings() -> dict:
@@ -364,16 +362,29 @@ def clear_cache(actor: str) -> int:
 # ----------------------------------------------------------- Provider Clients
 
 def _http_get(url: str, headers: dict, params: dict | None = None) -> tuple[int, dict | None, str]:
-    """Isolated HTTP GET helper (monkeypatched in unit tests)."""
+    """Isolated HTTP GET helper (monkeypatched in unit tests), capped at MAX_RESPONSE_BYTES."""
     try:
-        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
-            resp = client.get(url, headers=headers, params=params)
+        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            with client.stream("GET", url, headers=headers, params=params) as resp:
+                status = resp.status_code
+                cl = resp.headers.get("content-length", "")
+                if cl.isdigit() and int(cl) > MAX_RESPONSE_BYTES:
+                    return 0, None, "Response too large"
+                chunks: list[bytes] = []
+                seen = 0
+                for chunk in resp.iter_bytes():
+                    seen += len(chunk)
+                    if seen > MAX_RESPONSE_BYTES:
+                        return 0, None, "Response too large"
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+        text = raw.decode("utf-8", "replace")
         body = None
         try:
-            body = resp.json()
+            body = json.loads(text)
         except ValueError:
             body = None
-        return resp.status_code, body, resp.text[:300]
+        return status, body, text[:300]
     except httpx.TimeoutException:
         return 0, None, "Request timed out"
     except httpx.HTTPError as exc:

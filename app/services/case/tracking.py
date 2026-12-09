@@ -70,46 +70,49 @@ def open_task(case_ids: list[str]) -> tuple[duckdb.DuckDBPyConnection, dict[int,
     """One in-memory connection over every case, with `raw_events`, `win_events` and `marks` as
     views over all of them. Returns it and {index: case_id}."""
     con = duckdb.connect(config=db.DB_CONFIG)
-    con.execute(f"SET TimeZone = '{db.config.EVENT_TZ_NAME}'")
-    raw, win, marks, index = [], [], [], {}
-    for i, cid in enumerate(case_ids):
-        if not storage.valid_case_id(cid):
-            con.close()
-            raise ValueError(f"not a case id: {cid!r}")
-        path = db.db_path(cid)
-        if not path.exists():
-            continue
-        alias = f"c{i}"
-        p_sql = path.as_posix().replace("'", "''")
-        c_sql = cid.replace("'", "''")
-        con.execute(f"ATTACH '{p_sql}' AS {alias} (READ_ONLY)")
-        index[i] = cid
-        shift = f"(({i}::BIGINT << {_SHIFT}) + r.row_id)"
-        cols = _columns(con, alias, "raw_events")
-        product = "r.product" if "product" in cols else "NULL::VARCHAR"
-        raw.append(f"SELECT {shift} AS row_id, '{c_sql}' AS case_id, r.row_id AS case_row, r.ts, r.srcip, "
-                   f"r.dstip, r.dstport, r.username, r.program, r.hostname, r.action, r.verdict, "
-                   f"r.bytes_sent, r.raw, {product} AS product FROM {alias}.raw_events r")
-        tables = {t for (t,) in con.execute(
-            "SELECT table_name FROM duckdb_tables() WHERE database_name = ?", [alias]).fetchall()}
-        if "win_events" in tables:
-            win.append(f"SELECT {shift} AS row_id, r.event_id, r.data FROM {alias}.win_events r")
-        if "findings" in tables:
-            marks.append(f"SELECT DISTINCT {shift} AS row_id FROM {alias}.findings r")
-        if "sigma_marks" in tables:
-            marks.append(f"SELECT DISTINCT {shift} AS row_id FROM {alias}.sigma_marks r")
-    if not raw:
+    try:
+        con.execute(f"SET TimeZone = '{db.config.EVENT_TZ_NAME}'")
+        db._apply_limits(con, read_only=True)
+        raw, win, marks, index = [], [], [], {}
+        for i, cid in enumerate(case_ids):
+            if not storage.valid_case_id(cid):
+                raise ValueError(f"not a case id: {cid!r}")
+            path = db.db_path(cid)
+            if not path.exists():
+                continue
+            alias = f"c{i}"
+            p_sql = path.as_posix().replace("'", "''")
+            c_sql = cid.replace("'", "''")
+            con.execute(f"ATTACH '{p_sql}' AS {alias} (READ_ONLY)")
+            index[i] = cid
+            shift = f"(({i}::BIGINT << {_SHIFT}) + r.row_id)"
+            cols = _columns(con, alias, "raw_events")
+            product = "r.product" if "product" in cols else "NULL::VARCHAR"
+            raw.append(f"SELECT {shift} AS row_id, '{c_sql}' AS case_id, r.row_id AS case_row, r.ts, r.srcip, "
+                       f"r.dstip, r.dstport, r.username, r.program, r.hostname, r.action, r.verdict, "
+                       f"r.bytes_sent, r.raw, {product} AS product FROM {alias}.raw_events r")
+            tables = {t for (t,) in con.execute(
+                "SELECT table_name FROM duckdb_tables() WHERE database_name = ?", [alias]).fetchall()}
+            if "win_events" in tables:
+                win.append(f"SELECT {shift} AS row_id, r.event_id, r.data FROM {alias}.win_events r")
+            if "findings" in tables:
+                marks.append(f"SELECT DISTINCT {shift} AS row_id FROM {alias}.findings r")
+            if "sigma_marks" in tables:
+                marks.append(f"SELECT DISTINCT {shift} AS row_id FROM {alias}.sigma_marks r")
+        if not raw:
+            raise LookupError("no case of the task has events")
+        con.execute("CREATE TEMP VIEW raw_events AS " + " UNION ALL ".join(raw))
+        con.execute("CREATE TEMP VIEW win_events AS " + (" UNION ALL ".join(win) if win else
+                    "SELECT NULL::BIGINT AS row_id, NULL::INTEGER AS event_id, "
+                    "NULL::MAP(VARCHAR, VARCHAR) AS data WHERE false"))
+        con.execute("CREATE TEMP TABLE marks AS SELECT DISTINCT row_id FROM (" +
+                    (" UNION ALL ".join(marks) if marks else "SELECT NULL::BIGINT AS row_id WHERE false") + ")")
+        _ties(con, bool(win))
+        _events(con)
+        return con, index
+    except Exception:
         con.close()
-        raise LookupError("no case of the task has events")
-    con.execute("CREATE TEMP VIEW raw_events AS " + " UNION ALL ".join(raw))
-    con.execute("CREATE TEMP VIEW win_events AS " + (" UNION ALL ".join(win) if win else
-                "SELECT NULL::BIGINT AS row_id, NULL::INTEGER AS event_id, "
-                "NULL::MAP(VARCHAR, VARCHAR) AS data WHERE false"))
-    con.execute("CREATE TEMP TABLE marks AS SELECT DISTINCT row_id FROM (" +
-                (" UNION ALL ".join(marks) if marks else "SELECT NULL::BIGINT AS row_id WHERE false") + ")")
-    _ties(con, bool(win))
-    _events(con)
-    return con, index
+        raise
 
 
 def _ties(con, win: bool) -> None:

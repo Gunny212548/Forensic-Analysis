@@ -280,5 +280,5 @@ def finding_key(rid: str, srcip: str | None, username: str | None) -> str:
 
 def drop(case_id: str) -> None:
     p = db_path(case_id)
-    if p.exists():
-        p.unlink()
+    p.unlink(missing_ok=True)
+    p.with_name(p.name + ".wal").unlink(missing_ok=True)

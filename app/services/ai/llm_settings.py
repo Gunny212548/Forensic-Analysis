@@ -34,7 +34,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ... import config
-from ..store import hashchain
+from ..store import hashchain, storage
 
 # The format a profile speaks, as ARTEX names it (the user, 2026-11-26: choose the format, the rest
 # automatic). "openai" is any Chat Completions endpoint - OpenAI, Groq, OpenRouter, LM Studio, vLLM.
@@ -79,7 +79,7 @@ def normalize_base_url(kind: str, raw: str | None) -> str:
                 url = url[: -len(suffix)].rstrip("/")
                 trimmed = True
     return url
-LOCK = threading.Lock()
+LOCK = threading.RLock()
 _cache: dict = {"stamp": None, "store": None}
 _health: dict = {}          # profile id -> {ok, at, error, seconds, by}; mirrored to health.json
 
@@ -148,17 +148,64 @@ _METADATA_IPS = frozenset({
     ipaddress.ip_address("169.254.169.254"),
     ipaddress.ip_address("fd00:ec2::254"),
 })
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB cap on upstream LLM HTTP responses
 
 
 def _normalize_ip(ip):
-    """Unwrap IPv4-mapped IPv6 (`::ffff:169.254.169.254` -> `169.254.169.254`)."""
-    mapped = getattr(ip, "ipv4_mapped", None)
-    return mapped if mapped is not None else ip
+    """Unwrap IPv4-mapped IPv6, 6to4, Teredo, and NAT64 prefixes to their embedded IPv4."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        if ip.sixtofour is not None:
+            return ip.sixtofour
+        if ip.teredo is not None:
+            return ip.teredo[1]
+        if ip in _NAT64:
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip
+
+
+def validate_connect_url(url: str) -> None:
+    """Re-validate an endpoint URL (including DNS resolution) immediately before opening
+    an outbound connection, defending against DNS rebinding and legacy profiles."""
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise EndpointError("invalid endpoint URL")
+    host = u.hostname.lower().rstrip(".")
+    if _is_numeric_ip_host(host) or host in _METADATA_HOSTS:
+        raise EndpointError("refused connection to blocked or metadata host")
+    try:
+        ip = _normalize_ip(ipaddress.ip_address(host))
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _is_blocked_ip(ip):
+            raise EndpointError("refused connection to link-local, multicast, metadata or unspecified address")
+        return
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        infos = []
+    for info in infos:
+        try:
+            resolved = _normalize_ip(ipaddress.ip_address(info[4][0]))
+        except (ValueError, IndexError):
+            continue
+        if _is_blocked_ip(resolved):
+            raise EndpointError("refused connection: host resolves to a blocked or metadata address")
 
 
 def _is_blocked_ip(ip) -> bool:
     ip = _normalize_ip(ip)
-    return ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip in _METADATA_IPS
+    return (
+        ip.is_link_local
+        or ip.is_multicast
+        or ip.is_unspecified
+        or ip in _METADATA_IPS
+        or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT)
+    )
 
 
 def is_remote(base_url: str) -> bool:
@@ -192,28 +239,30 @@ def _empty() -> dict:
 
 
 def _load() -> dict:
-    """The profiles, re-read when the file changes (every model call asks)."""
+    """The profiles, re-read under LOCK when the file changes (every model call asks)."""
     p = store_path()
-    try:
-        st = p.stat()
-    except FileNotFoundError:
-        _cache.update(stamp=None, store=_empty())
+    with LOCK:
+        try:
+            st = p.stat()
+        except FileNotFoundError:
+            _cache.update(stamp=None, store=_empty())
+            return _cache["store"]
+        stamp = (str(p), st.st_mtime_ns, st.st_size)
+        if _cache["stamp"] != stamp:
+            for attempt in range(5):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
+            _cache.update(stamp=stamp, store=data)
         return _cache["store"]
-    stamp = (st.st_mtime_ns, st.st_size)
-    if _cache["stamp"] != stamp:
-        _cache.update(stamp=stamp, store=json.loads(p.read_text(encoding="utf-8")))
-    return _cache["store"]
 
 
 def _write(store: dict) -> None:
-    _dir().mkdir(parents=True, exist_ok=True)
-    tmp = store_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(store, indent=2), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, store_path())
+    storage.atomic_write_text(store_path(), json.dumps(store, indent=2), mode=0o600)
     _cache.update(stamp=None)
 
 
@@ -279,12 +328,13 @@ def num_ctx(s: dict) -> int:
 
 # ------------------------------------------------------------------ the page's view
 def health(pid: str | None) -> dict | None:
-    if not _health and health_path().exists():
-        try:
-            _health.update(json.loads(health_path().read_text(encoding="utf-8")))
-        except (ValueError, OSError):
-            pass
-    return _health.get(pid) if pid else None
+    with LOCK:
+        if not _health and health_path().exists():
+            try:
+                _health.update(json.loads(health_path().read_text(encoding="utf-8")))
+            except (ValueError, OSError):
+                pass
+        return dict(_health[pid]) if (pid and pid in _health) else None
 
 
 def record(pid: str | None, ok: bool, error: str = "", seconds: float | None = None, by: str = "call") -> None:
@@ -292,17 +342,20 @@ def record(pid: str | None, ok: bool, error: str = "", seconds: float | None = N
     failing or back (a review batch is one call; no write per call while it keeps working)."""
     if not pid:
         return
-    before = health(pid) or {}
-    now = {"ok": ok, "at": hashchain.now(), "error": (error or "")[:300], "seconds": seconds, "by": by}
-    _health[pid] = now
-    if before.get("ok") != ok or by == "test" or not ok:
-        try:
-            _dir().mkdir(parents=True, exist_ok=True)
-            tmp = health_path().with_suffix(".tmp")
-            tmp.write_text(json.dumps(_health), encoding="utf-8")
-            os.replace(tmp, health_path())
-        except OSError:
-            pass
+    with LOCK:
+        if not _health and health_path().exists():
+            try:
+                _health.update(json.loads(health_path().read_text(encoding="utf-8")))
+            except (ValueError, OSError):
+                pass
+        before = _health.get(pid) or {}
+        now = {"ok": ok, "at": hashchain.now(), "error": (error or "")[:300], "seconds": seconds, "by": by}
+        _health[pid] = now
+        if before.get("ok") != ok or by == "test" or not ok:
+            try:
+                storage.atomic_write_text(health_path(), json.dumps(_health))
+            except OSError:
+                pass
 
 
 def public(p: dict) -> dict:
@@ -505,21 +558,45 @@ def candidate(fields: dict) -> dict:
             "api_key": key, "num_ctx": fields.get("num_ctx"), "think": bool(fields.get("think"))}
 
 
+async def read_response_limited(resp: httpx.Response, limit: int = MAX_RESPONSE_BYTES) -> bytes:
+    """Stream-read an httpx response up to `limit` bytes, raising EndpointError if exceeded."""
+    cl = resp.headers.get("content-length", "")
+    if cl.isdigit() and int(cl) > limit:
+        raise EndpointError(f"endpoint response exceeds {limit // (1024 * 1024)} MB limit")
+    chunks: list[bytes] = []
+    seen = 0
+    async for chunk in resp.aiter_bytes():
+        seen += len(chunk)
+        if seen > limit:
+            raise EndpointError(f"endpoint response exceeds {limit // (1024 * 1024)} MB limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def models(s: dict) -> list[str]:
     """The endpoint's own model list: Ollama's /api/tags, Anthropic's /v1/models, or /models."""
     url = s["base_url"] + {"ollama": "/api/tags", "anthropic": "/v1/models"}.get(s["kind"], "/models")
+    validate_connect_url(url)
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=False) as c:
-            r = await c.get(url, params={"limit": 1000} if s["kind"] == "anthropic" else None, headers=headers(s))
+            async with c.stream("GET", url, params={"limit": 1000} if s["kind"] == "anthropic" else None,
+                                headers=headers(s)) as r:
+                status = r.status_code
+                raw = await read_response_limited(r) if status == 200 else b""
     except httpx.HTTPError as exc:
         # Name the URL: with the base URL left blank the page never showed which one was tried.
         hint = " - is Ollama running (ollama serve)?" if s["kind"] == "ollama" and not is_remote(url) else ""
         raise EndpointError(f"{url} did not answer ({type(exc).__name__}){hint}") from exc
-    if r.status_code != 200:
-        raise EndpointError(f"{url} answered {r.status_code}")
-    body = r.json()
+    if status != 200:
+        raise EndpointError(f"{url} answered {status}")
+    try:
+        body = json.loads(raw.decode("utf-8"))
+        if not isinstance(body, dict):
+            raise EndpointError(f"{url} returned unexpected non-object JSON")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise EndpointError(f"{url} returned invalid JSON ({type(exc).__name__})") from exc
     rows = body.get("models") if s["kind"] == "ollama" else body.get("data")
-    names = [m.get("name") or m.get("model") or m.get("id") for m in rows or []]
+    names = [m.get("name") or m.get("model") or m.get("id") for m in (rows or []) if isinstance(m, dict)]
     return sorted({n for n in names if n})
 
 
@@ -536,19 +613,22 @@ async def test(s: dict) -> dict:
         payload = {"model": s["model"], "messages": msgs, "max_tokens": 20, "temperature": 0}
     started = time.monotonic()
     try:
+        validate_connect_url(chat_url(s))
         async with httpx.AsyncClient(timeout=timeout(s), follow_redirects=False) as c:
-            r = await c.post(chat_url(s), json=payload, headers=headers(s))
-    except httpx.HTTPError as exc:
+            async with c.stream("POST", chat_url(s), json=payload, headers=headers(s)) as r:
+                status = r.status_code
+                raw = await read_response_limited(r) if status == 200 else b""
+    except (httpx.HTTPError, EndpointError) as exc:
         out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300], "seconds": round(time.monotonic() - started, 2)}
         record(s.get("id"), False, out["error"], out["seconds"], by="test")
         return out
     seconds = round(time.monotonic() - started, 2)
     out = None
-    if r.status_code != 200:
-        out = {"ok": False, "error": f"{chat_url(s)} answered {r.status_code}", "seconds": seconds}
+    if status != 200:
+        out = {"ok": False, "error": f"{chat_url(s)} answered {status}", "seconds": seconds}
     else:
         try:
-            body = r.json()
+            body = json.loads(raw.decode("utf-8"))
             if s["kind"] == "ollama":
                 reply = (body.get("message") or {}).get("content")
             elif s["kind"] == "anthropic":

@@ -62,23 +62,34 @@ def login(request: Request, response: Response, body: dict = Body(...)):
     return _session_view(user)
 
 
+def _is_secure(request: Request) -> bool:
+    return auth.is_https_request(request)
+
+
 def _set_session(request: Request, response: Response, user: dict) -> None:
     response.set_cookie(
         auth.COOKIE_NAME,
         auth.issue_token(user),
         max_age=config.SESSION_HOURS * 3600,
+        path="/",
         httponly=True,
         samesite="lax",
-        # Behind a TLS proxy the request reads http; PUBLIC_URL says what the browser sees.
-        secure=request.url.scheme == "https" or google_login.secure_cookies(),
+        secure=_is_secure(request),
     )
 
 
 @router.post("/logout")
 def logout(request: Request, response: Response):
     # The middleware has already required a session, so the account is known.
+    auth.revoke_token(request.cookies.get(auth.COOKIE_NAME))
     auth.audit("logout", account=request.state.user["email"], client=_client(request))
-    response.delete_cookie(auth.COOKIE_NAME)
+    response.delete_cookie(
+        auth.COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_secure(request),
+    )
     return {"ok": True}
 
 
@@ -135,7 +146,7 @@ def google_start(request: Request):
     # which Lax sends the cookie with and Strict would not.
     resp.set_cookie(google_login.PENDING_COOKIE, pending, max_age=google_login.PENDING_SECONDS,
                     path="/api/auth/google", httponly=True, samesite="lax",
-                    secure=request.url.scheme == "https" or google_login.secure_cookies())
+                    secure=_is_secure(request))
     return resp
 
 
@@ -159,5 +170,6 @@ def google_callback(request: Request, state: str | None = None, code: str | None
         resp = RedirectResponse("/#/dashboard", status_code=303)
         _set_session(request, resp, user)
     # One use only, whatever happened.
-    resp.delete_cookie(google_login.PENDING_COOKIE, path="/api/auth/google")
+    resp.delete_cookie(google_login.PENDING_COOKIE, path="/api/auth/google",
+                       httponly=True, samesite="lax", secure=_is_secure(request))
     return resp

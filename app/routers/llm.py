@@ -8,13 +8,12 @@ the PC. No profile active is the AI off (`POST /api/llm/off`, M-D9).
 
 import logging
 from fastapi import APIRouter, HTTPException, Request
-
-log = logging.getLogger("forensic.llm")
 from pydantic import BaseModel
 
 from ..services.access import authz
 from ..services.ai import llm_settings
 
+log = logging.getLogger("forensic.llm")
 router = APIRouter(tags=["llm"])
 
 

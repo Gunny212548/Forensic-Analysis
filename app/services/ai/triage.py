@@ -442,9 +442,7 @@ async def _run(case_id: str, findings: list[dict], on_progress=None, done: dict 
 
 def _write(case_id: str, result: dict) -> None:
     p = path(case_id)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    storage.atomic_write_text(p, json.dumps(result, ensure_ascii=False, indent=1))
 
 
 def review_case(case_id: str, findings: list[dict], on_progress=None, again: bool = False,
@@ -496,8 +494,9 @@ def review_case(case_id: str, findings: list[dict], on_progress=None, again: boo
 
 # --- in the background (C-D2, Q101): the case is ready after the rules; the review runs on ------
 
-_queue: "queue.Queue[tuple[str, str]]" = queue.Queue()   # (case_id, run)
+_queue: "queue.Queue[tuple[str | None, str | None]]" = queue.Queue()   # (case_id, run) or (None, None) sentinel
 _worker: threading.Thread | None = None
+_stopping = False
 _guard = threading.Lock()
 
 
@@ -514,7 +513,7 @@ def _set(case_id: str, **fields) -> None:
 def enqueue(case_id: str, again: bool = False) -> None:
     """Queue the case's AI review. A fresh review (after processing) starts from nothing - the
     old advice belonged to the old findings; `again` sends only what has no advice yet."""
-    global _worker
+    global _worker, _stopping
     if not config.TRIAGE_ENABLED:
         _set(case_id, status="off", reason="AI review is switched off (TRIAGE_ENABLED)")
         return
@@ -527,11 +526,24 @@ def enqueue(case_id: str, again: bool = False) -> None:
     if not again:
         path(case_id).unlink(missing_ok=True)
     _set(case_id, status="queued", run=run, model=llm.model(), error=None, reason=None)
-    _queue.put((case_id, run))
     with _guard:
+        _stopping = False
+        _queue.put((case_id, run))
         if _worker is None or not _worker.is_alive():
             _worker = threading.Thread(target=_work, name="ai-review", daemon=True)
             _worker.start()
+
+
+def stop(timeout: float = 5.0) -> None:
+    """Gracefully stop the background AI-review worker on shutdown."""
+    global _stopping, _worker
+    with _guard:
+        _stopping = True
+        w = _worker
+        if w is not None and w.is_alive():
+            _queue.put((None, None))
+    if w is not None and w.is_alive():
+        w.join(timeout=timeout)
 
 
 def _work() -> None:
@@ -539,10 +551,15 @@ def _work() -> None:
     while True:
         case_id, run = _queue.get()
         try:
+            if case_id is None or _stopping:
+                if case_id is None:
+                    return
+                continue
             _review_queued(case_id, run)
         except Exception:  # noqa: BLE001 - the worker outlives any one case
             log.exception("AI review of %s failed", case_id)
-            _set(case_id, status="failed", error="the review stopped on an internal error")
+            if case_id:
+                _set(case_id, status="failed", error="the review stopped on an internal error")
         finally:
             _queue.task_done()
 
@@ -551,6 +568,8 @@ def _review_queued(case_id: str, run: str) -> None:
     from ..case import case_views  # imported here: case_views imports this module
 
     def current() -> bool:
+        if _stopping:
+            return False
         m = storage.load_manifest(case_id)
         return bool(m) and m.get("status") == "ready" and (m.get("ai_review") or {}).get("run") == run
 

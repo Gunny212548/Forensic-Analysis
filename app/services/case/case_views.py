@@ -224,9 +224,6 @@ def created_at(case_id: str, manifest: dict) -> str | None:
     return custody.created_at(case_id, manifest)
 
 
-
-
-
 def source_file(manifest: dict, row_id: int) -> str | None:
     """The file a row came from. raw_events has no source column, so a zip
     case answers from each member's row_id range on the manifest; any other

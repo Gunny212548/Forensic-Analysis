@@ -195,6 +195,45 @@ def _replace_retry(tmp: Path, path: Path) -> None:
             time.sleep(0.005 * (attempt + 1))
 
 
+def atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
+    """Atomically write UTF-8 text via a unique PID/thread temp file and `_replace_retry`.
+    Flushes and fsyncs before replacement so crashes cannot yield truncated files.
+    When `mode` is set (e.g. `0o600` for secret/account files), the temp file is created
+    exclusively with that permission mask via `os.open` so secrets are never world-readable."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        data = text.encode("utf-8")
+        if mode is not None:
+            tmp.unlink(missing_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            fd = os.open(str(tmp), flags, mode)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            try:
+                os.chmod(tmp, mode)
+            except OSError:
+                pass
+        else:
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+        _replace_retry(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def save_manifest(manifest: dict) -> None:
     # The manifest says whose case it is, and that decides where it goes:
     # this is the write that puts a new case into its customer's store.
@@ -208,12 +247,14 @@ def save_manifest(manifest: dict) -> None:
     # must never catch a half-written file. The temp name is unique per
     # writer, so two writers cannot clobber each other's half-written file.
     path = manifest_path(manifest["case_id"])
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
-        _replace_retry(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    atomic_write_text(path, json.dumps(manifest, indent=2, default=str))
+
+
+def public_manifest(manifest: dict | None) -> dict | None:
+    """Strip internal server stack traces before returning a case manifest over HTTP."""
+    if not isinstance(manifest, dict) or "traceback" not in manifest:
+        return manifest
+    return {k: v for k, v in manifest.items() if k != "traceback"}
 
 
 def load_manifest(case_id: str) -> dict | None:
@@ -333,8 +374,9 @@ def create_company(name: str) -> dict:
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     ensure_customer_store(company["company_id"])
-    company_path(company["company_id"]).write_text(
-        json.dumps(company, indent=2, default=str), encoding="utf-8"
+    atomic_write_text(
+        company_path(company["company_id"]),
+        json.dumps(company, indent=2, default=str),
     )
     return company
 
@@ -382,7 +424,7 @@ PROJECT_OPEN, PROJECT_CLOSED = "open", "closed"
 
 # One project is read, changed and written back by its question (investigation.py)
 # and its status (projects.py); both hold this, so neither drops the other's change.
-PROJECT_LOCK = threading.Lock()
+PROJECT_LOCK = threading.RLock()
 
 # A customer or a project is found by name and made if missing - idempotent, so the upload form's
 # inline "add new" never forks one. Held across both steps: sync routes run side by side in the
@@ -414,12 +456,7 @@ def save_project(project: dict) -> None:
     """Write-then-rename, as save_manifest: a project is now rewritten after
     it is created (its question), while pages read it."""
     path = project_path(project["company_id"], project["project_id"])
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(project, indent=2, default=str), encoding="utf-8")
-        _replace_retry(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    atomic_write_text(path, json.dumps(project, indent=2, default=str))
 
 
 def create_project(company_id: str, name: str, created_by: str) -> dict:
@@ -434,8 +471,7 @@ def create_project(company_id: str, name: str, created_by: str) -> dict:
         "status": PROJECT_OPEN,
     }
     path = project_path(company_id, project["project_id"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(project, indent=2, default=str), encoding="utf-8")
+    atomic_write_text(path, json.dumps(project, indent=2, default=str))
     return project
 
 
@@ -469,6 +505,55 @@ def find_project_by_name(company_id: str, name: str) -> dict | None:
 
 def raw_path(case_id: str, ext: str) -> Path:
     return case_dir(case_id, "raw") / f"{case_id}.{ext}"
+
+
+def raw_file(case_id: str) -> Path | None:
+    """Return the preserved original raw file for `case_id` (matching `<case_id>.*`), or None."""
+    if not valid_case_id(case_id):
+        return None
+    raw_dir = case_dir(case_id, "raw")
+    if not raw_dir.is_dir():
+        return None
+    found = sorted(p for p in raw_dir.glob(f"{case_id}.*") if p.is_file())
+    return found[0] if found else None
+
+
+def sweep_tmp(max_age_seconds: int = 3600) -> int:
+    """Remove stale DuckDB spill files and orphaned temp staging files from DATA_DIR/tmp/.
+    Preserves `ioc_indicators.csv` and any recent active staging or spill files."""
+    import shutil
+
+    tmp_dir = Path(config.DATA_DIR) / "tmp"
+    if not tmp_dir.is_dir():
+        return 0
+    removed = 0
+    cutoff = time.time() - max(0, max_age_seconds)
+
+    def _try_remove(entry: Path) -> bool:
+        try:
+            st = entry.stat()
+            if st.st_mtime >= cutoff:
+                return False
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+            return not entry.exists()
+        except OSError:
+            return False
+
+    spill_dir = tmp_dir / "duckdb_spill"
+    if spill_dir.is_dir():
+        for entry in spill_dir.iterdir():
+            if _try_remove(entry):
+                removed += 1
+
+    for entry in tmp_dir.iterdir():
+        if entry.name in ("duckdb_spill", "ioc_indicators.csv"):
+            continue
+        if _try_remove(entry):
+            removed += 1
+    return removed
 
 
 def case_files(store: Path, case_id: str) -> list[Path]:

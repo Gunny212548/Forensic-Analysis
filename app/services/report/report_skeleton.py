@@ -113,7 +113,6 @@ def current() -> dict | None:
 
 def sample_context(template) -> dict:
     """Invented values for the test render - no customer's data."""
-    from docx.shared import Mm  # noqa: F401  (imported where docxtpl is)
     row = {k: "x" for k in ("date_be", "editor", "version", "details", "name", "position", "product",
                             "first", "last", "silent_days", "size", "sha256", "sha256_short", "read_as",
                             "rows_read", "rows_not_read", "verified", "received", "received_by",
@@ -226,25 +225,36 @@ def check(data: bytes) -> tuple[list[str], set[str]]:
         if sum(max(0, i.file_size) for i in infos) > MAX_UNCOMPRESSED:
             return [f"uncompressed size exceeds {MAX_UNCOMPRESSED // (1024 * 1024)} MB"], set()
         parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+        xml_forbidden = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+        xml_unsafe = False
         remaining = MAX_UNCOMPRESSED
         # Stream-count EVERY non-directory archive member against the shared uncompressed budget
-        # so spoofed headers or bombs in word/media/* or [Content_Types].xml cannot reach DocxTemplate.
+        # and inspect every XML/RELS part for DOCTYPE/ENTITY before DocxTemplate sees the bytes.
         for info in sorted(infos, key=lambda i: i.filename):
             if info.is_dir():
                 continue
             n = info.filename
-            inspect_xml = (n.startswith("word/") and n.endswith(".xml")) or n.endswith(".rels")
+            is_xml = n.lower().endswith((".xml", ".rels"))
             try:
                 body = _read_limited(z, info, remaining)
             except ValueError as exc:
                 return [str(exc)], set()
             remaining -= len(body)
-            if not inspect_xml:
+            if not is_xml:
+                continue
+            if xml_forbidden.search(body):
+                problems.append(f"{n} contains a DOCTYPE or ENTITY declaration, which is not allowed")
+                xml_unsafe = True
                 continue
             try:
                 root = etree.fromstring(body, parser=parser)
             except etree.XMLSyntaxError:
                 problems.append(f"{n} is not valid XML")
+                xml_unsafe = True
+                continue
+            if root.getroottree().docinfo.doctype:
+                problems.append(f"{n} contains a DOCTYPE declaration, which is not allowed")
+                xml_unsafe = True
                 continue
             if n.startswith("word/") and n.endswith(".xml"):
                 for instr in _instructions_xml(root):
@@ -261,6 +271,8 @@ def check(data: bytes) -> tuple[list[str], set[str]]:
                     if mode == "external" and rtype != _HYPERLINK_TYPE:
                         target = el.get("Target") or "?"
                         problems.append(f"{n} links to {target} outside the file")
+    if xml_unsafe:
+        return list(dict.fromkeys(problems)), set()
     env = sandbox_env()
     try:
         from docxtpl import DocxTemplate

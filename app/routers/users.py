@@ -45,9 +45,13 @@ def list_users(request: Request):
 @router.post("")
 def create_user(request: Request, body: dict = Body(...)):
     actor = _admin(request)
+    email, name, role, password = (
+        body.get("email"), body.get("name"), body.get("role"), body.get("password"),
+    )
+    if any(v is not None and not isinstance(v, str) for v in (email, name, role, password)):
+        raise HTTPException(400, "email, name, role and password must be text")
     try:
-        user = auth.create_account(actor, body.get("email") or "", body.get("name") or "",
-                                   body.get("role") or "", body.get("password") or "")
+        user = auth.create_account(actor, email or "", name or "", role or "", password or "")
     except auth.AccountError as exc:
         raise HTTPException(400, str(exc))
     return _view(user)
@@ -56,9 +60,13 @@ def create_user(request: Request, body: dict = Body(...)):
 @router.patch("/{email}")
 def update_user(email: str, request: Request, body: dict = Body(...)):
     actor = _admin(request)
+    name, role, disabled = body.get("name"), body.get("role"), body.get("disabled")
+    if (name is not None and not isinstance(name, str)) or (role is not None and not isinstance(role, str)):
+        raise HTTPException(400, "name and role must be text")
+    if disabled is not None and not isinstance(disabled, bool):
+        raise HTTPException(400, "disabled must be a boolean")
     try:
-        user = auth.update_account(actor, email, name=body.get("name"), role=body.get("role"),
-                                   disabled=body.get("disabled"))
+        user = auth.update_account(actor, email, name=name, role=role, disabled=disabled)
     except LookupError as exc:
         raise HTTPException(404, str(exc))
     except auth.AccountError as exc:
@@ -69,8 +77,11 @@ def update_user(email: str, request: Request, body: dict = Body(...)):
 @router.post("/{email}/password")
 def reset_password(email: str, request: Request, body: dict = Body(...)):
     actor = _admin(request)
+    password = body.get("password")
+    if password is not None and not isinstance(password, str):
+        raise HTTPException(400, "password must be text")
     try:
-        auth.reset_password(actor, email, body.get("password") or "")
+        auth.reset_password(actor, email, password or "")
     except LookupError as exc:
         raise HTTPException(404, str(exc))
     except auth.AccountError as exc:

@@ -16,7 +16,7 @@ refresh - only cases that changed.
 """
 
 import threading
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 
 from ... import config
@@ -55,8 +55,22 @@ TECHNIQUE_NAMES = {
     "T1595.003": "Wordlist Scanning",
 }
 
-_cache: dict[str, tuple[tuple, dict]] = {}
+_cache: "OrderedDict[str, tuple[tuple, dict]]" = OrderedDict()
+_CACHE_MAX = 512
 _lock = threading.Lock()
+
+
+def _cache_put(case_id: str, stamp: tuple, facts: dict) -> None:
+    with _lock:
+        _cache[case_id] = (stamp, facts)
+        _cache.move_to_end(case_id)
+        while len(_cache) > _CACHE_MAX:
+            _cache.popitem(last=False)
+
+
+def evict(case_id: str) -> None:
+    with _lock:
+        _cache.pop(case_id, None)
 
 
 def bucket(sev: dict | None) -> str | None:
@@ -71,6 +85,11 @@ def bucket(sev: dict | None) -> str | None:
     return "none"
 
 
+def _facts_stamp(case_id: str) -> tuple:
+    return filestamp.of(db.db_path(case_id), review.review_path(case_id),
+                        custody.custody_path(case_id)) + (finding_ids.stamp(case_id),)
+
+
 def _case_facts(case_id: str) -> dict:
     """Techniques, review backlog and top entities for one ready case."""
     # This case's own id entries are in the stamp: "findings created per day" reads them,
@@ -78,16 +97,20 @@ def _case_facts(case_id: str) -> dict:
     # customer's whole registry file: every upload of the customer appends to it, and that
     # made every case of the customer cold again (one upload, 51 cases: 16.7 s; 2026-11-30).
     reg = finding_ids.created(case_id)
-    stamp = filestamp.of(db.db_path(case_id), review.review_path(case_id),
-                         custody.custody_path(case_id)) + (finding_ids.stamp(case_id),)
+    stamp = _facts_stamp(case_id)
     with _lock:
         hit = _cache.get(case_id)
         if hit and hit[0] == stamp:
+            _cache.move_to_end(case_id)
             return hit[1]
     persisted = customer_index.get(case_id, stamp)
     if persisted is not None:
         with _lock:
-            _cache[case_id] = (stamp, persisted)
+            if storage.manifest_path(case_id).exists() and _facts_stamp(case_id) == stamp:
+                _cache[case_id] = (stamp, persisted)
+                _cache.move_to_end(case_id)
+                while len(_cache) > _CACHE_MAX:
+                    _cache.popitem(last=False)
         return persisted
 
     techniques: dict[str, int] = {}
@@ -227,9 +250,18 @@ def _case_facts(case_id: str) -> dict:
              "wf_open_max_lvl": max(wf_open_lvls) if wf_open_lvls else None,
              "last_review": max(review_ts) if review_ts else None,
              "rules": by_rule, "rule_rejects": by_rule_reject, "tactics": tactics, "coverage": coverage}
+    # Re-check existence and stamp under _lock before committing so an in-flight read
+    # cannot resurrect a deleted case or overwrite a newer persisted index entry.
+    should_persist = False
     with _lock:
-        _cache[case_id] = (stamp, facts)
-    customer_index.put(case_id, stamp, facts)
+        if storage.manifest_path(case_id).exists() and _facts_stamp(case_id) == stamp:
+            _cache[case_id] = (stamp, facts)
+            _cache.move_to_end(case_id)
+            while len(_cache) > _CACHE_MAX:
+                _cache.popitem(last=False)
+            should_persist = True
+    if should_persist:
+        customer_index.put(case_id, stamp, facts)
     return facts
 
 
@@ -294,14 +326,18 @@ def _coverage_row(company_id, customer, product, agg) -> dict:
             "gap_days": sum(g["days"] for g in gaps), "longest_gap": gaps[0] if gaps else None}
 
 
-def build(company_id: str | None = None, project_id: str | None = None) -> dict:
+def build(company_id: str | None = None, project_id: str | None = None, *, company_allowed=None) -> dict:
     """The Overview page - of one customer when `company_id` is given (each
     read from that customer's own store), otherwise of all of them; with
     `project_id` too, of that one investigation (docs/specs/projects.md P2)."""
     manifests = storage.list_manifests(company_id)
+    if company_allowed is not None:
+        manifests = [m for m in manifests if company_allowed(m.get("company_id"))]
     if project_id is not None:
         manifests = [m for m in manifests if m.get("project_id") == project_id]
     all_companies = storage.list_companies()
+    if company_allowed is not None:
+        all_companies = [c for c in all_companies if company_allowed(c.get("company_id"))]
     companies = [c for c in all_companies if company_id in (None, c["company_id"])]
     now = datetime.now(TZ)
     today = now.date()
