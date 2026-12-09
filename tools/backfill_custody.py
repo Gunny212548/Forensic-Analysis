@@ -20,12 +20,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app import config  # noqa: E402
 from app.services.store import custody, storage  # noqa: E402
+from tools._runtime import drop_root_to_appuser  # noqa: E402
 
 ACTOR = "system:tools/backfill_custody.py"
 
 
 def main() -> int:
+    drop_root_to_appuser(config.DATA_DIR)
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="record the digests (default: report only)")
     args = ap.parse_args()

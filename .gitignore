@@ -25,3 +25,9 @@ docs/standards/files/*.html
 
 # llm-wiki, project-local (the user, 2026-11-24)
 .wiki/
+
+# Claude Code local runtime lockfile
+.claude/scheduled_tasks.lock
+
+# Generated HTML with local absolute font paths (rebuild with tools/build_measurement_doc.py)
+docs/measurement-method-th.html
