@@ -4,7 +4,7 @@
 # machine's templates, so an event whose own template differs (5156 version 1 from an older
 # build) is rendered with the wrong labels here - the check leaves 5156 out for that reason.
 #
-#   pwsh -File tests/make_splunk_text.ps1 [-Lab D:\logtest\windows]
+#   pwsh -File tests/manual/make_splunk_text.ps1 [-Lab D:\logtest\windows]
 param([string]$Lab = "D:\logtest\windows")
 $src = Join-Path $Lab "EVTX-ATTACK-SAMPLES"
 $dst = Join-Path $Lab "splunk-text\from-evtx"
