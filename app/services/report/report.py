@@ -14,6 +14,7 @@ The analyst's final may be uploaded back beside it - not required, never read.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import io
 import re
 from datetime import datetime, timedelta, timezone
@@ -33,10 +34,22 @@ IMAGE_MAX = 8 * 1024 * 1024
 FINAL_MAX = 100 * 1024 * 1024
 FINAL_TYPES = {".docx": b"PK\x03\x04", ".pdf": b"%PDF-"}
 LEVEL_TH = {"critical": "วิกฤต", "high": "สูง", "medium": "กลาง", "low": "ต่ำ", "informational": "ข้อมูล"}
+LEVEL_EN = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "informational": "Informational"}
 DECISION_TH = {review.ACCEPTED: "ยืนยัน", review.MODIFIED: "ยืนยัน (แก้ไข)", review.REJECTED: "ปฏิเสธ"}
+DECISION_EN = {review.ACCEPTED: "Confirmed", review.MODIFIED: "Confirmed (modified)", review.REJECTED: "Rejected"}
 REASON_TH = {"benign_true_positive": "กิจกรรมที่ได้รับอนุญาตหรือไม่เป็นอันตราย (benign true positive)",
              "insufficient_evidence": "หลักฐานไม่พอ", "misinterpretation": "ตีความผิด",
              "better_technique": "มีเทคนิคที่ตรงกว่า", "other": "อื่น ๆ"}
+REASON_EN = {"benign_true_positive": "Authorized or benign activity (benign true positive)",
+             "insufficient_evidence": "Insufficient evidence", "misinterpretation": "Misinterpretation",
+             "better_technique": "More specific technique applies", "other": "Other"}
+BASIS_EN = {
+    "documented": "",
+    "observed": " (observed from file)",
+    "confirmed": " (column mapping confirmed by analyst)",
+    "inferred": " (column mapping inferred - unconfirmed)",
+    "unreadable": " (unreadable structure)",
+}
 
 
 class NotReady(Exception):
@@ -92,6 +105,12 @@ def _date_be(d: datetime, full: bool = False) -> str:
     return f"{d.day:02d}/{d.month:02d}/{y}" if full else f"{d.day:02d}/{d.month:02d}/{y % 100:02d}"
 
 
+def _date_str(d: datetime, lang: str = "th", full: bool = False) -> str:
+    if lang == "en":
+        return f"{d.day:02d}/{d.month:02d}/{d.year}"
+    return _date_be(d, full=full)
+
+
 def _size(n: int | None) -> str:
     if not n:
         return "-"
@@ -102,7 +121,7 @@ def _size(n: int | None) -> str:
     return str(n)
 
 
-def _dwell(first: str | None, last: str | None) -> str:
+def _dwell(first: str | None, last: str | None, lang: str = "th") -> str:
     try:
         a = datetime.fromisoformat(first)
         b = datetime.fromisoformat(last)
@@ -112,6 +131,13 @@ def _dwell(first: str | None, last: str | None) -> str:
     d, s = divmod(s, 86400)
     h, s = divmod(s, 3600)
     m = s // 60
+    if lang == "en":
+        parts = (
+            ([f"{d} {'day' if d == 1 else 'days'}"] if d else [])
+            + ([f"{h} {'hour' if h == 1 else 'hours'}"] if h else [])
+            + [f"{m} {'minute' if m == 1 else 'minutes'}"]
+        )
+        return " ".join(parts)
     parts = ([f"{d} วัน"] if d else []) + ([f"{h} ชั่วโมง"] if h else []) + [f"{m} นาที"]
     return " ".join(parts)
 
@@ -127,14 +153,39 @@ def _entity(f: dict) -> str:
     return " / ".join(x for x in (f.get("srcip"), f.get("username")) if x) or "-"
 
 
-def _title(rid: str) -> str:
-    """The rule's title as the Thai draft gives it (report_th: Thai with the English in brackets
-    for ours, SigmaHQ's own title for theirs)."""
+def _title(rid: str, lang: str = "th") -> str:
+    """The rule's title as the draft gives it: English rule title when lang=='en',
+    Thai with English in brackets (report_th) when lang=='th'."""
     try:
         english = rule_meta.describe(rid)["title"]
     except KeyError:
         return rid
+    if lang == "en":
+        return english
     return report_th.rule(rid, english, rule_meta.RULE_META.get(rid, {}).get("origin"))
+
+
+def _read_as_en(name: str | None, basis: str | None) -> str:
+    base = name or "Not parsed (preserved as evidence)"
+    suffix = BASIS_EN.get(basis or "", "")
+    return f"{base}{suffix}" if base != "-" else base
+
+
+def _ai_error_en(error: str | None) -> str:
+    e = error or ""
+    if "do not fit" in e:
+        why = "confirmed findings exceed the AI model's context window"
+    elif "JSONDecodeError" in e or "CutOff" in e or "not whole JSON" in e:
+        why = "the AI model response was truncated before completion"
+    elif "every paragraph" in e:
+        why = "every paragraph the AI wrote cited details absent from the findings and was omitted"
+    elif "no confirmed finding" in e:
+        why = "there are no confirmed findings to summarise"
+    elif re.search(r"Connect|Timeout|refused|unreachable|preflight|Ollama", e, re.I):
+        why = "could not reach the AI model"
+    else:
+        why = "an error occurred while the AI drafted the summary"
+    return f"{why} (technical detail: {e})" if e else why
 
 
 def _product(pid: str | None) -> str:
@@ -142,8 +193,10 @@ def _product(pid: str | None) -> str:
 
 
 # ---------------------------------------------------------------- the gate
-def gate(company_id: str, project_id: str) -> dict:
-    """{open, reasons, undecided, confirmed} - R-D2."""
+def gate(company_id: str, project_id: str, lang: str | None = None) -> dict:
+    """{open, reasons, undecided, confirmed} - R-D2.
+    When `lang` is None (project listing), open if at least one skeleton (th or en) exists;
+    when `lang` is specified (make_draft), requires that language's skeleton."""
     project = storage.load_project(company_id, project_id)
     if project is None:
         raise LookupError(project_id)
@@ -166,8 +219,13 @@ def gate(company_id: str, project_id: str) -> dict:
     if t["undecided"]:
         reasons.append(f"{t['undecided']} suggestion(s) not decided")
     # The question is not part of the gate (the user, 2026-11-03): a draft without one says "-".
-    if report_skeleton.current() is None:
-        reasons.append("no report skeleton uploaded (Settings)")
+    if lang is None:
+        if not any(report_skeleton.current_by_lang().values()):
+            reasons.append("no report skeleton uploaded (Settings)")
+    else:
+        norm_lang = report_skeleton.normalize_lang(lang)
+        if report_skeleton.current(norm_lang) is None:
+            reasons.append(f"no {norm_lang.upper()} report skeleton uploaded yet - upload one in Settings")
     return {"open": not reasons, "reasons": reasons, "undecided": t["undecided"],
             "confirmed": len(t["findings"]), "confirmed_events": len(t.get("events") or [])}
 
@@ -175,9 +233,15 @@ def gate(company_id: str, project_id: str) -> dict:
 # ---------------------------------------------------------------- the context
 def context(company_id: str, project_id: str, actor: dict, people: dict, version: str,
             details: str, now: datetime, summary: dict, *, t: dict | None = None,
-            g: dict | None = None) -> dict:
+            g: dict | None = None, lang: str = report_skeleton.DEFAULT_LANG) -> dict:
     """The skeleton's tags. `t` / `g` are the timeline and graph the summary was written from,
     so its F<n> are section 7's (make_draft passes them; computed here otherwise)."""
+    lang = report_skeleton.normalize_lang(lang)
+    is_en = lang == "en"
+    level_map = LEVEL_EN if is_en else LEVEL_TH
+    decision_map = DECISION_EN if is_en else DECISION_TH
+    reason_map = REASON_EN if is_en else REASON_TH
+
     project = storage.load_project(company_id, project_id)
     company = storage.load_company(company_id) or {}
     t = t or projects.timeline(company_id, project_id)
@@ -194,17 +258,28 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
     exec_summary = [f"{p['text']} [{', '.join(labels.get(r, r) for r in p['refs'])}]"
                     for p in summary.get("paragraphs") or []]
     for w in summary.get("warnings") or []:
-        why = " และ".join(report_summary.thai(p) for p in w["problems"])
-        exec_summary.append(f"[ระบบตัดย่อหน้านี้ออก เพราะ{why} - ข้อความเดิม: {w.get('text')}]")
+        if is_en:
+            why = "; ".join(w["problems"])
+            exec_summary.append(f"[Paragraph omitted by grounding check ({why}) - original text: {w.get('text')}]")
+        else:
+            why = " และ".join(report_summary.thai(p) for p in w["problems"])
+            exec_summary.append(f"[ระบบตัดย่อหน้านี้ออก เพราะ{why} - ข้อความเดิม: {w.get('text')}]")
     if summary.get("error"):
-        exec_summary.append(f"[AI ร่างไม่ได้ เพราะ{report_th.ai_error(summary['error'])} - ผู้วิเคราะห์ต้องเขียนเอง]")
+        if is_en:
+            exec_summary.append(f"[AI could not draft summary ({_ai_error_en(summary['error'])}) - analyst to write manually]")
+        else:
+            exec_summary.append(f"[AI ร่างไม่ได้ เพราะ{report_th.ai_error(summary['error'])} - ผู้วิเคราะห์ต้องเขียนเอง]")
     lead_events = t.get("events") or []
     firsts = [f["ts_first"] for f in groups if f.get("ts_first")] + [e["ts"] for e in lead_events if e.get("ts")]
     lasts = ([f.get("ts_last") or f.get("ts_first") for f in groups if f.get("ts_first")]
              + [e["ts"] for e in lead_events if e.get("ts")])
     first, last = (min(firsts), max(lasts)) if firsts else (None, None)
     reached = {ta for f in groups for ta in rule_meta.finding_tactics(f.get("rid"), f.get("mitre"))}
-    tactics = ", ".join(report_th.tactic(tid, n) for tid, _ta, n in rule_meta.TACTIC_ORDER if tid in reached) or "-"
+    tactic_names = {
+        tid: (name if is_en else report_th.tactic(tid, name))
+        for tid, _ta, name in rule_meta.TACTIC_ORDER
+    }
+    tactics = ", ".join(tactic_names[tid] for tid, _ta, _n in rule_meta.TACTIC_ORDER if tid in reached) or "-"
     suggestions = sum(len(v) for v in views.values())
 
     # Evidence
@@ -224,21 +299,26 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
             if p.get("last"):
                 all_last.append(p["last"])
             gaps = p.get("gap_days") or 0
+            in_lbl = "in" if is_en else "ใน"
+            silent_lbl = (f"{gaps} {'day' if gaps == 1 else 'days'}" if is_en else f"{gaps} วัน") if gaps else "-"
+            mapping = mem.get("mapping") or {}
+            read_as_val = (
+                _read_as_en(mapping.get("name"), universal.item_basis(mapping))
+                if is_en
+                else report_th.read_as_with_basis(mapping.get("name"), universal.item_basis(mapping))
+            )
             evidence.append({
                 "name": mem.get("name") if len(members) == 1 and mem.get("name") == m.get("original_filename")
-                else f"{mem.get('name')} (ใน {m.get('original_filename')})",
+                else f"{mem.get('name')} ({in_lbl} {m.get('original_filename')})",
                 "product": _product(p.get("product")) if p.get("product")
                 else ", ".join(_product(x) for x in m.get("products") or []) or "-",
                 "first": (p.get("first") or "-")[:19], "last": (p.get("last") or "-")[:19],
-                "silent_days": f"{gaps} วัน" if gaps else "-",
+                "silent_days": silent_lbl,
                 "size": _size(mem.get("bytes")), "sha256": ev.get("sha256") or "-",
                 "sha256_short": (ev.get("sha256") or "-")[:16],
-                "read_as": report_th.read_as_with_basis(
-                    (mem.get("mapping") or {}).get("name"),
-                    universal.item_basis(mem.get("mapping")),
-                ),
+                "read_as": read_as_val,
                 "rows_read": f"{mem.get('rows') or 0:,}",
-                "rows_not_read": f"{((mem.get('mapping') or {}).get('coverage') or {}).get('not_loaded') or 0:,}",
+                "rows_not_read": f"{(mapping.get('coverage') or {}).get('not_loaded') or 0:,}",
                 "verified": _local(verified), "received": _local(ev.get("recorded_at")),
                 "received_by": ev.get("recorded_by") or "-",
             })
@@ -246,8 +326,9 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
     # Standards (the case flow's, each once) and the reproducibility record
     used: dict[str, list[str]] = {}
     for step in case_flow.STEPS:
+        step_title = step["title"] if is_en else report_th.step(step["title"])
         for s in step["standards"]:
-            used.setdefault(f"{s['source']}", []).append(f"{report_th.step(step['title'])}: {s['ref']}")
+            used.setdefault(f"{s['source']}", []).append(f"{step_title}: {s['ref']}")
     standards = [{"name": n, "used_for": "; ".join(v)} for n, v in used.items()]
     sigma_commits = sorted({((m.get("sigma") or {}).get("provenance") or {}).get("commit") for m in cases} - {None})
     feeds = []
@@ -255,12 +336,21 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
         for p in sorted(intel.intel_dir().iterdir()):
             if p.is_file() and p.suffix in intel.FEED_SUFFIXES:
                 feeds.append(f"{p.name} ({hashlib.sha256(p.read_bytes()).hexdigest()[:16]})")
-    tools = [
-        {"name": "โปรแกรมวิเคราะห์ (Forensic Analyzer)", "value": "รุ่นของโปรแกรมยังไม่ถูกบันทึก (ดูหัวข้อ 8)"},
-        {"name": "กฎตรวจจับของ SigmaHQ", "value": ", ".join(f"รุ่น (commit) {c}" for c in sigma_commits) or "ไม่ได้ใช้"},
-        {"name": "ฐานข้อมูลข่าวกรองภัยคุกคาม (threat intelligence feeds)", "value": "; ".join(feeds) or "ไม่มี"},
-        {"name": "AI (ร่างบทสรุปผู้บริหารและข้อเสนอแนะ, อธิบายข้อเสนอ - ไม่ตัดสิน)", "value": summary.get("model") or "-"},
-    ]
+    if is_en:
+        tools = [
+            {"name": "Analysis Software (Forensic Analyzer)", "value": "Software version not recorded (see Section 8)"},
+            {"name": "SigmaHQ Detection Rules", "value": ", ".join(f"commit {c}" for c in sigma_commits) or "Not used"},
+            {"name": "Threat Intelligence Feeds", "value": "; ".join(feeds) or "None"},
+            {"name": "AI (drafts Executive Summary and recommendations, explains suggestions - never decides)",
+             "value": summary.get("model") or "-"},
+        ]
+    else:
+        tools = [
+            {"name": "โปรแกรมวิเคราะห์ (Forensic Analyzer)", "value": "รุ่นของโปรแกรมยังไม่ถูกบันทึก (ดูหัวข้อ 8)"},
+            {"name": "กฎตรวจจับของ SigmaHQ", "value": ", ".join(f"รุ่น (commit) {c}" for c in sigma_commits) or "ไม่ได้ใช้"},
+            {"name": "ฐานข้อมูลข่าวกรองภัยคุกคาม (threat intelligence feeds)", "value": "; ".join(feeds) or "ไม่มี"},
+            {"name": "AI (ร่างบทสรุปผู้บริหารและข้อเสนอแนะ, อธิบายข้อเสนอ - ไม่ตัดสิน)", "value": summary.get("model") or "-"},
+        ]
 
     # Attack timeline, path, findings
     timeline = []
@@ -268,26 +358,30 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
     for n, f in enumerate(groups, 1):
         ref = f"F{n}"
         ta = rule_meta.finding_tactics(f.get("rid"), f.get("mitre"))
-        names = {tid: report_th.tactic(tid, name) for tid, _x, name in rule_meta.TACTIC_ORDER}
         timeline.append({"ref": ref, "time": (f.get("ts_first") or "-")[:19],
-                         "tactic": ", ".join(names.get(x, x) for x in ta) or "-",
-                         "finding": f"{f.get('fd') + ' ' if f.get('fd') else ''}{_title(f['rid'])}",
+                         "tactic": ", ".join(tactic_names.get(x, x) for x in ta) or "-",
+                         "finding": f"{f.get('fd') + ' ' if f.get('fd') else ''}{_title(f['rid'], lang)}",
                          "src": f.get("srcip") or "-", "dst": "-", "account": f.get("username") or "-",
                          "events": f"{f.get('cnt') or 0:,}"})
         rv = f.get("review") or {}
-        confirmed.append({"ref": ref, "fd": f.get("fd") or "-", "rule": f"{f['rid']} {_title(f['rid'])}",
-                          "level": LEVEL_TH.get(f.get("level"), f.get("level") or "-"), "entity": _entity(f),
+        confirmed.append({"ref": ref, "fd": f.get("fd") or "-", "rule": f"{f['rid']} {_title(f['rid'], lang)}",
+                          "level": level_map.get(f.get("level"), f.get("level") or "-"), "entity": _entity(f),
                           # The date too: a group may run over several days (it read 02:04 - 05:10).
                           "first": (f.get("ts_first") or "-")[:19], "last": (f.get("ts_last") or "-")[:19],
                           "events": f"{f.get('cnt') or 0:,}",
                           "admiralty": (f.get("admiralty") or {}).get("code") or "-",
-                          "note": DECISION_TH.get(rv.get("status"), rv.get("status") or "-")
+                          "note": decision_map.get(rv.get("status"), rv.get("status") or "-")
                           + (f" - {rv.get('note')}" if rv.get("note") else "")})
     # Events the analyst confirmed while following a lead (attack_tracking.md AT-D7): no rule named
     # them, so they carry E<n> and the event itself, in time order among the groups.
     for n, e in enumerate(lead_events, 1):
+        lead_finding = (
+            f"{e.get('event') or 'Event'} (confirmed by analyst via lead tracking)"
+            if is_en
+            else f"{e.get('event') or 'เหตุการณ์'} (ผู้วิเคราะห์ยืนยันจากการไล่ตามรอย)"
+        )
         timeline.append({"ref": f"E{n}", "time": (e.get("ts") or "-")[:19], "tactic": "-",
-                         "finding": f"{e.get('event') or 'เหตุการณ์'} (ผู้วิเคราะห์ยืนยันจากการไล่ตามรอย)",
+                         "finding": lead_finding,
                          "src": e.get("src") or e.get("host") or "-",
                          "dst": f"{e.get('dst')}{':' + str(e['port']) if e.get('port') else ''}" if e.get("dst") else "-",
                          "account": e.get("account") or "-", "events": "1"})
@@ -302,9 +396,9 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
         for f in views[m["case_id"]]:
             rv = f.get("review") or {}
             if rv.get("status") == review.REJECTED:
-                rejected.append({"fd": f.get("fd") or "-", "rule": f"{f['rid']} {_title(f['rid'])}",
+                rejected.append({"fd": f.get("fd") or "-", "rule": f"{f['rid']} {_title(f['rid'], lang)}",
                                  "entity": _entity(f),
-                                 "reason": REASON_TH.get(rv.get("reason_code"), rv.get("reason_code") or "-")
+                                 "reason": reason_map.get(rv.get("reason_code"), rv.get("reason_code") or "-")
                                  + (f" - {rv.get('note')}" if rv.get("note") else "")})
         fd_of = {f["key"]: f.get("fd") for f in views[m["case_id"]]}
         for e in review.log(m["case_id"]):
@@ -312,8 +406,8 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
                 continue
             decisions.append({"time": _local(e.get("ts")), "actor": e.get("actor") or "-",
                               "fd": fd_of.get(e.get("finding_key")) or e.get("finding_key", "")[:60],
-                              "decision": DECISION_TH.get(e.get("status"), e.get("status") or "-"),
-                              "reason": REASON_TH.get(e.get("reason_code"), e.get("reason_code") or "")
+                              "decision": decision_map.get(e.get("status"), e.get("status") or "-"),
+                              "reason": reason_map.get(e.get("reason_code"), e.get("reason_code") or "")
                               + (f" - {e.get('note')}" if e.get("note") else "")})
     for f in groups:
         if f["rid"] not in rules:
@@ -322,10 +416,14 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
             except KeyError:
                 d = {"title": f["rid"], "level": f.get("level"), "techniques": f.get("mitre") or []}
             origin = rule_meta.RULE_META.get(f["rid"], {}).get("origin")
-            rules[f["rid"]] = {"id": f["rid"], "title": report_th.rule(f["rid"], d.get("title") or f["rid"], origin),
-                               "level": LEVEL_TH.get(d.get("level"), d.get("level") or "-"),
-                               "source": f"SigmaHQ (ผู้เขียน: {d.get('author') or 'ไม่ระบุ'})"
-                               if origin == "SigmaHQ" else "พัฒนาเอง (in-house)",
+            rule_title = (d.get("title") or f["rid"]) if is_en else report_th.rule(f["rid"], d.get("title") or f["rid"], origin)
+            if is_en:
+                src_lbl = f"SigmaHQ (author: {d.get('author') or 'unspecified'})" if origin == "SigmaHQ" else "In-house"
+            else:
+                src_lbl = f"SigmaHQ (ผู้เขียน: {d.get('author') or 'ไม่ระบุ'})" if origin == "SigmaHQ" else "พัฒนาเอง (in-house)"
+            rules[f["rid"]] = {"id": f["rid"], "title": rule_title,
+                               "level": level_map.get(d.get("level"), d.get("level") or "-"),
+                               "source": src_lbl,
                                "techniques": ", ".join(d.get("techniques") or f.get("mitre") or []) or "-"}
 
     # Limitations (ACPO 6.3, 6.5.3) and what better logging would have shown
@@ -334,45 +432,75 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
         for s in m.get("skipped_members") or []:
             name = s.get("name") if isinstance(s, dict) else s
             why = s.get("reason") if isinstance(s, dict) else None
-            limitations.append(f"{name} (ใน {m.get('original_filename')}) ไม่ได้วิเคราะห์"
-                               + (f" เพราะ{report_th.skipped(why)}" if why else ""))
+            if is_en:
+                limitations.append(f"{name} (in {m.get('original_filename')}) was not analysed"
+                                   + (f": {why}" if why else ""))
+            else:
+                limitations.append(f"{name} (ใน {m.get('original_filename')}) ไม่ได้วิเคราะห์"
+                                   + (f" เพราะ{report_th.skipped(why)}" if why else ""))
         for p in m.get("periods") or []:
             if p.get("gap_days"):
-                limitations.append(f"{p.get('item')}: ไม่มีเหตุการณ์ {p['gap_days']} วันในช่วงที่หลักฐานครอบคลุม")
+                if is_en:
+                    limitations.append(f"{p.get('item')}: {p['gap_days']} silent day(s) with no events during evidence period")
+                else:
+                    limitations.append(f"{p.get('item')}: ไม่มีเหตุการณ์ {p['gap_days']} วันในช่วงที่หลักฐานครอบคลุม")
             if p.get("rows_without_time"):
-                limitations.append(f"{p.get('item')}: {p['rows_without_time']:,} เหตุการณ์ไม่มีเวลาที่อ่านได้")
+                if is_en:
+                    limitations.append(f"{p.get('item')}: {p['rows_without_time']:,} event(s) had no parseable timestamp")
+                else:
+                    limitations.append(f"{p.get('item')}: {p['rows_without_time']:,} เหตุการณ์ไม่มีเวลาที่อ่านได้")
         for ta in m.get("time_applied") or []:
             if not ta.get("zone") and ta.get("rows_without_offset"):
-                limitations.append(f"{ta.get('item')}: เวลาในล็อกไม่ระบุเขตเวลา ถือเป็น GMT+7 "
-                                   f"({ta['rows_without_offset']:,} เหตุการณ์)")
+                if is_en:
+                    limitations.append(f"{ta.get('item')}: log timestamps had no timezone offset; assumed GMT+7 "
+                                       f"({ta['rows_without_offset']:,} events)")
+                else:
+                    limitations.append(f"{ta.get('item')}: เวลาในล็อกไม่ระบุเขตเวลา ถือเป็น GMT+7 "
+                                       f"({ta['rows_without_offset']:,} เหตุการณ์)")
         for prod in m.get("detection") or []:
             for a in prod.get("areas") or []:
                 if a.get("status") == "n/a":
-                    area, why = report_th.area(a.get("name") or ""), report_th.not_applicable(a.get("reason"))
-                    limitations.append(f"{prod.get('name')} - {area}: ไม่มีกฎตรวจจับ เพราะ{why}")
-                    logging_recs.append(f"{prod.get('name')} - {area}: {why}")
-    limitations.append("รุ่นของโปรแกรมวิเคราะห์ยังไม่ถูกบันทึกในห่วงโซ่การครอบครอง จึงระบุได้เฉพาะรุ่นของกฎ SigmaHQ "
-                       "และโมเดล AI")
-    limitations.append("ยังไม่มีการบันทึกสมมติฐานทางเลือกและช่วงที่ไม่มีหลักฐานระหว่างขั้นการโจมตีในระบบ "
-                       "- ผู้วิเคราะห์ต้องเขียนในหัวข้อ 5")
+                    if is_en:
+                        area_name, why_en = a.get("name") or "", a.get("reason") or "-"
+                        limitations.append(f"{prod.get('name')} - {area_name}: no detection rules ({why_en})")
+                        logging_recs.append(f"{prod.get('name')} - {area_name}: {why_en}")
+                    else:
+                        area, why = report_th.area(a.get("name") or ""), report_th.not_applicable(a.get("reason"))
+                        limitations.append(f"{prod.get('name')} - {area}: ไม่มีกฎตรวจจับ เพราะ{why}")
+                        logging_recs.append(f"{prod.get('name')} - {area}: {why}")
+    if is_en:
+        limitations.append("The analyzer software version is not yet recorded in the chain of custody; only SigmaHQ rule "
+                           "commits and the AI model identifier are recorded.")
+        limitations.append("Alternative hypotheses and evidence gaps between attack stages are not yet tracked in the tool "
+                           "- the analyst should document them in Section 5.")
+    else:
+        limitations.append("รุ่นของโปรแกรมวิเคราะห์ยังไม่ถูกบันทึกในห่วงโซ่การครอบครอง จึงระบุได้เฉพาะรุ่นของกฎ SigmaHQ "
+                           "และโมเดล AI")
+        limitations.append("ยังไม่มีการบันทึกสมมติฐานทางเลือกและช่วงที่ไม่มีหลักฐานระหว่างขั้นการโจมตีในระบบ "
+                           "- ผู้วิเคราะห์ต้องเขียนในหัวข้อ 5")
     limitations = list(dict.fromkeys(limitations))
     # Section 9: the report's AI drafts them from the confirmed groups, in the summary's call
     # (2026-11-03, the user chose "A" - each case's AI narrative read suggestions not decided).
     recommendations = [f"{r['text']} [{', '.join(labels.get(x, x) for x in r['refs'])}]"
                        for r in summary.get("recommendations") or []]
     for w in summary.get("recommendation_warnings") or []:
-        why = " และ".join(report_summary.thai(p) for p in w["problems"])
-        recommendations.append(f"[ระบบตัดข้อเสนอนี้ออก เพราะ{why} - ข้อความเดิม: {w.get('text')}]")
+        if is_en:
+            why = "; ".join(w["problems"])
+            recommendations.append(f"[Recommendation omitted by grounding check ({why}) - original text: {w.get('text')}]")
+        else:
+            why = " และ".join(report_summary.thai(p) for p in w["problems"])
+            recommendations.append(f"[ระบบตัดข้อเสนอนี้ออก เพราะ{why} - ข้อความเดิม: {w.get('text')}]")
 
-    versions = [{"date_be": _date_be(datetime.fromisoformat(e["ts"]).astimezone(TZ), full=True),
+    default_details = "System-generated draft" if is_en else "ฉบับร่างจากระบบ"
+    versions = [{"date_be": _date_str(datetime.fromisoformat(e["ts"]).astimezone(TZ), lang, full=True),
                  "editor": e.get("actor_name") or e.get("actor"), "version": e.get("version"),
                  "details": e.get("details") or ""} for e in drafts(company_id, project_id)]
-    versions.append({"date_be": _date_be(now, full=True), "editor": actor.get("name") or actor["email"],
-                     "version": version, "details": details or "ฉบับร่างจากระบบ"})
+    versions.append({"date_be": _date_str(now, lang, full=True), "editor": actor.get("name") or actor["email"],
+                     "version": version, "details": details or default_details})
     blank = {"name": "", "position": ""}
     return {
         "customer": company.get("name") or company_id, "project": project.get("name") or project_id,
-        "version": version, "date_be": _date_be(now), "versions": versions,
+        "version": version, "date_be": _date_str(now, lang), "versions": versions,
         "author": {"name": actor.get("name") or actor["email"], "position": people.get("author_position") or ""},
         "approver": {"name": people.get("approver_name") or "", "position": people.get("approver_position") or ""}
         if people.get("approver_name") else blank,
@@ -381,7 +509,7 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
         if people.get("coordinator_name") else blank,
         "ai_model": summary.get("model") or "-", "exec_summary": exec_summary,
         "question": question_text(project) or "-",
-        "first_confirmed": (first or "-")[:19], "last_confirmed": (last or "-")[:19], "dwell": _dwell(first, last),
+        "first_confirmed": (first or "-")[:19], "last_confirmed": (last or "-")[:19], "dwell": _dwell(first, last, lang),
         "confirmed_count": str(len(groups) + len(lead_events)), "suggestion_count": str(suggestions),
         "tactics": tactics,
         "period_from": (min(all_first) if all_first else "-")[:19], "period_to": (max(all_last) if all_last else "-")[:19],
@@ -545,26 +673,38 @@ def next_version(company_id: str, project_id: str) -> str:
 
 
 def make_draft(company_id: str, project_id: str, actor: dict, *, details: str = "", people: dict | None = None,
-               png: bytes | None = None, svg: bytes | None = None, summarise=None) -> dict:
-    """Build, keep and log one draft; returns its log line. Raises NotReady / BadInput."""
+               png: bytes | None = None, svg: bytes | None = None, summarise=None,
+               lang: str = report_skeleton.DEFAULT_LANG) -> dict:
+    """Build, keep and log one draft in `lang` ('th' or 'en'); returns its log line.
+    Raises NotReady / BadInput."""
     from docx.shared import Mm
     from docxtpl import DocxTemplate, InlineImage
 
-    g = gate(company_id, project_id)
+    try:
+        lang = report_skeleton.normalize_lang(lang)
+    except ValueError as exc:
+        raise BadInput(str(exc)) from None
+    g = gate(company_id, project_id, lang=lang)
     if not g["open"]:
         raise NotReady("; ".join(g["reasons"]))
     check_png(png)
     svg = check_svg(svg)
     if svg and not png:
         raise BadInput("an SVG needs its PNG beside it (older Word and LibreOffice show the PNG)")
-    skeleton = report_skeleton.current()
+    skeleton = report_skeleton.current(lang)
+    if skeleton is None:
+        raise NotReady(f"no {lang.upper()} report skeleton uploaded yet - upload one in Settings")
     project = storage.load_project(company_id, project_id)
     t = projects.timeline(company_id, project_id)
     gr = projects.graph(company_id, project_id)
-    summary = (summarise or report_summary.draft)(question_text(project), t["findings"], gr["graph"]["edges"])
+    summary_fn = summarise or report_summary.draft
+    if "lang" in inspect.signature(summary_fn).parameters:
+        summary = summary_fn(question_text(project), t["findings"], gr["graph"]["edges"], lang=lang)
+    else:
+        summary = summary_fn(question_text(project), t["findings"], gr["graph"]["edges"])
     # The model takes 10-60 s. A decision changed meanwhile would leave the summary citing F<n>
     # that section 7 numbers differently, or a group no longer confirmed: refuse, make it again.
-    again = gate(company_id, project_id)
+    again = gate(company_id, project_id, lang=lang)
     def confirmed_of(tl):
         return ([(f["case_id"], f["key"]) for f in tl["findings"]]
                 + [(e["case_id"], e["row_id"]) for e in tl.get("events") or []])
@@ -574,10 +714,14 @@ def make_draft(company_id: str, project_id: str, actor: dict, *, details: str = 
         raise NotReady("a decision or a case changed while the draft was being made - make it again")
     now = datetime.now(TZ)
     version = next_version(company_id, project_id)
-    ctx = context(company_id, project_id, actor, people or {}, version, details, now, summary, t=t, g=gr)
+    ctx = context(company_id, project_id, actor, people or {}, version, details, now, summary, t=t, g=gr, lang=lang)
     tpl = DocxTemplate(str(report_skeleton.path(skeleton["sha256"])))
-    ctx["attack_path_image"] = (InlineImage(tpl, io.BytesIO(png), width=Mm(160)) if png else
-                                "[ไม่ได้แนบภาพเส้นทางการโจมตี - ผู้วิเคราะห์ใส่เองได้จากหน้า Attack path]")
+    no_img = (
+        "[No attack path image attached - analyst may insert one from the Attack path page]"
+        if lang == "en"
+        else "[ไม่ได้แนบภาพเส้นทางการโจมตี - ผู้วิเคราะห์ใส่เองได้จากหน้า Attack path]"
+    )
+    ctx["attack_path_image"] = InlineImage(tpl, io.BytesIO(png), width=Mm(160)) if png else no_img
     # Escaped and sandboxed: without autoescape an "&" in any value was dropped ("MITRE ATT&CK"
     # came out "MITRE ATT", measured 2026-11-03); sandbox_env blocks Jinja SSTI (dunder access).
     tpl.render(ctx, jinja_env=report_skeleton.sandbox_env(), autoescape=True)
@@ -598,7 +742,7 @@ def make_draft(company_id: str, project_id: str, actor: dict, *, details: str = 
         tmp.replace(d / name)
         return hashchain.append(storage.project_log_path(company_id, project_id), {
             "action": "report_draft", "actor": actor["email"], "actor_name": actor.get("name"),
-            "version": version, "file": name, "sha256": sha, "bytes": len(data),
+            "version": version, "file": name, "sha256": sha, "bytes": len(data), "lang": lang,
             "skeleton_sha256": skeleton["sha256"], "details": (details or "")[:500],
             # The cover-page names, so the page offers them again for the next draft.
             "people": {k: v for k, v in (people or {}).items() if v},
@@ -643,11 +787,15 @@ def listing(company_id: str, project_id: str) -> dict:
     """The Report section of a project: the gate, every draft and final with its digest."""
     d = drafts(company_id, project_id)
     f = finals(company_id, project_id)
+    by_lang = report_skeleton.current_by_lang()
     return {"gate": gate(company_id, project_id),
             "next_version": next_version(company_id, project_id),
             "skeleton": report_skeleton.current(),
-            "drafts": [{k: e.get(k) for k in ("ts", "actor", "actor_name", "version", "file", "sha256", "bytes",
-                                                "skeleton_sha256", "details", "summary")} for e in d],
+            "skeletons": by_lang,
+            "available_langs": [k for k, v in by_lang.items() if v],
+            "drafts": [{**{k: e.get(k) for k in ("ts", "actor", "actor_name", "version", "file", "sha256", "bytes",
+                                                 "skeleton_sha256", "details", "summary")},
+                        "lang": e.get("lang") or report_skeleton.DEFAULT_LANG} for e in d],
             "finals": [{k: e.get(k) for k in ("ts", "actor", "version", "file", "original_name", "sha256", "bytes")}
                        for e in f]}
 
@@ -669,9 +817,12 @@ def all_files() -> list[dict]:
             for e in _entries(co, pj):
                 kind = {"report_draft": "draft", "report_final": "final"}.get(e.get("action"))
                 if kind:
-                    rows.append({**where, "kind": kind,
-                                 **{k: e.get(k) for k in ("ts", "actor", "actor_name", "version", "file",
-                                                          "original_name", "sha256", "bytes")}})
+                    row = {**where, "kind": kind,
+                           **{k: e.get(k) for k in ("ts", "actor", "actor_name", "version", "file",
+                                                    "original_name", "sha256", "bytes")}}
+                    if kind == "draft":
+                        row["lang"] = e.get("lang") or report_skeleton.DEFAULT_LANG
+                    rows.append(row)
     # Newest first; the file name breaks a tie (a draft and its final in the same second).
     rows.sort(key=lambda r: (r.get("ts") or "", r.get("file") or ""), reverse=True)
     return rows

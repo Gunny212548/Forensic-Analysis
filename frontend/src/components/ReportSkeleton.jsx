@@ -2,19 +2,23 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { getReportSkeleton, uploadReportSkeleton } from '../api.js'
 import { fmtBytes, fmtTime } from '../format.js'
 
-/** Settings - the report skeleton (docs/specs/forensic_report.md R-D11): the provider's Word
- *  layout every report draft is filled into. An administrator downloads it, edits it in
- *  Word and uploads it again; every version is kept and the newest is used. The server
- *  refuses a skeleton that misses a tag, uses an unknown one or links anything outside
- *  the file, and says why. */
+const LANG_SLOTS = [
+  { id: 'th', label: 'Thai (TH)', short: 'TH', desc: 'Thai forensic report layout' },
+  { id: 'en', label: 'English (EN)', short: 'EN', desc: 'English forensic report layout' },
+]
+
+/** Settings - the report skeletons (docs/specs/forensic_report.md R-D11): the provider's Word
+ *  layouts (Thai and English) every report draft is filled into. An administrator downloads
+ *  a template, edits it in Word and uploads it again; every version is kept and the newest per
+ *  language is used. The server refuses a skeleton that misses a tag, uses an unknown one or
+ *  links anything outside the file, and says why. */
 export default function ReportSkeleton() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [problems, setProblems] = useState([])
-  const [busy, setBusy] = useState(false)
+  const [busyLang, setBusyLang] = useState('')
   const [done, setDone] = useState('')
   const [showTags, setShowTags] = useState(false)
-  const formRef = useRef(null)
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -37,75 +41,101 @@ export default function ReportSkeleton() {
     load()
   }, [load])
 
-  async function upload(e) {
+  async function upload(e, slot) {
     e.preventDefault()
-    const file = formRef.current.elements.file.files[0]
+    const form = e.currentTarget
+    const fileInput = form?.elements?.file
+    const file = fileInput?.files?.[0]
     if (!file) {
-      setError('Choose the skeleton (.docx)')
+      setError(`Choose a ${slot.label} skeleton (.docx)`)
       return
     }
-    setBusy(true)
+    setBusyLang(slot.id)
     setError('')
     setProblems([])
     setDone('')
     try {
-      const line = await uploadReportSkeleton(file)
+      const line = await uploadReportSkeleton(file, slot.id)
       if (!mountedRef.current) return
-      setDone(`${line.file} is the skeleton now`)
-      if (formRef.current?.elements?.file) formRef.current.elements.file.value = ''
+      setDone(`${line.file} is now the active ${slot.label} skeleton`)
+      if (fileInput) fileInput.value = ''
       await load()
     } catch (err) {
       if (!mountedRef.current) return
       setError(err.message)
       setProblems(err.problems || [])
     } finally {
-      if (mountedRef.current) setBusy(false)
+      if (mountedRef.current) setBusyLang('')
     }
   }
 
-  const cur = data?.current
+  const byLang = data?.by_lang || { th: data?.current || null, en: null }
+  const anyUploaded = Boolean(byLang.th || byLang.en)
+  const activeShas = new Set([byLang.th?.sha256, byLang.en?.sha256].filter(Boolean))
   const href = (sha) => `/api/settings/report-skeleton/${sha}`
   return (
     <div className="panel">
-      <h2>Report skeleton</h2>
+      <h2>Report skeletons</h2>
       <p className="cell-sub">
-        The Word layout every report draft is filled into - letterhead, headers, footers, the
-        sections and their tags. Download it, change it in Word, upload it again; the newest is
-        used and every earlier one is kept.
+        Word layouts (.docx) filled into report drafts — upload Thai and English templates independently so
+        analysts can pick the report language per draft without re-uploading. Every earlier version is kept.
       </p>
-      {cur ? (
-        <dl className="cp-dl">
-          <dt>In use</dt>
-          <dd>
-            <a href={href(cur.sha256)} download>{cur.file || 'skeleton.docx'}</a>{' '}
-            <span className="cell-sub">{fmtBytes(cur.bytes)}</span>
-          </dd>
-          <dt>Uploaded</dt>
-          <dd>{fmtTime(cur.ts)} by {cur.actor}</dd>
-          <dt>SHA-256</dt>
-          <dd className="mono cell-sub">{cur.sha256}</dd>
-        </dl>
-      ) : (
+      {data && !anyUploaded && (
         <div className="rv-gate blocked">
-          No skeleton uploaded - no report draft can be made until one is.
+          No report skeleton uploaded yet - upload at least one (.docx) below before making a report draft.
         </div>
       )}
-      <form ref={formRef} className="lc-form report-form" onSubmit={upload}>
-        <label>
-          Upload a skeleton (.docx, at most {data ? fmtBytes(data.max_bytes) : '20 MB'})
-          <input type="file" name="file" accept=".docx" />
-        </label>
-        <div className="lc-actions">
-          <button type="submit" disabled={busy}>{busy ? 'Checking...' : 'Upload'}</button>
-        </div>
-      </form>
-      {error && <div className="lc-error">{error}</div>}
+      <div className="rp-skel-grid">
+        {LANG_SLOTS.map((slot) => {
+          const cur = byLang[slot.id] || null
+          return (
+            <div key={slot.id} className="rp-skel-card">
+              <div className="rp-skel-head">
+                <div>
+                  <strong>{slot.label}</strong>
+                  <div className="cell-sub">{slot.desc}</div>
+                </div>
+                <span className={`ui-badge ${cur ? 'tone-ok' : 'tone-muted'}`}>
+                  {cur ? 'In use' : 'Not uploaded'}
+                </span>
+              </div>
+              {cur ? (
+                <dl className="cp-dl">
+                  <dt>File</dt>
+                  <dd>
+                    <a href={href(cur.sha256)} download>{cur.file || 'skeleton.docx'}</a>{' '}
+                    <span className="cell-sub">{fmtBytes(cur.bytes)}</span>
+                  </dd>
+                  <dt>Uploaded</dt>
+                  <dd>{fmtTime(cur.ts)} by {cur.actor}</dd>
+                  <dt>SHA-256</dt>
+                  <dd className="mono cell-sub" title={cur.sha256}>{cur.sha256?.slice(0, 16)}…</dd>
+                </dl>
+              ) : (
+                <div className="cell-sub">No {slot.label} template uploaded yet.</div>
+              )}
+              <form className="lc-form rp-skel-form" onSubmit={(e) => upload(e, slot)}>
+                <label>
+                  Upload {slot.label} (.docx, max {data ? fmtBytes(data.max_bytes) : '20 MB'})
+                  <input type="file" name="file" accept=".docx" aria-label={`Upload ${slot.label} skeleton`} />
+                </label>
+                <div className="lc-actions">
+                  <button type="submit" disabled={!!busyLang}>
+                    {busyLang === slot.id ? 'Checking...' : cur ? `Replace ${slot.short}` : `Upload ${slot.short}`}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )
+        })}
+      </div>
+      {error && <div className="lc-error" role="alert">{error}</div>}
       {problems.length > 0 && (
         <ul className="lc-error">
           {problems.map((p) => <li key={p}>{p}</li>)}
         </ul>
       )}
-      {done && <div className="status-line ok">{done}</div>}
+      {done && <div className="status-line ok" role="status">{done}</div>}
 
       {data && (
         <>
@@ -142,13 +172,14 @@ export default function ReportSkeleton() {
               </p>
             </div>
           )}
-          {data.history.length > 1 && (
+          {(data.history || []).length > 0 && (
             <>
-              <div className="section-label">Earlier skeletons</div>
+              <div className="section-label">Skeleton history ({data.history.length})</div>
               <div className="table-scroll">
                 <table className="ov-table">
                   <thead>
                     <tr>
+                      <th>Lang</th>
                       <th>Uploaded</th>
                       <th>By</th>
                       <th>File</th>
@@ -156,14 +187,22 @@ export default function ReportSkeleton() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.history.slice(1).map((e) => (
-                      <tr key={e.seq ?? e.sha256 + e.ts}>
-                        <td className="cell-sub">{fmtTime(e.ts)}</td>
-                        <td className="mono">{e.actor}</td>
-                        <td><a href={href(e.sha256)} download>{e.file || 'skeleton.docx'}</a></td>
-                        <td className="mono cell-sub">{e.sha256.slice(0, 16)}</td>
-                      </tr>
-                    ))}
+                    {data.history.map((e) => {
+                      const entryLang = (e.lang || 'th').toLowerCase()
+                      const isActive = activeShas.has(e.sha256) && byLang[entryLang]?.sha256 === e.sha256
+                      return (
+                        <tr key={e.seq ?? `${entryLang}-${e.sha256}-${e.ts}`}>
+                          <td>
+                            <span className="rp-lang-badge">{entryLang.toUpperCase()}</span>
+                            {isActive && <span className="cell-sub"> active</span>}
+                          </td>
+                          <td className="cell-sub">{fmtTime(e.ts)}</td>
+                          <td className="mono">{e.actor}</td>
+                          <td><a href={href(e.sha256)} download>{e.file || 'skeleton.docx'}</a></td>
+                          <td className="mono cell-sub" title={e.sha256}>{e.sha256.slice(0, 16)}</td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>

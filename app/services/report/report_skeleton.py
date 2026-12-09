@@ -26,6 +26,23 @@ from ..store import hashchain
 MAX_BYTES = 20 * 1024 * 1024
 MAX_UNCOMPRESSED = 100 * 1024 * 1024
 LOCK = threading.Lock()
+LANGUAGES = ("th", "en")
+DEFAULT_LANG = "th"
+
+
+def normalize_lang(lang: str | None) -> str:
+    """Validate and normalize a report language code ('th' or 'en').
+    Empty/None defaults to 'th' for backward compatibility."""
+    if lang is None:
+        return DEFAULT_LANG
+    if not isinstance(lang, str):
+        raise ValueError(f"lang must be one of {', '.join(LANGUAGES)}")
+    val = lang.strip().lower()
+    if not val:
+        return DEFAULT_LANG
+    if val not in LANGUAGES:
+        raise ValueError(f"unsupported report language {lang!r}; expected one of {', '.join(LANGUAGES)}")
+    return val
 
 # Every top-level tag a draft fills, with what it holds - the Settings page lists them.
 TAGS: dict[str, str] = {
@@ -100,15 +117,27 @@ def path(sha256: str) -> Path:
 
 def history() -> list[dict]:
     p = log_path()
-    return [e for e in hashchain.entries(p) if e.get("action") == "skeleton_uploaded"] if p.exists() else []
+    if not p.exists():
+        return []
+    return [{**e, "lang": e.get("lang") or DEFAULT_LANG}
+            for e in hashchain.entries(p) if e.get("action") == "skeleton_uploaded"]
 
 
-def current() -> dict | None:
-    """The skeleton drafts are made from: the newest upload whose file is there."""
+def current(lang: str | None = None) -> dict | None:
+    """The skeleton drafts are made from: the newest upload (optionally for `lang`)
+    whose file is there. Legacy entries without `lang` count as 'th'."""
+    target = normalize_lang(lang) if lang is not None else None
     for e in reversed(history()):
+        if target is not None and e["lang"] != target:
+            continue
         if path(e["sha256"]).exists():
             return e
     return None
+
+
+def current_by_lang() -> dict[str, dict | None]:
+    """The active skeleton for each supported language: {'th': ..., 'en': ...}."""
+    return {code: current(code) for code in LANGUAGES}
 
 
 def sample_context(template) -> dict:
@@ -302,8 +331,10 @@ class Refused(Exception):
         self.problems = problems
 
 
-def upload(actor: str, filename: str, data: bytes) -> dict:
-    """Check, keep and log a skeleton; it becomes the current one. Raises Refused."""
+def upload(actor: str, filename: str, data: bytes, lang: str = DEFAULT_LANG) -> dict:
+    """Check, keep and log a skeleton for `lang` ('th' or 'en'); it becomes the active one
+    for that language without overwriting the other. Raises Refused / ValueError."""
+    norm_lang = normalize_lang(lang)
     problems, used = check(data)
     if problems:
         raise Refused(problems)
@@ -318,4 +349,5 @@ def upload(actor: str, filename: str, data: bytes) -> dict:
         return hashchain.append(log_path(), {
             "action": "skeleton_uploaded", "actor": actor, "sha256": sha,
             "file": (filename or "")[:200], "bytes": len(data), "tags": sorted(used),
+            "lang": norm_lang,
         })

@@ -16,6 +16,11 @@ import { exportSvg } from './svgExport.js'
  *  with only "what changed" open - the cover-page names fold, filled in from the last
  *  draft - then the earlier versions and every final, folded. */
 
+const LANG_OPTIONS = [
+  { id: 'th', label: 'ไทย (TH)', name: 'Thai', full: 'Thai (TH)' },
+  { id: 'en', label: 'English (EN)', name: 'English', full: 'English (EN)' },
+]
+
 const PEOPLE = [
   ['author_position', 'Your position (author)', 'e.g. Forensic Analyst'],
   ['approver_name', 'Reviewer / approver', 'name - or leave blank, fill in Word'],
@@ -95,6 +100,7 @@ export default function ReportPanel({ project, fromCase = false }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const [done, setDone] = useState('')
+  const [lang, setLang] = useState('th')
   const formRef = useRef(null)
   const graphRef = useRef(null)
 
@@ -112,13 +118,26 @@ export default function ReportPanel({ project, fromCase = false }) {
     load()
   }, [load])
 
+  const availableLangs = Array.isArray(data?.available_langs)
+    ? data.available_langs
+    : data?.skeletons
+      ? Object.entries(data.skeletons).filter(([, v]) => v).map(([k]) => k)
+      : data?.gate?.open ? ['th'] : []
+  const availKey = availableLangs.join(',')
+  useEffect(() => {
+    if (!availKey) return
+    const list = availKey.split(',')
+    setLang((prev) => (list.includes(prev) ? prev : list.includes('th') ? 'th' : list[0]))
+  }, [availKey])
+
   const mayMake = can('case:analyze')
+  const langReady = availableLangs.length === 0 || availableLangs.includes(lang)
 
   async function makeDraft(e) {
     e.preventDefault()
     // Read at click time (autofill fires no input events - CLAUDE.md, Login.jsx).
     const f = formRef.current.elements
-    const fields = { details: f.details.value.trim() }
+    const fields = { lang, details: f.details.value.trim() }
     for (const [k] of PEOPLE) fields[k] = f[k].value.trim()
     setBusy('draft')
     setError('')
@@ -128,7 +147,7 @@ export default function ReportPanel({ project, fromCase = false }) {
       const svg = graphRef.current?.querySelector('svg')
       if (svg) pictures = await exportSvg(svg)
       const line = await makeReportDraft(co, pj, fields, pictures.png, pictures.svg)
-      setDone(`Draft ${line.version} made - download it above`)
+      setDone(`Draft ${line.version} (${(line.lang || lang).toUpperCase()}) made - download it above`)
       await load()
     } catch (err) {
       setError(err.message)
@@ -206,6 +225,7 @@ export default function ReportPanel({ project, fromCase = false }) {
                 <div className="rp-latest-head">
                   <span className="rp-kicker">Latest draft</span>
                   <span className="rp-version mono">{latest.version}</span>
+                  <span className="rp-lang-badge">{(latest.lang || 'th').toUpperCase()}</span>
                   <span className="cell-sub">{fmtTime(latest.ts)} · {latest.actor_name || latest.actor}</span>
                 </div>
                 {/* Not the typed "what changed": it is the Thai draft's change-log text, and the
@@ -229,16 +249,48 @@ export default function ReportPanel({ project, fromCase = false }) {
             {/* Keyed on the latest version, so the names it was made with come back as the
                 defaults once a new draft is in. */}
             <form key={latest?.version || 'none'} ref={formRef} className="rp-make" onSubmit={makeDraft}>
+              <div className="rp-lang-bar">
+                <span className="rp-field-label">Report language</span>
+                <div className="rp-lang-opts" role="radiogroup" aria-label="Report language">
+                  {LANG_OPTIONS.map((opt) => {
+                    const available = availableLangs.includes(opt.id)
+                    const active = lang === opt.id
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`rp-lang-btn${active ? ' on' : ''}`}
+                        disabled={!available || !!busy}
+                        title={available ? `Make ${opt.name} report draft` : `${opt.full} — upload template in Settings`}
+                        onClick={() => setLang(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
+                </div>
+                {LANG_OPTIONS.filter((opt) => !availableLangs.includes(opt.id)).map((opt) => (
+                  <span key={opt.id} className="cell-sub">
+                    {opt.full} — {can('account:manage')
+                      ? <a href="#/settings">upload template in Settings</a>
+                      : 'upload template in Settings'}
+                  </span>
+                ))}
+              </div>
               <div className="rp-make-row">
                 <label className="rp-field">
                   <span>
                     What changed in {data.next_version}{' '}
-                    <span className="cell-sub">- goes into the Word draft&apos;s change log only (the draft is written in Thai)</span>
+                    <span className="cell-sub">
+                      - goes into the Word draft&apos;s change log only (the draft is written in {lang === 'en' ? 'English' : 'Thai'})
+                    </span>
                   </span>
                   <input type="text" name="details" maxLength={500}
                          placeholder={latest ? 'e.g. corrected after review' : 'e.g. first draft for review'} />
                 </label>
-                <button type="submit" disabled={!gate.open || !mayMake || !!busy}
+                <button type="submit" disabled={!gate.open || !mayMake || !langReady || !!busy}
                         title={!mayMake ? why('case:analyze') : !gate.open ? `Waiting for: ${gate.reasons.join('; ')}` : undefined}>
                   {busy === 'draft' ? 'Making - the AI is writing (about 30 s)...' : `Make draft ${data.next_version}`}
                 </button>
@@ -287,7 +339,10 @@ export default function ReportPanel({ project, fromCase = false }) {
                     <tbody>
                       {earlier.map((d) => (
                         <tr key={d.file}>
-                          <td className="mono" title={`SHA-256 ${d.sha256}`}>{d.version}</td>
+                          <td className="mono" title={`SHA-256 ${d.sha256}`}>
+                            {d.version}{' '}
+                            <span className="rp-lang-badge">{(d.lang || 'th').toUpperCase()}</span>
+                          </td>
                           <td className="cell-sub">{fmtTime(d.ts)}</td>
                           <td>{d.actor_name || d.actor}</td>
                           <td className="cell-sub">{aiLine(d).replace(/^AI: /, '')}</td>

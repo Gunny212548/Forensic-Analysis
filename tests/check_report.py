@@ -623,6 +623,106 @@ except report.NotReady as exc:
           "changed while the draft" in str(exc))
 finally:
     report.projects.timeline = real_timeline
+
+print("Multi-language report skeletons (th + en) & English draft localization")
+# At this point only the Thai skeleton(s) have been uploaded (default lang="th").
+sk_info = admin.get("/api/settings/report-skeleton").json()
+check("GET /api/settings/report-skeleton exposes languages=['th','en'] and by_lang with th only",
+      sk_info.get("languages") == ["th", "en"]
+      and sk_info.get("by_lang", {}).get("th") is not None
+      and sk_info.get("by_lang", {}).get("en") is None)
+rep_before = analyst.get(f"/api/companies/{CO}/projects/{PJ}/report").json()
+check("GET .../report exposes skeletons and available_langs=['th'] before EN upload",
+      rep_before.get("available_langs") == ["th"]
+      and rep_before.get("skeletons", {}).get("th") is not None
+      and rep_before.get("skeletons", {}).get("en") is None
+      and all(d.get("lang") == "th" for d in rep_before.get("drafts") or []))
+
+# Requesting lang="en" before uploading EN skeleton -> 409
+r_no_en = analyst.post(f"/api/companies/{CO}/projects/{PJ}/report/draft", data={"lang": "en"})
+check("POST .../report/draft lang='en' without EN skeleton returns 409",
+      r_no_en.status_code == 409 and "EN" in r_no_en.text)
+
+# Invalid lang -> 400 on both skeleton upload and draft creation
+en_docx = skeleton(extra="EN_SKELETON_MARKER")
+r_bad_sk = admin.post("/api/settings/report-skeleton",
+                      files={"file": ("en.docx", en_docx)}, data={"lang": "fr"})
+r_bad_dr = analyst.post(f"/api/companies/{CO}/projects/{PJ}/report/draft", data={"lang": "fr"})
+check("invalid lang='fr' refused with 400 on skeleton upload and draft creation",
+      r_bad_sk.status_code == 400 and r_bad_dr.status_code == 400)
+
+# Upload EN skeleton without overwriting TH skeleton
+th_sha_before = sk_info["by_lang"]["th"]["sha256"]
+r_up_en = admin.post("/api/settings/report-skeleton",
+                     files={"file": ("template-en.docx", en_docx)}, data={"lang": "en"})
+check("admin uploads EN skeleton with lang='en' -> 200",
+      r_up_en.status_code == 200 and r_up_en.json().get("lang") == "en")
+sk_both = admin.get("/api/settings/report-skeleton").json()
+en_sha = r_up_en.json()["sha256"]
+check("uploading EN skeleton preserves TH skeleton separately in by_lang",
+      sk_both["by_lang"]["th"]["sha256"] == th_sha_before
+      and sk_both["by_lang"]["en"]["sha256"] == en_sha
+      and en_sha != th_sha_before)
+rep_both = analyst.get(f"/api/companies/{CO}/projects/{PJ}/report").json()
+check("GET .../report available_langs=['th','en'] once both uploaded",
+      rep_both.get("available_langs") == ["th", "en"])
+
+# Verify report_summary English prompt & G-label
+_, mk_en = report_summary.facts(None, many, [], lang="en")
+check("report_summary.facts(lang='en') formats G1 label in English",
+      mk_en["labels"] == {"G1": "WIN-BRUTE-1 (400 findings)"})
+seen_lang = []
+_orig_ask_en = report_summary._ask
+
+
+async def _capture_en_ask(prompt, sch, lang="th"):
+    seen_lang.append(lang)
+    return ({"paragraphs": [{"text": "Source 198.51.100.66 targeted adm.hd.", "refs": ["F1"]}],
+             "recommendations": [{"text": "Reset credentials for adm.hd.", "refs": ["F1"]}]}, {"finish": "stop"})
+
+
+report_summary._ask = _capture_en_ask
+try:
+    en_sum = real_draft("q", groups, [], lang="en")
+    check("report_summary.draft(lang='en') passes lang='en' to _ask and keeps English output",
+          seen_lang == ["en"] and len(en_sum["paragraphs"]) == 1 and len(en_sum["recommendations"]) == 1)
+finally:
+    report_summary._ask = _orig_ask_en
+
+# Create an English draft through the HTTP endpoint
+r_en_draft = analyst.post(f"/api/companies/{CO}/projects/{PJ}/report/draft",
+                          data={"lang": "en", "details": "English executive draft"})
+en_dr = r_en_draft.json()
+check("POST .../report/draft lang='en' succeeds and records lang='en' + EN skeleton sha",
+      r_en_draft.status_code == 200 and en_dr.get("lang") == "en"
+      and en_dr.get("skeleton_sha256") == en_sha)
+en_bytes = analyst.get(f"/api/companies/{CO}/projects/{PJ}/report/files/{en_dr['file']}").content
+with zipfile.ZipFile(io.BytesIO(en_bytes)) as zf:
+    en_xml = html.unescape(zf.read("word/document.xml").decode("utf-8"))
+check("English draft rendered using EN skeleton and localized English fields",
+      "EN_SKELETON_MARKER" in en_xml
+      and rule_meta.describe("R2000")["title"] in en_xml
+      and "Confirmed" in en_xml
+      and "Credential Access" in en_xml
+      and "minute" in en_xml
+      and "No attack path image attached" in en_xml
+      and report_th.RULE["R2000"] not in en_xml)
+
+# Verify lang appears on both GET .../report drafts and GET /api/reports files
+rep_after = analyst.get(f"/api/companies/{CO}/projects/{PJ}/report").json()
+all_rep = analyst.get("/api/reports").json()["files"]
+check("GET .../report and GET /api/reports expose lang='en' on EN draft and lang='th' on TH draft",
+      any(d["file"] == en_dr["file"] and d["lang"] == "en" for d in rep_after["drafts"])
+      and any(d["lang"] == "th" for d in rep_after["drafts"])
+      and any(f["file"] == en_dr["file"] and f["lang"] == "en" for f in all_rep))
+
+# Creating a Thai draft afterward still picks the TH skeleton, not the newer EN skeleton
+r_th_draft = analyst.post(f"/api/companies/{CO}/projects/{PJ}/report/draft", data={"lang": "th"})
+th_dr = r_th_draft.json()
+check("POST .../report/draft lang='th' still uses TH skeleton after EN skeleton upload",
+      r_th_draft.status_code == 200 and th_dr.get("lang") == "th"
+      and th_dr.get("skeleton_sha256") == th_sha_before)
+
 waiting = storage.create_case("late.log", "log", 1, company_id=CO, project=pj)["case_id"]
 gt = report.gate(CO, PJ)
 check("a case of the project still queued closes the gate, named", not gt["open"]

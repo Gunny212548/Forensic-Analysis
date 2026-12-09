@@ -49,17 +49,23 @@ async def _read(upload: UploadFile | None, limit: int, what: str) -> bytes | Non
 @router.get("/api/settings/report-skeleton")
 def skeleton_info(request: Request):
     _require(request, authz.ACCOUNTS)
-    return {"current": report_skeleton.current(), "history": report_skeleton.history()[::-1],
+    return {"current": report_skeleton.current(), "by_lang": report_skeleton.current_by_lang(),
+            "languages": list(report_skeleton.LANGUAGES), "history": report_skeleton.history()[::-1],
             "tags": report_skeleton.TAGS, "required": list(report_skeleton.REQUIRED),
             "max_bytes": report_skeleton.MAX_BYTES}
 
 
 @router.post("/api/settings/report-skeleton")
-async def skeleton_upload(request: Request, file: UploadFile = File(...)):
+async def skeleton_upload(request: Request, file: UploadFile = File(...),
+                          lang: str = Form(report_skeleton.DEFAULT_LANG)):
     user = _require(request, authz.ACCOUNTS)
+    try:
+        norm_lang = report_skeleton.normalize_lang(lang)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     data = await _read(file, report_skeleton.MAX_BYTES, "skeleton") or b""
     try:
-        return await asyncio.to_thread(report_skeleton.upload, user["email"], file.filename or "", data)
+        return await asyncio.to_thread(report_skeleton.upload, user["email"], file.filename or "", data, norm_lang)
     except report_skeleton.Refused as exc:
         raise HTTPException(400, {"message": "The skeleton is refused", "problems": exc.problems})
 
@@ -95,12 +101,17 @@ def report_listing(company_id: str, project_id: str, request: Request):
 
 @router.post("/api/companies/{company_id}/projects/{project_id}/report/draft")
 async def report_draft(company_id: str, project_id: str, request: Request,
+                       lang: str = Form(report_skeleton.DEFAULT_LANG),
                        details: str = Form(""), author_position: str = Form(""),
                        approver_name: str = Form(""), approver_position: str = Form(""),
                        coordinator_name: str = Form(""), coordinator_position: str = Form(""),
                        png: UploadFile | None = File(None), svg: UploadFile | None = File(None)):
     user = _require(request, authz.ANALYZE, company_id)
     _project(company_id, project_id)
+    try:
+        norm_lang = report_skeleton.normalize_lang(lang)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     png_bytes = await _read(png, report.IMAGE_MAX, "attack path picture")
     svg_bytes = await _read(svg, report.IMAGE_MAX, "attack path drawing")
     people = {"author_position": author_position[:200], "approver_name": approver_name[:200],
@@ -109,7 +120,8 @@ async def report_draft(company_id: str, project_id: str, request: Request,
     try:
         # The AI's summary (~12 s) and the render run off the event loop.
         return await asyncio.to_thread(report.make_draft, company_id, project_id, user,
-                                       details=details[:500], people=people, png=png_bytes, svg=svg_bytes)
+                                       details=details[:500], people=people, png=png_bytes, svg=svg_bytes,
+                                       lang=norm_lang)
     except report.NotReady as exc:
         raise HTTPException(409, str(exc))
     except report.BadInput as exc:
