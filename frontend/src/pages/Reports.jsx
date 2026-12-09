@@ -61,7 +61,17 @@ export default function Reports() {
                     </td>
                     <td className="mono">{f.version}</td>
                     <td>
-                      {f.kind === 'final' ? 'Final' : 'Draft'}
+                      {f.kind === 'final' ? 'Final' : (
+                        <>
+                          Draft
+                          {f.lang && (
+                            <>
+                              {' '}
+                              <span className="rp-lang-badge">{f.lang.toUpperCase()}</span>
+                            </>
+                          )}
+                        </>
+                      )}
                       {f.kind === 'final' && f.original_name && <div className="cell-sub">{f.original_name}</div>}
                     </td>
                     <td>{fmtTime(f.ts)}</td>

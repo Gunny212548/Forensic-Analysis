@@ -5,9 +5,10 @@ export async function getReportSkeleton() {
   return jsonOrThrow(await fetch('/api/settings/report-skeleton'), 'Could not load the report skeleton')
 }
 
-export async function uploadReportSkeleton(file) {
+export async function uploadReportSkeleton(file, lang = 'th') {
   const form = new FormData()
   form.append('file', file)
+  form.append('lang', lang)
   const resp = await fetch('/api/settings/report-skeleton', { method: 'POST', headers: CSRF_HEADERS, body: form })
   checkSession(resp)
   let body = null

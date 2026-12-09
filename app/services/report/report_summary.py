@@ -76,6 +76,37 @@ sentences, with "refs" naming the findings that call for it. Recommend only what
 findings show a need for; name an address, machine or account only if a cited finding holds it.
 No product or vendor names."""
 
+SYSTEM_EN = """You write the Executive Summary of a digital forensics report, in clear, plain English.
+
+Readers: executives, legal counsel, and cyber insurers with no technical IT background. Use
+short, direct sentences without jargon: say "repeated password guessing attempts" rather than
+"password spraying", and explain an IP address once if needed. Keep technique IDs, rule IDs,
+and log field names out of the prose.
+
+You are given the investigation's question, the overall span of all findings (reference S), and
+the findings an analyst has CONFIRMED, each with a reference F1, F2, ... in time order (or,
+when there are many of one kind, a summary line G1, G2, ...), plus the confirmed paths between
+machines. These are established facts. Restate them accurately; do not judge, grade, speculate
+on attacker motives, or claim a cause no finding shows - state what happened, never why. Never
+call anything "likely" or "probably" an attack - the analyst has already confirmed these events.
+
+Write 3 to 5 paragraphs:
+1. what happened, when it started and ended (dates and times as given, GMT+7), and where the
+   activity originated;
+2. how the actor moved between machines and with which accounts, in chronological order;
+3. what the evidence does NOT show - state plainly what cannot be concluded from these findings
+   (for example whether data left the organisation, if no finding shows it).
+Every paragraph lists in "refs" the findings it rests on, and only those. Name an IP address,
+machine, account, or time only if a cited finding holds it. Use short hostnames (rds01, not
+rds01.mekong.local).
+
+Then write 3 to 6 recommendations, in plain English, for the organisation: each one concrete
+action called for by the confirmed findings (for example: reset the password of an account a
+finding shows was used, restrict remote sign-in to a machine a finding shows was reached), one
+or two sentences, with "refs" naming the findings that call for it. Recommend only what those
+findings show a need for; name an address, machine, or account only if a cited finding holds it.
+No product or vendor names."""
+
 
 def _hhmm(ts: str | None) -> str | None:
     m = re.search(r"\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})", ts or "")
@@ -140,7 +171,7 @@ def _plan(groups: list[dict]) -> tuple[set[str], int]:
     return summed, 0
 
 
-def facts(question: str | None, groups: list[dict], edges: list[dict]) -> tuple[str, dict]:
+def facts(question: str | None, groups: list[dict], edges: list[dict], *, lang: str = "th") -> tuple[str, dict]:
     """The prompt's facts and, per reference, the strings a paragraph citing it may name.
 
     A finding is one line F<n> - n its place in time order, the number section 7 gives it -
@@ -181,7 +212,8 @@ def facts(question: str | None, groups: list[dict], edges: list[dict]) -> tuple[
             m_lasts = [x.get("ts_last") or x["ts_first"] for x in members if x.get("ts_first")]
             first = min(m_firsts) if m_firsts else None
             last = max(m_lasts) if m_lasts else None
-            labels[ref] = f"{rid} ทั้ง {len(members)} รายการ"
+            labels[ref] = (f"{rid} ({len(members)} findings)" if lang == "en"
+                           else f"{rid} ทั้ง {len(members)} รายการ")
         else:
             ref, members = f"F{n}", [g]
             lines.append(_single(ref, g, descr))
@@ -341,11 +373,12 @@ class CutOff(Exception):
     """The model's answer ended before its JSON did."""
 
 
-async def _ask(prompt: str, sch: dict) -> tuple[dict, dict]:
+async def _ask(prompt: str, sch: dict, lang: str = "th") -> tuple[dict, dict]:
     budget = min(COMPLETION_TOKENS, llm.max_tokens())
+    sys_prompt = SYSTEM_EN if lang == "en" else SYSTEM
     payload = {
         "model": llm.model(),
-        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt + "\n\n/no_think"}],
+        "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt + "\n\n/no_think"}],
         "temperature": 0.2,
         "max_tokens": budget,
         "response_format": {"type": "json_object"},
@@ -363,7 +396,7 @@ async def _ask(prompt: str, sch: dict) -> tuple[dict, dict]:
                      f"{exc}") from exc
 
 
-def draft(question: str | None, groups: list[dict], edges: list[dict]) -> dict:
+def draft(question: str | None, groups: list[dict], edges: list[dict], *, lang: str = "th") -> dict:
     """{paragraphs: [{text, refs}], warnings, recommendations: [{text, refs}],
     recommendation_warnings, error, model, seconds, usage, labels}. Never raises: a draft is
     made with or without the AI's text. A recommendation is checked as a paragraph is."""
@@ -373,7 +406,7 @@ def draft(question: str | None, groups: list[dict], edges: list[dict]) -> dict:
     if not groups:
         out["error"] = "no confirmed finding to summarise"
         return out
-    text, known = facts(question, groups, edges)
+    text, known = facts(question, groups, edges, lang=lang)
     out["labels"] = known["labels"]
     if len(text) > FACT_LIMIT:   # never hand the model a prompt it would see cut off
         out["error"] = (f"{len(groups)} confirmed findings of {len(known['refs'])} kinds do not fit "
@@ -383,7 +416,8 @@ def draft(question: str | None, groups: list[dict], edges: list[dict]) -> dict:
     started = time.monotonic()
     try:
         llm._preflight()
-        answer, usage = asyncio.run(_ask(text, schema(refs)))
+        coro = _ask(text, schema(refs)) if lang == "th" else _ask(text, schema(refs), lang)
+        answer, usage = asyncio.run(coro)
     except Exception as exc:  # the draft goes on without the summary; say why
         out["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
         out["seconds"] = round(time.monotonic() - started, 1)

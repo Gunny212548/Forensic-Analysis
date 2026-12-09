@@ -31,3 +31,6 @@ docs/standards/files/*.html
 
 # Generated HTML with local absolute font paths (rebuild with tools/build_measurement_doc.py)
 docs/measurement-method-th.html
+
+# Generated Word report skeleton templates (rebuild with tools/build_report_templates.py)
+report-templates/
