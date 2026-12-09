@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   changeProject, deleteProject, getProjectDeletion, getProjectGraph, getProjectTimeline,
   getTaskFindings, getTaskFlow, getTaskGraphEdge, listCases, listCompanies, listProjects, renameProject,
@@ -34,13 +34,21 @@ export default function TaskPage({ companyId, projectId, stepId, caseId }) {
   const [error, setError] = useState('')
   const [version, setVersion] = useState(0) // bumped after a change the figures must show
   const [adding, setAdding] = useState(false)
+  const abortRef = useRef(null)
   const hrefOf = useCallback((id) => taskStepHref(companyId, projectId, id), [companyId, projectId])
 
   const reload = useCallback(async () => {
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
     try {
       const [companies, projects, cases, f] = await Promise.all([
-        listCompanies(), listProjects(companyId), listCases(companyId), getTaskFlow(companyId, projectId),
+        listCompanies({ signal: ac.signal }),
+        listProjects(companyId, { signal: ac.signal }),
+        listCases(companyId, { signal: ac.signal }),
+        getTaskFlow(companyId, projectId, { signal: ac.signal }),
       ])
+      if (ac.signal.aborted) return
       const customer = companies.find((c) => c.company_id === companyId)
       const project = projects.find((p) => p.project_id === projectId)
       if (!customer || !project) {
@@ -51,7 +59,7 @@ export default function TaskPage({ companyId, projectId, stepId, caseId }) {
       setFlow(f)
       setError('')
     } catch (err) {
-      setError(err.message)
+      if (err?.name !== 'AbortError') setError(err.message)
     }
   }, [companyId, projectId])
   const changed = useCallback(() => {
@@ -62,6 +70,7 @@ export default function TaskPage({ companyId, projectId, stepId, caseId }) {
   // Asked again on another step and when the analyst comes back to the tab.
   useEffect(() => {
     reload()
+    return () => abortRef.current?.abort()
   }, [reload, stepId])
   useEffect(() => {
     window.addEventListener('focus', reload)
@@ -70,7 +79,9 @@ export default function TaskPage({ companyId, projectId, stepId, caseId }) {
   const processing = data?.cases.some((m) => !['ready', 'failed'].includes(m.status))
   useEffect(() => {
     if (!processing) return undefined
-    const t = setInterval(reload, POLL_MS)
+    const t = setInterval(() => {
+      if (!document.hidden) reload()
+    }, POLL_MS)
     return () => clearInterval(t)
   }, [processing, reload])
 
@@ -79,7 +90,7 @@ export default function TaskPage({ companyId, projectId, stepId, caseId }) {
     if (!stepId && flow?.recommended) window.location.replace(hrefOf(flow.recommended))
   }, [stepId, flow, hrefOf])
 
-  if (error) return <div className="panel empty">Could not load the task: {error}</div>
+  if (error && !data) return <div className="panel empty">Could not load the task: {error}</div>
   if (!data || !flow) return <div className="empty">Loading...</div>
   const { customer, project, cases } = data
   const task = { company_id: companyId, project_id: projectId, name: project.name, company_name: customer.name }
@@ -105,6 +116,8 @@ export default function TaskPage({ companyId, projectId, stepId, caseId }) {
         </div>
         <TaskActions project={project} onAdd={() => setAdding(true)} onChange={changed} />
       </div>
+
+      {error && <div className="status-line err" role="alert">Could not refresh the task: {error}</div>}
 
       {/* Asked again when a file's status changes too: while files were processed the card kept
           its first answer ("Files processed 3 / 5" beside a Cases list of five ready, 2026-11-24). */}
@@ -143,7 +156,7 @@ export default function TaskPage({ companyId, projectId, stepId, caseId }) {
       )}
 
       {caseId && (
-        <EvidencePanel caseId={caseId} key={caseId} onChanged={reload}
+        <EvidencePanel caseId={caseId} key={caseId} onChanged={changed}
                        onClose={() => { window.location.hash = hrefOf('cases') }} />
       )}
       {adding && (
@@ -333,7 +346,7 @@ function TaskAttackPath({ project, hrefOf }) {
   const loadEdge = useCallback((src, dst) => getTaskGraphEdge(co, pj, src, dst), [co, pj])
   const loadFindings = useCallback(() => getTaskFindings(co, pj), [co, pj])
   if (error) return <Empty>{error}</Empty>
-  if (!data) return null
+  if (!data) return <Empty>Loading...</Empty>
   if (data.undecided) {
     return <Empty>Decide the remaining suggestions in <a href={hrefOf('attack-events')}>Attack events</a> first.</Empty>
   }
@@ -464,6 +477,8 @@ function ProjectDelete({ project }) {
   const [error, setError] = useState('')
   const start = () => {
     setOpen(true)
+    setError('')
+    setInfo(null)
     getProjectDeletion(project.company_id, project.project_id).then(setInfo, (err) => setError(err.message))
   }
   const confirm = async () => {
@@ -489,7 +504,17 @@ function ProjectDelete({ project }) {
   return (
     <div className="delete-case cp-delete-project">
       {!info ? (
-        <div className="muted">{error || 'Reading what would be deleted...'}</div>
+        <>
+          <div className={error ? 'lc-error' : 'muted'}>{error || 'Reading what would be deleted...'}</div>
+          <div className="delete-actions">
+            {error && (
+              <button type="button" className="secondary" onClick={start}>Retry</button>
+            )}
+            <button type="button" className="secondary" onClick={() => { setOpen(false); setTyped(''); setError('') }}>
+              Cancel
+            </button>
+          </div>
+        </>
       ) : (
         <>
           <div>

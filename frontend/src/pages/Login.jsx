@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getLoginConfig, login } from '../api.js'
+import { safeExternalUrl } from '../format.js'
 
 /** FR-1, laid out as docs/figma-export/login.svg: email + password, a way to reach
  *  IT, and the internal-use notice. Accounts are made by an administrator
@@ -119,8 +120,17 @@ export default function Login({ onLogin }) {
         </form>
 
         <div className="login-help">
-          Trouble signing in?
-          {itUrl ? <a href={itUrl}>Contact IT Support</a> : ' Contact IT Support.'}
+          Trouble signing in?{' '}
+          {(() => {
+            const safeItUrl = safeExternalUrl(itUrl, { allowMailto: true })
+            if (!safeItUrl) return 'Contact IT Support.'
+            const isHttp = safeItUrl.startsWith('http://') || safeItUrl.startsWith('https://')
+            return (
+              <a href={safeItUrl} target={isHttp ? '_blank' : undefined} rel={isHttp ? 'noreferrer noopener' : undefined}>
+                Contact IT Support
+              </a>
+            )
+          })()}
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { getCase, getIngest, saveProvenance } from '../api.js'
 import { fmtNum, fmtTime, statusOf } from '../format.js'
 import { Empty, SeverityPill } from './common.jsx'
@@ -26,28 +26,40 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
   const { can } = useAccess()
   const [manifest, setManifest] = useState(null)
   const [error, setError] = useState('')
+  const abortRef = useRef(null)
+  const prevStatusRef = useRef(null)
 
   const reload = useCallback(async () => {
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
     try {
-      setManifest(await getCase(caseId))
+      const m = await getCase(caseId, { signal: ac.signal })
+      if (ac.signal.aborted) return
+      setManifest(m)
       setError('')
     } catch (err) {
-      setError(err.message)
+      if (err?.name !== 'AbortError') setError(err.message)
     }
   }, [caseId])
   useEffect(() => {
     reload()
+    return () => abortRef.current?.abort()
   }, [reload])
   const processing = manifest && !['ready', 'failed'].includes(manifest.status)
   useEffect(() => {
     if (!processing) return undefined
-    const t = setInterval(reload, POLL_MS)
+    const t = setInterval(() => {
+      if (!document.hidden) reload()
+    }, POLL_MS)
     return () => clearInterval(t)
   }, [processing, reload])
-  // The task's list shows the status too: tell it when the file finishes.
+  // The task's list shows the status too: tell it when the file transitions status
+  // (skip the initial undefined -> status transition so opening a ready file does not refetch).
   const status = manifest?.status
   useEffect(() => {
-    if (status) onChanged?.()
+    if (status && prevStatusRef.current && prevStatusRef.current !== status) onChanged?.()
+    if (status) prevStatusRef.current = status
   }, [status]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -213,16 +225,23 @@ function IngestRecord({ caseId, manifest, status, reload }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [version, setVersion] = useState(0)
+  const abortRef = useRef(null)
   const load = useCallback(async () => {
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
     try {
-      setData(await getIngest(caseId))
+      const next = await getIngest(caseId, { signal: ac.signal })
+      if (ac.signal.aborted) return
+      setData(next)
       setError('')
     } catch (err) {
-      setError(err.message)
+      if (!ac.signal.aborted && err?.name !== 'AbortError') setError(err.message)
     }
   }, [caseId])
   useEffect(() => {
     load()
+    return () => abortRef.current?.abort()
   }, [load, status])
   const saved = useCallback(() => {
     load()
@@ -230,7 +249,7 @@ function IngestRecord({ caseId, manifest, status, reload }) {
     setVersion((v) => v + 1)
   }, [load, reload])
 
-  if (error) return <Empty>{error}</Empty>
+  if (error && !data) return <Empty>{error}</Empty>
   if (!data) return <Empty>Loading...</Empty>
   const periods = data.periods || []
   const firsts = periods.map((p) => p.first).filter(Boolean).sort()
@@ -239,6 +258,7 @@ function IngestRecord({ caseId, manifest, status, reload }) {
   const warnings = data.warnings
   return (
     <>
+      {error && <div className="status-line err" role="alert">Could not refresh ingest record: {error}</div>}
       {warnings.length > 0 && (
         <div className="map-note map-warn">
           {warnings.map((w) => (
@@ -294,24 +314,36 @@ function IngestRecord({ caseId, manifest, status, reload }) {
 
 /** The file's own exports: VERIS, the ATT&CK Navigator layer and the STIX bundle. */
 function Exports({ caseId, manifest }) {
+  const hasInferred =
+    (manifest.mapping?.basis || manifest.mapping?.method) === 'inferred' ||
+    (manifest.members || []).some((m) => (m.mapping?.basis || m.mapping?.method) === 'inferred')
   return (
-    <Section icon="threat-intel" tone="muted" title="Exports of this file" defaultOpen={false}
+    <Section icon="threat-intel" tone="muted" title="Exports of this file" defaultOpen={false} lazy
              sub="VERIS classification, ATT&CK Navigator layer, STIX 2.1 bundle">
       <div className="ing-body">
-        <Veris caseId={caseId} />
-        {manifest.flagged_count > 0 && (
-          <div className="meta-line">
-            {/* Same-origin link, so the session cookie goes with it. */}
-            <a href={`/api/cases/${encodeURIComponent(caseId)}/attack-layer`} download>
-              Download ATT&amp;CK Navigator layer
-            </a>{' '}
-            - this file&apos;s techniques, scored by severity, for the MITRE ATT&amp;CK Navigator
-            <br />
-            <a href={`/api/cases/${encodeURIComponent(caseId)}/stix`} download>
-              Download STIX 2.1 bundle
-            </a>{' '}
-            - findings as sightings of ATT&amp;CK techniques, for a threat-intel platform or SIEM
+        {hasInferred ? (
+          <div className="map-note map-warn">
+            Exports (VERIS, ATT&amp;CK Navigator layer, STIX 2.1) are blocked until the inferred column mapping is
+            confirmed above.
           </div>
+        ) : (
+          <>
+            <Veris caseId={caseId} />
+            {manifest.flagged_count > 0 && (
+              <div className="meta-line">
+                {/* Same-origin link, so the session cookie goes with it. */}
+                <a href={`/api/cases/${encodeURIComponent(caseId)}/attack-layer`} download>
+                  Download ATT&amp;CK Navigator layer
+                </a>{' '}
+                - this file&apos;s techniques, scored by severity, for the MITRE ATT&amp;CK Navigator
+                <br />
+                <a href={`/api/cases/${encodeURIComponent(caseId)}/stix`} download>
+                  Download STIX 2.1 bundle
+                </a>{' '}
+                - findings as sightings of ATT&amp;CK techniques, for a threat-intel platform or SIEM
+              </div>
+            )}
+          </>
         )}
       </div>
     </Section>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { acceptReviewBatch, aiReviewAgain, getFindings, getTaskFindings, lookupEnrichment, postReview } from '../api.js'
 import { LEVEL_EN, REVIEW_CLASS, eventTs, fmtNum, shortTs } from '../format.js'
 import { Empty, FLAG_TEXT, MitreTags, RuleName } from './common.jsx'
@@ -107,11 +107,20 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
     }
   }
 
+  const loadAbortRef = useRef(null)
+  const flashTimerRef = useRef(null)
+
   const load = useCallback(async () => {
-    setError('')
+    loadAbortRef.current?.abort()
+    const ac = new AbortController()
+    loadAbortRef.current = ac
     try {
-      const nextData = await (task ? getTaskFindings(task.company_id, task.project_id) : getFindings(caseId))
+      const nextData = await (task
+        ? getTaskFindings(task.company_id, task.project_id, { signal: ac.signal })
+        : getFindings(caseId, { signal: ac.signal }))
+      if (ac.signal.aborted) return
       setData(nextData)
+      setError('')
       // Drop any previously ticked key that is no longer undecided (e.g. decided individually or
       // in another tab, or after a 409 refresh), so stale keys never stay stuck in `picked`.
       setPicked((prev) => {
@@ -125,20 +134,23 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
         return kept.size === prev.size ? prev : kept
       })
     } catch (err) {
-      setError(err.message)
+      if (err?.name !== 'AbortError') setError(err.message)
     }
   }, [caseId, task?.company_id, task?.project_id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     load()
+    return () => loadAbortRef.current?.abort()
   }, [load])
 
   // The AI review runs after the case is ready (triage.py): while it does, its advice arrives
-  // batch by batch, so the list is read again every 20 s until it is done.
+  // batch by batch, so the list is read again every 20 s until it is done (paused when tab hidden).
   const aiStatus = data?.ai_review?.status
   useEffect(() => {
     if (aiStatus !== 'queued' && aiStatus !== 'running') return undefined
-    const t = setInterval(load, 20000)
+    const t = setInterval(() => {
+      if (!document.hidden) load()
+    }, 20000)
     return () => clearInterval(t)
   }, [aiStatus, load])
   const [aiBusy, setAiBusy] = useState(false)
@@ -169,8 +181,10 @@ export default function ReviewPanel({ caseId, task = null, focus, onlyKey = null
   const reveal = useCallback((key) => {
     scrollToItem(key)
     setFlash(key)
-    setTimeout(() => setFlash(''), 2500)
+    clearTimeout(flashTimerRef.current)
+    flashTimerRef.current = setTimeout(() => setFlash(''), 2500)
   }, [])
+  useEffect(() => () => clearTimeout(flashTimerRef.current), [])
   useEffect(() => {
     if (!focus || !data) return undefined
     const raf = requestAnimationFrame(() => {

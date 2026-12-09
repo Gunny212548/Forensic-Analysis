@@ -825,8 +825,8 @@ function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
       )}
 
       <div className="aif-body">
-        <div className="table-wrap">
-          <table className="tbl">
+        <div className="table-scroll">
+          <table className="ov-table">
             <thead>
               <tr><th>Canonical field</th><th>Source column(s)</th><th>Confidence</th><th>Sample values</th></tr>
             </thead>

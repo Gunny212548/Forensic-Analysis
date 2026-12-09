@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react'
 import { listAllProjects, listCompanies } from '../api.js'
-import { ago, fmtNum } from '../format.js'
+import { LEVEL_EN, ago, fmtNum } from '../format.js'
 import { Empty } from '../components/common.jsx'
 import UploadPanel from '../components/UploadPanel.jsx'
 import { useAccess } from '../permissions.js'
 
-const LEVEL_EN = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', informational: 'Info' }
 const FILTERS = [['open', 'Open'], ['closed', 'Closed'], ['all', 'All']]
 
 /** Tasks - every customer's investigations in one list (the user, 2026-11-23, after ARTEX):

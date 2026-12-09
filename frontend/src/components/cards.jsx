@@ -30,20 +30,6 @@ export function SummaryCard({ children, side, label }) {
   )
 }
 
-/** Small labelled facts in a row of tiles: [{label, value, title}]. */
-export function FactTiles({ facts }) {
-  return (
-    <dl className="ui-facts">
-      {facts.map((f) => (
-        <div className="ui-fact" key={f.label} title={f.title}>
-          <dt>{f.label}</dt>
-          <dd>{f.value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
 /** The big number of a summary card; `children` are the rows under it. */
 export function BigTotal({ icon, tone = 'muted', label, value, badge, children }) {
   return (

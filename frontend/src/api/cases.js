@@ -1,58 +1,49 @@
 // Customers, projects/tasks, cases, uploads, events, graphs, and Universal Ingest mappings.
-import { AUTH_REQUIRED, jsonOrThrow, projectUrl } from './http.js'
+import { AUTH_REQUIRED, CSRF_HEADERS, extractDetail, formatHttpError, jsonOrThrow, projectUrl, sendJson } from './http.js'
 
-export async function getOverview(companyId, projectId) {
+export async function getOverview(companyId, projectId, { signal } = {}) {
   const p = new URLSearchParams()
   if (companyId) p.set('company_id', companyId)
   if (companyId && projectId) p.set('project_id', projectId)
   const q = p.toString() ? `?${p}` : ''
-  return jsonOrThrow(await fetch(`/api/overview${q}`), 'Could not load the overview')
+  return jsonOrThrow(await fetch(`/api/overview${q}`, { signal }), 'Could not load the overview')
 }
 
-export async function listCases(companyId) {
+export async function listCases(companyId, { signal } = {}) {
   const q = companyId ? `?company_id=${encodeURIComponent(companyId)}` : ''
-  return jsonOrThrow(await fetch(`/api/cases${q}`), 'Could not load the case list')
+  return jsonOrThrow(await fetch(`/api/cases${q}`, { signal }), 'Could not load the case list')
 }
 
-export async function listCompanies() {
-  return jsonOrThrow(await fetch('/api/companies'), 'Could not load the customer list')
+export async function listCompanies({ signal } = {}) {
+  return jsonOrThrow(await fetch('/api/companies', { signal }), 'Could not load the customer list')
 }
 
-export async function listProjects(companyId) {
+export async function listProjects(companyId, { signal } = {}) {
   return jsonOrThrow(
-    await fetch(`/api/companies/${encodeURIComponent(companyId)}/projects`),
+    await fetch(`/api/companies/${encodeURIComponent(companyId)}/projects`, { signal }),
     'Could not load the task list',
   )
 }
 
-export async function listAllProjects() {
-  return jsonOrThrow(await fetch('/api/projects'), 'Could not load the task list')
+export async function listAllProjects({ signal } = {}) {
+  return jsonOrThrow(await fetch('/api/projects', { signal }), 'Could not load the task list')
 }
 
 export async function changeProject(companyId, projectId, action) {
-  return jsonOrThrow(
-    await fetch(`/api/companies/${encodeURIComponent(companyId)}/projects/${encodeURIComponent(projectId)}/${action}`,
-                { method: 'POST' }),
+  return sendJson(
+    `/api/companies/${encodeURIComponent(companyId)}/projects/${encodeURIComponent(projectId)}/${action}`,
+    'POST',
+    undefined,
     `Could not ${action} the task`,
   )
 }
 
 export async function renameProject(companyId, projectId, name) {
-  return jsonOrThrow(
-    await fetch(projectUrl(companyId, projectId), {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
-    }),
-    'Could not rename the task',
-  )
+  return sendJson(projectUrl(companyId, projectId), 'PUT', { name }, 'Could not rename the task')
 }
 
 export async function moveCase(companyId, projectId, caseId) {
-  return jsonOrThrow(
-    await fetch(projectUrl(companyId, projectId, '/cases'), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ case_id: caseId }),
-    }),
-    'Could not move the case',
-  )
+  return sendJson(projectUrl(companyId, projectId, '/cases'), 'POST', { case_id: caseId }, 'Could not move the case')
 }
 
 export async function getProjectDeletion(companyId, projectId) {
@@ -70,12 +61,12 @@ export async function getProjectGraph(companyId, projectId) {
     'Could not load the task graph')
 }
 
-export async function getTaskFlow(companyId, projectId) {
-  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/flow')), 'Could not load the task steps')
+export async function getTaskFlow(companyId, projectId, { signal } = {}) {
+  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/flow'), { signal }), 'Could not load the task steps')
 }
 
-export async function getTaskFindings(companyId, projectId) {
-  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/findings')), 'Could not load the suggestions')
+export async function getTaskFindings(companyId, projectId, { signal } = {}) {
+  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/findings'), { signal }), 'Could not load the suggestions')
 }
 
 export async function getTaskEvents(companyId, projectId, { limit, offset, flagged = false, since = '', until = '' }) {
@@ -92,16 +83,15 @@ export async function getTaskGraphEdge(companyId, projectId, src, dst) {
 }
 
 export async function deleteProject(companyId, projectId) {
-  return jsonOrThrow(await fetch(projectUrl(companyId, projectId), { method: 'DELETE' }),
-    'Could not delete the task')
+  return sendJson(projectUrl(companyId, projectId), 'DELETE', undefined, 'Could not delete the task')
 }
 
-export async function getCustomerSummary() {
-  return jsonOrThrow(await fetch('/api/companies/summary'), 'Could not load customers')
+export async function getCustomerSummary({ signal } = {}) {
+  return jsonOrThrow(await fetch('/api/companies/summary', { signal }), 'Could not load customers')
 }
 
-export async function getCase(caseId) {
-  return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}`), 'Case not found')
+export async function getCase(caseId, { signal } = {}) {
+  return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}`, { signal }), 'Case not found')
 }
 
 export async function getProfile(caseId, kind, value) {
@@ -123,8 +113,9 @@ export async function getEvents(caseId, { limit, offset, flagged = true, order =
   )
 }
 
-export async function getVeris(caseId) {
-  const resp = await fetch(`/api/cases/${encodeURIComponent(caseId)}/veris`)
+export async function getVeris(caseId, { preview = false, signal } = {}) {
+  const q = preview ? '?preview=1' : ''
+  const resp = await fetch(`/api/cases/${encodeURIComponent(caseId)}/veris${q}`, { signal })
   if (resp.status === 409) return null
   return jsonOrThrow(resp, 'Could not load the VERIS classification')
 }
@@ -136,41 +127,25 @@ export async function getCustody(caseId) {
   )
 }
 
-export async function getIngest(caseId) {
-  return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}/ingest`), 'Could not load the ingest record')
+export async function getIngest(caseId, { signal } = {}) {
+  return jsonOrThrow(await fetch(`/api/cases/${encodeURIComponent(caseId)}/ingest`, { signal }), 'Could not load the ingest record')
 }
 
 export async function saveProvenance(caseId, item, fields) {
   const q = item ? `?item=${encodeURIComponent(item)}` : ''
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/provenance${q}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fields),
-    }),
-    'Could not save provenance',
-  )
+  return sendJson(`/api/cases/${encodeURIComponent(caseId)}/provenance${q}`, 'PUT', fields, 'Could not save provenance')
 }
 
 export async function aiReviewAgain(caseId) {
-  const resp = await fetch(`/api/cases/${encodeURIComponent(caseId)}/ai-review`, { method: 'POST' })
-  return jsonOrThrow(resp, 'Could not start the AI review again')
+  return sendJson(`/api/cases/${encodeURIComponent(caseId)}/ai-review`, 'POST', undefined, 'Could not start the AI review again')
 }
 
 export async function reprocessCase(caseId, reason) {
-  const resp = await fetch(`/api/cases/${encodeURIComponent(caseId)}/reprocess`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reason }),
-  })
-  return jsonOrThrow(resp, 'Could not re-process the case')
+  return sendJson(`/api/cases/${encodeURIComponent(caseId)}/reprocess`, 'POST', { reason }, 'Could not re-process the case')
 }
 
 export async function deleteCase(caseId) {
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
-    'Could not delete the case',
-  )
+  return sendJson(`/api/cases/${encodeURIComponent(caseId)}`, 'DELETE', undefined, 'Could not delete the case')
 }
 
 export async function getCustomerDeletion(companyId) {
@@ -181,25 +156,19 @@ export async function getCustomerDeletion(companyId) {
 }
 
 export async function deleteCustomer(companyId) {
-  return jsonOrThrow(
-    await fetch(`/api/companies/${encodeURIComponent(companyId)}`, { method: 'DELETE' }),
-    'Could not delete the customer',
-  )
+  return sendJson(`/api/companies/${encodeURIComponent(companyId)}`, 'DELETE', undefined, 'Could not delete the customer')
 }
 
 export async function verifyEvidence(caseId) {
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/verify`, { method: 'POST' }),
-    'Could not verify the evidence',
-  )
+  return sendJson(`/api/cases/${encodeURIComponent(caseId)}/verify`, 'POST', undefined, 'Could not verify the evidence')
 }
 
-export async function checkUpload(size) {
+export async function checkUpload(size, { signal } = {}) {
   const q = size ? `?size=${encodeURIComponent(size)}` : ''
-  return jsonOrThrow(await fetch(`/api/upload/check${q}`), 'Upload check failed')
+  return jsonOrThrow(await fetch(`/api/upload/check${q}`, { signal }), 'Upload check failed')
 }
 
-export function uploadFile({ file, note, companyId, companyName, projectId, projectName, onProgress }) {
+export function uploadFile({ file, note, companyId, companyName, projectId, projectName, onProgress, signal }) {
   const fd = new FormData()
   fd.append('note', note || '')
   if (companyName) fd.append('company_name', companyName)
@@ -208,107 +177,101 @@ export function uploadFile({ file, note, companyId, companyName, projectId, proj
   else if (projectId) fd.append('project_id', projectId)
   fd.append('file', file)
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const err = new Error('Upload cancelled')
+      err.name = 'AbortError'
+      return reject(err)
+    }
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/upload')
     xhr.responseType = 'json'
+    for (const [k, v] of Object.entries(CSRF_HEADERS)) xhr.setRequestHeader(k, v)
+    const onAbortSignal = () => xhr.abort()
+    const cleanup = () => signal?.removeEventListener('abort', onAbortSignal)
+    if (signal) signal.addEventListener('abort', onAbortSignal, { once: true })
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total)
     }
     xhr.onload = () => {
+      cleanup()
       const body = xhr.response
       if (xhr.status === 401) window.dispatchEvent(new Event(AUTH_REQUIRED))
       if (xhr.status >= 200 && xhr.status < 300) return resolve(body)
-      const err = new Error((body && body.detail) || `Upload failed (HTTP ${xhr.status})`)
+      const retryAfter = xhr.getResponseHeader('Retry-After')
+      const detail = extractDetail(body)
+      const err = new Error(formatHttpError(xhr.status, detail, retryAfter, `Upload failed (HTTP ${xhr.status})`))
       err.status = xhr.status
+      err.retryAfter = retryAfter
       reject(err)
     }
-    xhr.onerror = () => reject(new Error('Upload failed - the connection was interrupted'))
+    xhr.onerror = () => {
+      cleanup()
+      reject(new Error('Upload failed - the connection was interrupted'))
+    }
+    xhr.onabort = () => {
+      cleanup()
+      const err = new Error('Upload cancelled')
+      err.name = 'AbortError'
+      reject(err)
+    }
+    xhr.ontimeout = () => {
+      cleanup()
+      reject(new Error('Upload timed out'))
+    }
     xhr.send(fd)
   })
 }
 
 export async function draftParserProfile(caseId, { useLlm = false, confirmExternalLlm = false, profile = null } = {}) {
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/parser/draft`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        profile ? { profile } : { use_llm: useLlm, confirm_external_llm: confirmExternalLlm },
-      ),
-    }),
+  return sendJson(
+    `/api/cases/${encodeURIComponent(caseId)}/parser/draft`,
+    'POST',
+    profile ? { profile } : { use_llm: useLlm, confirm_external_llm: confirmExternalLlm },
     'Could not draft parser profile',
   )
 }
 
 export async function confirmInferredMapping(caseId, { member = null, name = null, saveForCustomer = true } = {}) {
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/mapping/confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ member, name, save_for_customer: saveForCustomer }),
-    }),
+  return sendJson(
+    `/api/cases/${encodeURIComponent(caseId)}/mapping/confirm`,
+    'POST',
+    { member, name, save_for_customer: saveForCustomer },
     'Could not confirm inferred mapping',
   )
 }
 
 export async function correctInferredMapping(caseId, { member = null, profile = null, profileId = null, saveForCustomer = true } = {}) {
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/mapping/correct`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ member, profile, profile_id: profileId, save_for_customer: saveForCustomer }),
-    }),
+  return sendJson(
+    `/api/cases/${encodeURIComponent(caseId)}/mapping/correct`,
+    'POST',
+    { member, profile, profile_id: profileId, save_for_customer: saveForCustomer },
     'Could not update mapping',
   )
 }
 
 export async function rejectInferredMapping(caseId, { member = null, reason = '' } = {}) {
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/mapping/reject`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ member, reason }),
-    }),
+  return sendJson(
+    `/api/cases/${encodeURIComponent(caseId)}/mapping/reject`,
+    'POST',
+    { member, reason },
     'Could not reject inferred mapping',
   )
 }
 
 export async function askAiInferredMapping(caseId, { member = null, confirmExternalLlm = false } = {}) {
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/mapping/ask-ai`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ member, confirm_external_llm: confirmExternalLlm }),
-    }),
+  return sendJson(
+    `/api/cases/${encodeURIComponent(caseId)}/mapping/ask-ai`,
+    'POST',
+    { member, confirm_external_llm: confirmExternalLlm },
     'Could not ask AI to disambiguate fields',
   )
 }
 
-export async function listCustomerProfiles(companyId, { includeRevoked = false } = {}) {
-  const q = includeRevoked ? '?include_revoked=true' : ''
-  return jsonOrThrow(
-    await fetch(`/api/companies/${encodeURIComponent(companyId)}/custom-profiles${q}`),
-    'Could not load customer profiles',
-  )
-}
-
-export async function revokeCustomerProfile(companyId, profileId, reason = '') {
-  const q = reason ? `?reason=${encodeURIComponent(reason)}` : ''
-  return jsonOrThrow(
-    await fetch(`/api/companies/${encodeURIComponent(companyId)}/custom-profiles/${encodeURIComponent(profileId)}${q}`, {
-      method: 'DELETE',
-    }),
-    'Could not revoke customer profile',
-  )
-}
-
 export async function applyParserProfile(caseId, profile) {
-  return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/parser/apply`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile }),
-    }),
+  return sendJson(
+    `/api/cases/${encodeURIComponent(caseId)}/parser/apply`,
+    'POST',
+    { profile },
     'Could not apply parser profile',
   )
 }

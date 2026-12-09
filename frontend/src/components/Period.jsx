@@ -1,4 +1,4 @@
-import { fmtNum } from '../format.js'
+import { fmtNum, safeExternalUrl } from '../format.js'
 
 const TYPE = { firewall: 'Firewall', os: 'OS' }
 
@@ -120,13 +120,29 @@ export function Sigma({ sigma }) {
           <tr>
             <th>Rule set</th>
             <td>
-              <a href={`${p.source}/tree/${p.commit}`} target="_blank" rel="noreferrer noopener" className="mono">
-                SigmaHQ {(p.commit || '').slice(0, 7)}
-              </a>{' '}
-              · {fmtNum(sigma.rules)} Windows rules ·{' '}
-              <a href={p.license_url} target="_blank" rel="noreferrer noopener">
-                {p.license}
-              </a>
+              {(() => {
+                const srcUrl = p.source && p.commit ? safeExternalUrl(`${p.source}/tree/${p.commit}`) : ''
+                const licUrl = safeExternalUrl(p.license_url)
+                return (
+                  <>
+                    {srcUrl ? (
+                      <a href={srcUrl} target="_blank" rel="noreferrer noopener" className="mono">
+                        SigmaHQ {(p.commit || '').slice(0, 7)}
+                      </a>
+                    ) : (
+                      <span className="mono">SigmaHQ {(p.commit || '').slice(0, 7)}</span>
+                    )}{' '}
+                    · {fmtNum(sigma.rules)} Windows rules ·{' '}
+                    {licUrl ? (
+                      <a href={licUrl} target="_blank" rel="noreferrer noopener">
+                        {p.license}
+                      </a>
+                    ) : (
+                      <span>{p.license}</span>
+                    )}
+                  </>
+                )
+              })()}
               <div className="muted">
                 converted by pySigma {p.pysigma} (SQLite backend {p.pysigma_backend_sqlite}, DuckDB dialect) ·{' '}
                 {p.taxonomy} · file SHA-256 <span className="mono">{(sigma.sha256 || '').slice(0, 16)}</span>

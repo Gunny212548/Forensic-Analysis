@@ -1,3 +1,5 @@
+import { safeExternalUrl } from '../format.js'
+
 /** What a file was identified as (app/services/ingest/identify.py) and how its
  *  columns were read (logsources.py): from the log source's own format
  *  documentation, or not at all - nothing is guessed since IAI-92; cases
@@ -32,13 +34,20 @@ function Docs({ docs }) {
   if (!docs?.length) return null
   return (
     <ul className="map-docs">
-      {docs.map((d) => (
-        <li key={d.url}>
-          <a href={d.url} target="_blank" rel="noreferrer noopener">
-            {d.title}
-          </a>
-        </li>
-      ))}
+      {docs.map((d) => {
+        const safe = safeExternalUrl(d.url)
+        return (
+          <li key={d.url}>
+            {safe ? (
+              <a href={safe} target="_blank" rel="noreferrer noopener">
+                {d.title}
+              </a>
+            ) : (
+              d.title
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -391,7 +400,7 @@ function One({ mapping, name }) {
 /** Whether a file's reading notes hold something the analyst must see: it was
  *  not analysed, its columns were guessed or are missing, or part of it could
  *  not be read. Exactly the cases One() draws as a warning. */
-export function needsAttention(m) {
+function needsAttention(m) {
   if (!m) return false
   if (m.basis === 'inferred' || m.method === 'inferred') return true
   if (m.basis === 'confirmed' || m.method === 'custom_profile') {

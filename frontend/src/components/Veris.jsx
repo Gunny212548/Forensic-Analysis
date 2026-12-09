@@ -8,13 +8,15 @@ export default function Veris({ caseId }) {
   const [rec, setRec] = useState(undefined)
 
   useEffect(() => {
-    let alive = true
-    getVeris(caseId)
-      .then((r) => alive && setRec(r))
-      .catch(() => alive && setRec(null))
-    return () => {
-      alive = false
-    }
+    const ac = new AbortController()
+    getVeris(caseId, { preview: true, signal: ac.signal })
+      .then((r) => {
+        if (!ac.signal.aborted) setRec(r)
+      })
+      .catch((err) => {
+        if (!ac.signal.aborted && err?.name !== 'AbortError') setRec(null)
+      })
+    return () => ac.abort()
   }, [caseId])
 
   if (!rec) return null

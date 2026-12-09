@@ -13,16 +13,19 @@ export default function Password({ onChanged }) {
 
   async function submit(e) {
     e.preventDefault()
-    const f = e.currentTarget.elements
+    const form = e.currentTarget
+    const f = form.elements
     const current = f.current.value
     const next = f.next.value
     if (!current || !next) return setError('Fill in both passwords.')
+    if (next.length < 10) return setError('The new password must be at least 10 characters.')
     if (next !== f.again.value) return setError('The new password and its repeat differ.')
     setBusy(true)
     setError('')
+    setDone(false)
     try {
       const account = await changePassword(current, next)
-      e.currentTarget?.reset?.()
+      form.reset()
       setDone(true)
       onChanged?.(account)
     } catch (err) {

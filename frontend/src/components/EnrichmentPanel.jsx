@@ -6,7 +6,7 @@ import {
   testEnrichmentProvider,
   updateEnrichmentSettings,
 } from '../api.js'
-import { fmtTime } from '../format.js'
+import { fmtTime, safeExternalUrl } from '../format.js'
 
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 
@@ -83,10 +83,10 @@ export function EnrichmentResultCard({ result, onRefresh = null, refreshing = fa
               ) : (
                 <span className="aif-err">{vt.error || vt.reason || vt.status}</span>
               )}
-              {vt.gui_url && (
+              {safeExternalUrl(vt.gui_url) && (
                 <>
                   {' · '}
-                  <a href={vt.gui_url} target="_blank" rel="noreferrer">Open on VirusTotal ↗</a>
+                  <a href={safeExternalUrl(vt.gui_url)} target="_blank" rel="noreferrer noopener">Open on VirusTotal ↗</a>
                 </>
               )}
             </div>
@@ -108,10 +108,10 @@ export function EnrichmentResultCard({ result, onRefresh = null, refreshing = fa
               ) : (
                 <span className="aif-err">{ab.error || ab.reason || ab.status}</span>
               )}
-              {ab.gui_url && (
+              {safeExternalUrl(ab.gui_url) && (
                 <>
                   {' · '}
-                  <a href={ab.gui_url} target="_blank" rel="noreferrer">Open on AbuseIPDB ↗</a>
+                  <a href={safeExternalUrl(ab.gui_url)} target="_blank" rel="noreferrer noopener">Open on AbuseIPDB ↗</a>
                 </>
               )}
             </div>
@@ -205,17 +205,27 @@ export function EnrichmentSettingsSection() {
   const [testOut, setTestOut] = useState({})
   const formRef = useRef(null)
 
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const load = useCallback(async () => {
     try {
       const res = await getEnrichmentSettings()
+      if (!mountedRef.current) return
       setData(res)
+      setError('')
       setTtl(res.cache_ttl_hours || 24)
       setEnabled({
         virustotal: !!res.providers?.virustotal?.enabled,
         abuseipdb: !!res.providers?.abuseipdb?.enabled,
       })
     } catch (err) {
-      setError(err.message)
+      if (mountedRef.current) setError(err.message)
     }
   }, [])
 
@@ -296,7 +306,20 @@ export function EnrichmentSettingsSection() {
     }
   }
 
-  if (!data) return null
+  if (!data) {
+    if (!error) return null
+    return (
+      <div className="panel">
+        <div className="aif-head">
+          <h2>External Threat Enrichment (VirusTotal &amp; AbuseIPDB)</h2>
+          <button type="button" className="secondary" onClick={load}>Retry</button>
+        </div>
+        <div className="aif-err" role="alert" style={{ marginTop: '8px' }}>
+          Could not load enrichment settings: {error}
+        </div>
+      </div>
+    )
+  }
   const vt = data.providers.virustotal
   const ab = data.providers.abuseipdb
 

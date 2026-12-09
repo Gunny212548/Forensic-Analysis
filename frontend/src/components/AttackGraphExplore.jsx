@@ -618,7 +618,11 @@ function Explore({ graph, loadEdge, loadFindings }) {
     })
   }, [graph])
   // The case's findings, fetched the first time an edge or host-action node is opened.
+  // Invalidate whenever the graph or loader changes so SidePanel never displays stale findings.
   const [findings, setFindings] = useState(null)
+  useEffect(() => {
+    setFindings(null)
+  }, [graph, loadFindings])
   const wantFindings =
     !!loadFindings && (sel?.type === 'edge' || (sel?.type === 'node' && !!(graph.facts[sel.id]?.actions?.length)))
   useEffect(() => {

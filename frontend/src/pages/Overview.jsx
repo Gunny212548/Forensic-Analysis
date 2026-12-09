@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { getOverview } from '../api.js'
-import { ago, fmtNum, shortTs } from '../format.js'
+import { LEVEL_EN, SEV_LABEL, ago, fmtNum, shortTs } from '../format.js'
 import {
   AreaCard, Badge, BigTotal, IconTile, Section, StatTile, SummaryCard, TotalRow,
 } from '../components/cards.jsx'
@@ -9,7 +9,7 @@ import { useAccess } from '../permissions.js'
 
 const POLL_MS = 15000
 const SEVS = ['critical', 'high', 'medium', 'low']
-const SEV_EN = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', informational: 'Informational', none: 'None' }
+const SEV_EN = { ...LEVEL_EN, ...SEV_LABEL, informational: 'Informational' }
 const SEV_TONE = { critical: 'danger', high: 'warn', medium: 'info', low: 'muted' }
 const ROLE_EN = { sources: 'source', destinations: 'destination', accounts: 'account' }
 const ROLE_ICON = { sources: 'server', destinations: 'globe', accounts: 'user' }
@@ -53,11 +53,30 @@ export default function Overview({ companyId }) {
 function ChooseCustomer() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
+  const abortRef = useRef(null)
   useEffect(() => {
-    const load = () => getOverview().then((d) => (setData(d), setError(''))).catch((err) => setError(err.message))
+    const load = () => {
+      abortRef.current?.abort()
+      const ac = new AbortController()
+      abortRef.current = ac
+      getOverview(undefined, undefined, { signal: ac.signal })
+        .then((d) => {
+          if (ac.signal.aborted) return
+          setData(d)
+          setError('')
+        })
+        .catch((err) => {
+          if (err?.name !== 'AbortError') setError(err.message)
+        })
+    }
     load()
-    const t = setInterval(load, POLL_MS)
-    return () => clearInterval(t)
+    const t = setInterval(() => {
+      if (!document.hidden) load()
+    }, POLL_MS)
+    return () => {
+      clearInterval(t)
+      abortRef.current?.abort()
+    }
   }, [])
   const rows = (data?.by_customer || []).filter((r) => r.company_id)
   const coverage = data?.coverage || []
@@ -75,6 +94,8 @@ function ChooseCustomer() {
         </div>
       </div>
       {error && !data && <div className="panel empty">Could not load the customers: {error}</div>}
+      {error && data && <div className="status-line err" role="alert">Could not refresh: {error}</div>}
+      {!error && !data && <div className="empty">Loading...</div>}
       {data && !rows.length && (
         <div className="panel empty">No customer yet - start one with <a href="#/tasks/new">+ New task</a></div>
       )}
@@ -150,20 +171,33 @@ function CustomerCard({ r, sources, stageName, areaName }) {
 function CustomerDashboard({ companyId }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
+  const abortRef = useRef(null)
 
   const load = useCallback(async () => {
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
     try {
-      setData(await getOverview(companyId))
+      const next = await getOverview(companyId, undefined, { signal: ac.signal })
+      if (ac.signal.aborted) return
+      setData(next)
       setError('')
     } catch (err) {
-      setError(err.message)
+      if (err?.name !== 'AbortError') setError(err.message)
     }
   }, [companyId])
 
   useEffect(() => {
+    setData(null)
+    setError('')
     load()
-    const t = setInterval(load, POLL_MS)
-    return () => clearInterval(t)
+    const t = setInterval(() => {
+      if (!document.hidden) load()
+    }, POLL_MS)
+    return () => {
+      clearInterval(t)
+      abortRef.current?.abort()
+    }
   }, [load])
 
   if (error && !data) return <div className="panel empty">Could not load the overview: {error}</div>
@@ -232,6 +266,8 @@ function CustomerDashboard({ companyId }) {
           </a>
         </div>
       </div>
+
+      {error && <div className="status-line err" role="alert">Could not refresh the overview: {error}</div>}
 
       {/* The overview levels - every customer, or one customer's projects: the three figures
           the user asked to see first (2026-10-28) - cases open, suggestions to review, and the

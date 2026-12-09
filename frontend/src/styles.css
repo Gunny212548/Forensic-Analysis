@@ -139,14 +139,12 @@
   .ov-tactic-on { background: var(--danger-tint); color: var(--danger); }
   .ov-tactic-name { font-size: 11.5px; font-weight: 600; line-height: 1.25; }
   .ov-tactic-n { font-family: var(--mono); font-size: 20px; font-weight: 700; }
-  .ov-tactic-sub { font-size: 11px; color: var(--text-2); }
   .fill-critical { background: var(--danger); }
   .fill-high { background: var(--warn); }
   .fill-medium { background: var(--info); }
   .fill-low { background: var(--low); }
   .fill-none { background: var(--ok); }
   .fill-pending { background: var(--panel-border); }
-  .ov-table-head h2 { margin-bottom: 12px; }
   /* Customers, per docs/figma-export/Customers.svg. */
   .cust-table td { padding: 16px 8px; }
   .cust-name { font-weight: 600; }
@@ -171,7 +169,6 @@
     border: 1px solid var(--panel-border); border-radius: 999px; padding: 5px 16px; }
   .chip-btn.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   .chip-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .ov-search { flex: 1 1 240px; background: var(--subtle) !important; padding: 7px 14px !important; }
   .table-scroll { overflow-x: auto; }
   .ov-scope { font-size: 14px; margin-top: 6px; }
   /* Whose data a line is (Overview): a label, not small print. */
@@ -180,8 +177,6 @@
   .cust-tag-after { margin: 0 0 0 6px; }
   .ov-table td { vertical-align: middle; }
   .ov-table .num { text-align: right; }
-  .ov-table tr.clickable { cursor: pointer; }
-  .ov-table tr.clickable:hover td { background: var(--subtle); }
   /* A link in a table is the way into a case / customer / project, so it
      is drawn as one - the action colour - not as plain text. */
   .ov-table a, a.table-link { color: var(--accent); text-decoration: none; font-weight: 600; }
@@ -235,10 +230,6 @@
   .sev-tag-high { background: var(--warn-tint); color: var(--warn); }
   .sev-tag-medium { background: var(--info-tint); color: var(--info); }
   .sev-tag-low, .sev-tag-none, .sev-tag-informational { background: var(--subtle); color: var(--text-2); }
-  .status-pill { font-size: 11.5px; padding: 2px 9px; border-radius: 3px; border: 1px solid currentColor; background: var(--panel); }
-  .st-ready { color: var(--ok); }
-  .st-failed { color: var(--danger); }
-  .st-processing, .st-queued { color: var(--warn); }
   .activity { list-style: none; margin: 0; padding: 0; }
   .activity li { position: relative; padding: 0 0 12px 20px; font-size: 13px; }
   .activity li::before { content: ''; position: absolute; left: 3px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
@@ -249,12 +240,6 @@
   .act-high::before, .act-info::before { background: var(--warn) !important; }
   .act-medium::before { background: var(--info) !important; }
   .act-ok::before, .act-none::before { background: var(--ok) !important; }
-  .tech-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .tech-card { border: 1px solid var(--text); border-radius: 3px; padding: 8px 12px; font-size: 12.5px; }
-  .tech-card .mono { font-size: 11px; }
-  .tech-card .muted { font-size: 11px; }
-  .tech-customers { margin: 4px 0 2px; display: flex; flex-wrap: wrap; gap: 4px; }
-  .tech-customers .cust-tag { margin: 0; }
   @media (max-width: 1100px) {
     .ov-row { grid-template-columns: minmax(0, 1fr); }
   }
@@ -293,31 +278,12 @@
     .cp-head { flex-wrap: wrap; }
   }
 
-  /* Upload page (FR-2.x), per docs/figma-export/Upload.svg. */
-  .upload-page { display: flex; flex-direction: column; gap: 22px; }
-  .upload-form { gap: 18px; }
-  .dropzone-panel { padding: 14px; }
-  .dropzone-panel .dropzone { padding: 20px 20px 12px; }
-  .dropzone-panel .status-line { text-align: center; }
-  .drop-icon {
-    width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 50%;
-    background: var(--subtle); color: var(--accent); font-size: 26px; line-height: 52px;
-  }
+  /* Upload dropzone & progress track (UploadPanel.jsx). */
   .drop-title { font-size: 16px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
   .drop-sub { font-size: 13px; color: var(--text-2); margin-top: 4px; }
-  .drop-actions { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
-  .drop-actions button { align-self: auto; min-width: 140px; }
   .drop-hint { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 18px; }
-  /* FR-2.5: upload and processing as two separate bars. */
-  .progress-pair { display: flex; flex-direction: column; gap: 8px; max-width: 640px; margin: 10px auto 4px; }
-  .progress-row { display: grid; grid-template-columns: 84px 1fr 150px; align-items: center; gap: 12px; font-size: 12px; }
-  .progress-label { color: var(--text-2); }
   .progress-track { height: 6px; background: var(--subtle); border-radius: 999px; overflow: hidden; }
   .progress-fill { display: block; height: 100%; background: var(--accent); transition: width .4s ease; }
-  .progress-text { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); }
-  .progress-text a { color: var(--accent); }
-  .progress-row.err .progress-fill { background: var(--danger); }
-  .progress-row.err .progress-text { color: var(--danger); }
   .format-chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .format-group { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
   .format-group-label { flex: 0 0 120px; font-size: 12px; font-weight: 600; color: var(--text-2); }
@@ -347,8 +313,6 @@
   textarea:focus, input:focus, select:focus { outline: none; border-color: var(--accent); }
   input::placeholder, textarea::placeholder { color: var(--placeholder); }
   textarea { resize: vertical; min-height: 50px; }
-  .customer-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-  .customer-row select { width: 420px; max-width: 100%; }
   .field-hint { font-size: 11px; color: var(--muted); }
   select { align-self: flex-start; }
   .filter-bar select { width: auto; padding: 7px 10px; font-size: 13px; }
@@ -510,62 +474,18 @@
   tr.sev-row-critical td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
   tr.sev-row-high td:first-child { box-shadow: inset 3px 0 0 var(--high); }
 
-  .ai-summary, .ws-overview-summary { line-height: 1.6; margin-bottom: 20px; color: var(--text); }
   .section-label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 10px; }
   .mitre-tag {
     display: inline-block; background: var(--info-tint); color: var(--info); font-family: var(--mono);
     font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 3px; margin: 0 3px 3px 0;
   }
 
-  /* Narrative citations (analysis.jsx Citations): each chip is a finding the
-     entry rests on; an inference is dimmed and labelled, not hidden. */
-  .cite-row { display: inline-flex; flex-wrap: wrap; gap: 3px; margin-left: 6px; vertical-align: baseline; }
-  .cite-chip {
-    font-family: var(--mono); font-size: 10.5px; font-weight: 600; line-height: 1.4;
-    padding: 0 6px; border-radius: 3px; border: 1px solid var(--panel-border);
-    background: var(--panel); color: var(--accent); cursor: pointer;
-  }
-  .cite-chip:hover, .cite-chip:focus-visible { border-color: var(--accent); }
-  .cite-basis {
-    font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
-    padding: 0 6px; border-radius: 3px; background: var(--subtle); color: var(--warn); border: 1px solid var(--warn);
-  }
-  .chain-stage.is-inference .stage-desc, .timeline-item.is-inference > div:last-child { opacity: .75; font-style: italic; }
   .rv-item.rv-flash { outline: 2px solid var(--accent); outline-offset: 2px; opacity: 1; }
 
-  .chain-flow-wrap { overflow-x: auto; padding: 6px 0 22px; margin-bottom: 6px; }
-  .chain-flow { display: flex; align-items: stretch; gap: 0; width: max-content; }
-  .chain-node {
-    position: relative; background: var(--panel); border: 2px solid var(--accent);
-    border-radius: 4px; padding: 12px 16px; min-width: 150px; max-width: 200px; flex-shrink: 0;
-  }
-  .chain-node .badge-endpoint {
-    position: absolute; top: -10px; left: 50%; transform: translateX(-50%);
-    font-size: 10px; font-weight: 700; letter-spacing: .06em;
-    padding: 2px 8px; border-radius: 999px; white-space: nowrap;
-  }
-  .chain-node.start { border-color: var(--ok); }
-  .chain-node.start .badge-endpoint { background: var(--ok); color: var(--on-solid); }
-  .chain-node.end { border-color: var(--danger); }
-  .chain-node.end .badge-endpoint { background: var(--danger); color: var(--on-solid); }
-  .chain-node .n-stage { font-weight: 700; font-size: 12.5px; color: var(--accent); text-transform: uppercase; letter-spacing: .03em; margin-top: 4px; }
-  .chain-node .n-ts { font-size: 10.5px; color: var(--muted); margin-top: 6px; font-family: var(--mono); }
-  .chain-node .n-conf { font-size: 10px; color: var(--muted); margin-top: 2px; }
-  .chain-connector { display: flex; align-items: center; flex-shrink: 0; padding: 0 6px; color: var(--muted); font-size: 22px; align-self: center; }
-
-  .chain-stage { border-left: 3px solid var(--accent); background: var(--subtle); border-radius: 0 4px 4px 0; padding: 12px 16px; margin-bottom: 10px; }
-  .chain-stage .stage-name { font-weight: 700; color: var(--accent); font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
-  .chain-stage .stage-conf { float: right; font-size: 11px; color: var(--muted); text-transform: none; letter-spacing: 0; }
-  .chain-stage .stage-desc { margin: 6px 0; font-size: 13px; }
-  .chain-stage .stage-meta { font-size: 11px; color: var(--muted); }
-
-  .timeline-item { display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
-  .timeline-item .ts { color: var(--muted); white-space: nowrap; min-width: 170px; font-family: var(--mono); font-size: 12px; }
   .sev-critical { color: var(--danger); font-weight: 700; }
   .sev-high { color: var(--high); font-weight: 700; }
   .sev-medium { color: var(--warn); }
   .sev-low, .sev-informational { color: var(--muted); }
-  .rec-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
   .meta-line { font-size: 11px; color: var(--muted); margin-top: 16px; }
 
   /* Review. An Unreviewed finding must never read as trustworthy just
@@ -707,19 +627,6 @@
     border-left: 3px solid var(--warn); background: var(--warn-tint);
     color: var(--text); }
 
-  /* Map-reduce job progress. Deliberately static - no spinner, no animated
-     bar: the width is the job's own chunks_done/expected calls, so a
-     screenshot of it states where the job was, and a print keeps the text. */
-  .job-progress { margin-top: 14px; padding: 10px 12px; border-radius: 4px;
-    background: var(--info-tint); border-left: 3px solid var(--info); }
-  .job-progress.stale { background: var(--warn-tint); border-left-color: var(--warn); }
-  .job-head { font-size: 13px; color: var(--text); }
-  .job-note { font-size: 11px; color: var(--text-2); margin-top: 6px; }
-  .job-bar { height: 6px; margin-top: 8px; border-radius: 999px;
-    background: var(--subtle); overflow: hidden; }
-  .job-bar > span { display: block; height: 100%; background: var(--info); }
-  .job-progress.stale .job-bar > span { background: var(--warn); }
-
   .graph-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 4px; padding: 16px; }
   .graph-wrap svg { display: block; }
   /* The attack graph (AttackGraph.jsx, IAI-61): column heads, round nodes coloured by role
@@ -860,26 +767,6 @@
   .agx-gap-banner { color: var(--warn); font-size: 11px; font-weight: 600; }
   @media (prefers-reduced-motion: reduce) { .agx-node, .agx-edge { transition: none; } }
 
-  /* Result-page workspace: sidebar tabs + content pane, instead of one long scroll */
-  .ws { display: flex; gap: 20px; align-items: flex-start; }
-  .ws-nav { display: flex; flex-direction: column; gap: 2px; flex: 0 0 196px; position: sticky; top: 22px; }
-  .ws-nav button {
-    all: unset; box-sizing: border-box; cursor: pointer; padding: 8px 12px; border-radius: 3px;
-    font-size: 13px; color: var(--text-2); display: flex; justify-content: space-between;
-    align-items: center; gap: 8px; width: 100%;
-  }
-  .ws-nav button:hover { background: var(--subtle); color: var(--text); }
-  .ws-nav button.active { background: var(--subtle); color: var(--text); font-weight: 600;
-    box-shadow: inset 2px 0 0 var(--accent); }
-  .ws-count {
-    font-size: 10.5px; font-family: var(--mono); background: var(--subtle); color: var(--muted);
-    padding: 1px 6px; border-radius: 999px; flex-shrink: 0;
-  }
-  .ws-nav button.active .ws-count { background: var(--accent-tint); color: var(--accent); }
-  .ws-content { flex: 1 1 auto; min-width: 0; }
-  .ws-overview-mini .chain-flow-wrap { padding-bottom: 8px; }
-  .ws-overview-mini .chain-node { min-width: 130px; padding: 9px 12px; }
-
   /* Overview: the attention row and the urgent list. */
   /* A banner that exists only while something is waiting; four plain numbers; bare cards. */
   .attn-banner { display: flex; flex-wrap: wrap; gap: 6px 22px; padding: 10px 16px; font-size: 13px;
@@ -963,12 +850,6 @@
     .stepbar ol { grid-template-columns: minmax(0, 1fr); }
     .step-next { align-self: stretch; text-align: center; }
     .layout { padding: 20px 16px 60px; }
-    .ws { flex-direction: column; }
-    .ws-nav {
-      flex-direction: row; flex-wrap: nowrap; position: static; flex: none;
-      width: 100%; overflow-x: auto; padding-bottom: 4px;
-    }
-    .ws-nav button { width: auto; white-space: nowrap; }
     .app { flex-direction: column; }
     .sidebar { position: static; height: auto; flex: none; border-right: none;
       border-bottom: 1px solid var(--panel-border); padding: 12px 16px; }
@@ -1057,10 +938,6 @@ button.danger-outline:focus-visible { color: var(--danger); border-color: var(--
   border-radius: 14px; overflow: hidden; }
 .ui-summary-main { flex: 999 1 520px; min-width: 0; padding: 20px 24px; display: flex; flex-direction: column; gap: 18px; }
 .ui-summary-side { flex: 1 1 260px; padding: 20px 24px; border-left: 1px solid var(--line); background: var(--subtle); }
-.ui-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 0; }
-.ui-fact { border: 1px solid var(--line); background: var(--subtle); border-radius: 10px; padding: 11px 14px; }
-.ui-fact dt { font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.ui-fact dd { margin: 6px 0 0; font-size: 14px; }
 .ui-kicker { font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .ui-headline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 6px; color: var(--text-2); }
 .ui-headline strong { font-family: var(--mono); font-size: 28px; color: var(--text); }

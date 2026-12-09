@@ -284,6 +284,7 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
   useEffect(() => {
     setModels([])
     setModelsError('')
+    setConfirmMove(false)
   }, [f.kind, f.base_url])
   // A test's result and an error are written at the foot of the sheet, under its scroll: bring
   // them into view, or a click on Test or Save in the footer seemed to do nothing.
@@ -291,18 +292,38 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
     const el = bodyRef.current
     if (el && (tested || error)) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [tested, error])
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !busy) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, onClose])
 
+  const parseOptionalInt = (raw, label, min) => {
+    const s = String(raw ?? '').trim()
+    if (!s) return null
+    const n = Number(s)
+    if (!Number.isInteger(n) || n < min) {
+      throw new Error(`${label} must be a whole number of at least ${min}`)
+    }
+    return n
+  }
   const typed = () => {
     const el = formRef.current.elements
     return {
-      ...f, num_ctx: f.num_ctx ? Number(f.num_ctx) : null, max_tokens: f.max_tokens ? Number(f.max_tokens) : null,
-      api_key: el.api_key.value || null, clear_key: el.clear_key ? el.clear_key.checked : false,
+      ...f,
+      num_ctx: f.kind === 'ollama' ? parseOptionalInt(f.num_ctx, 'Context window', 2048) : null,
+      max_tokens: parseOptionalInt(f.max_tokens, 'Max tokens out', 64),
+      api_key: el.api_key.value || null,
+      clear_key: el.clear_key ? el.clear_key.checked : false,
       profile_id: profile.id || null,
     }
   }
   async function run(what, fn) {
     setBusy(what)
     setError('')
+    if (what === 'save') setConfirmMove(false)
     if (what === 'models') setModelsError('')
     try {
       await fn()

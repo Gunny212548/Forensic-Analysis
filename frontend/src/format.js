@@ -7,7 +7,7 @@
 // injection. JSX escapes text nodes for us, so the whole class of mistake is
 // gone rather than guarded.
 
-export const STATUS_MAP = {
+const STATUS_MAP = {
   queued: ['Queued', 'count-0'],
   processing: ['Processing...', 'count-0'],
   ready: ['Ready', 'count-n'],
@@ -91,7 +91,9 @@ export function eventTs(ts) {
 /** "14 min ago" - the Figma's relative times, in English like the shell. */
 export function ago(iso) {
   if (!iso) return ''
-  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  const ms = new Date(iso).getTime()
+  if (Number.isNaN(ms)) return ''
+  const s = Math.max(0, (Date.now() - ms) / 1000)
   if (s < 60) return 'just now'
   if (s < 3600) return `${Math.floor(s / 60)} min ago`
   if (s < 86400) return `${Math.floor(s / 3600)} hr ago`
@@ -109,4 +111,21 @@ export function severityBucket(sev) {
   if (sev.medium > 0) return 'medium'
   if (sev.low > 0) return 'low'
   return 'none'
+}
+
+/** Validate an external URL before placing it in `<a href>` so untrusted data
+ *  (rule metadata, enrichment URLs, env config) can never execute `javascript:`
+ *  or `data:` URIs on click. Returns the trimmed URL if safe, or `''`. */
+export function safeExternalUrl(url, { allowMailto = false } = {}) {
+  if (!url) return ''
+  const raw = String(url).trim()
+  if (!raw) return ''
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href
+    if (allowMailto && parsed.protocol === 'mailto:' && parsed.pathname.trim().length > 0) return parsed.href
+    return ''
+  } catch {
+    return ''
+  }
 }
