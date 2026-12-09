@@ -121,3 +121,11 @@ Known soft spots seen in testing: the model calls RFC1918 addresses
 "external", and occasionally tags a successful login T1110.001 instead of
 T1078. Treat AI stage labels as a lead, not a verdict — the rule hits above
 are the part that must be exact.
+
+## Manual generators & benchmarks (`tests/manual/`)
+
+Scripts not run by `tests/run_checks.py` live under `tests/manual/`:
+
+- `tests/manual/gen_checkpoint_quarter.py` — synthetic 3-month Check Point Log Exporter quarter generator
+- `tests/manual/bench_report_summary.py` — manual Ollama report-summary benchmark
+- `tests/manual/make_splunk_text.ps1` — Windows-only EVTX-to-Splunk-text lab helper

@@ -3,7 +3,7 @@
 Runs report_summary.draft on the project's confirmed groups N times and prints each run's
 paragraphs, the grounding refusals, the time and the tokens. Reads the store; writes nothing.
 
-    python tests/bench_report_summary.py <case_id> [--runs 3] [--module /tmp/report_summary.py]
+    python tests/manual/bench_report_summary.py <case_id> [--runs 3] [--module /tmp/report_summary.py]
 
 --module loads report_summary from a file instead of the installed app (to measure a branch
 inside the running container without touching it). Needs Ollama (gotcha #64)."""

@@ -1,6 +1,6 @@
 """Generate three months of Check Point logs with real-world attacks buried in an office's traffic.
 
-    python tests/gen_checkpoint_quarter.py <outdir> [--seed N]
+    python tests/manual/gen_checkpoint_quarter.py <outdir> [--seed N]
 
 Format: Check Point Log Exporter records (default syslog format) inside a
 ManageEngine EventLog Analyzer search export - the layout of the customer's real
