@@ -3,9 +3,7 @@ import { ROLE_NAMES } from '../permissions.js'
 import { saveTheme, storedTheme } from '../theme.js'
 import Icon from './icons.jsx'
 
-/** Menu groups from FR-0.1. `route` is the hash page; `ready: false` marks a
- *  page that is still a placeholder, so the menu says so instead of the
- *  analyst finding out by clicking.
+/** Menu groups from FR-0.1. `route` is the hash page.
  *
  *  The Dashboard (called Overview until 2026-11-24, the user: "Overview ในความหมายของผมคือ
  *  Dashboard") keeps the #/dashboard URL; the code still names it Overview. */
@@ -72,12 +70,8 @@ export default function Sidebar({ active, counts = {}, user, onLogout }) {
               <a
                 key={it.route}
                 href={`#/${it.route}`}
-                className={[
-                  it.route === active ? 'active' : '',
-                  it.ready === false ? 'pending' : '',
-                ].join(' ').trim()}
+                className={it.route === active ? 'active' : undefined}
                 aria-current={it.route === active ? 'page' : undefined}
-                title={it.ready === false ? 'Not available yet' : undefined}
               >
                 <Icon name={it.route} />
                 <span className="sidebar-label">{it.label}</span>

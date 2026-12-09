@@ -1,11 +1,9 @@
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { getCustomerSummary } from '../api.js'
-import { ago, fmtNum } from '../format.js'
+import { LEVEL_EN, ago, fmtNum } from '../format.js'
 import { StatTile } from '../components/cards.jsx'
 import DeleteCustomer from '../components/DeleteCustomer.jsx'
 import { useAccess } from '../permissions.js'
-
-const SEV_EN = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', informational: 'Info' }
 
 /** docs/figma-export/Customers.svg: case load per customer (FR-6.1).
  *
@@ -24,18 +22,25 @@ export default function Customers() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState(null) // the company_id whose confirmation is open
+  const abortRef = useRef(null)
 
   const load = useCallback(async () => {
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
     try {
-      setData(await getCustomerSummary())
+      const next = await getCustomerSummary({ signal: ac.signal })
+      if (ac.signal.aborted) return
+      setData(next)
       setError('')
     } catch (err) {
-      setError(err.message)
+      if (err?.name !== 'AbortError') setError(err.message)
     }
   }, [])
 
   useEffect(() => {
     load()
+    return () => abortRef.current?.abort()
   }, [load])
 
   if (error && !data) return <div className="panel empty">Could not load customers: {error}</div>
@@ -62,6 +67,8 @@ export default function Customers() {
           </button>
         </div>
       </div>
+
+      {error && <div className="status-line err" role="alert">Could not refresh customers: {error}</div>}
 
       <div className="ui-stat-grid" aria-label="Evidence load">
         <StatTile icon="customers" tone="info" value={fmtNum(data.accounts)} label="Customers" />
@@ -116,7 +123,7 @@ export default function Customers() {
                     <td className="mono muted">{c.closed}</td>
                     <td>
                       {c.open_severity ? (
-                        <span className={`sev-tag sev-tag-${c.open_severity}`}>{SEV_EN[c.open_severity]}</span>
+                        <span className={`sev-tag sev-tag-${c.open_severity}`}>{LEVEL_EN[c.open_severity] || c.open_severity}</span>
                       ) : (
                         <span className="muted">—</span>
                       )}

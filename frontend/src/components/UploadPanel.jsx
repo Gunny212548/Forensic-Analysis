@@ -8,7 +8,7 @@ import { fmtBytes } from '../format.js'
 // kept as evidence and not analysed - no column is guessed (gotcha #53). Keep this list
 // in step with identify.py when a reader is added. (Moved here from the Upload page,
 // 2026-11-23.)
-export const SUPPORTED_FORMATS = [
+const SUPPORTED_FORMATS = [
   { group: 'Firewall', items: ['Palo Alto PAN-OS traffic CSV', 'Check Point SmartConsole CSV',
     'Check Point Log Exporter (in a ManageEngine export)', 'FortiGate traffic log'] },
   { group: 'Windows', items: ['Security / Sysmon / System / Application, incl. Defender',
@@ -31,6 +31,9 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
   const { can, why } = useAccess()
   const fileRef = useRef(null)
   const firstRef = useRef(null)
+  const uploadAbortRef = useRef(null)
+  const createdIdsRef = useRef(null)
+  const mountedRef = useRef(true)
   const [companies, setCompanies] = useState([])
   const [companyId, setCompanyId] = useState('')
   const [newCompany, setNewCompany] = useState('')
@@ -45,16 +48,44 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
   const [result, setResult] = useState(null) // {href, done, refused} once the files have been sent
 
   useEffect(() => {
-    if (isNew) listCompanies().then(setCompanies).catch(() => {})
-    checkUpload().then(setLimits).catch(() => {})
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      uploadAbortRef.current?.abort()
+    }
+  }, [])
+
+  useEffect(() => {
+    const ac = new AbortController()
+    if (isNew) {
+      listCompanies({ signal: ac.signal })
+        .then((list) => {
+          if (!ac.signal.aborted) setCompanies(list)
+        })
+        .catch(() => {})
+    }
+    checkUpload(undefined, { signal: ac.signal })
+      .then((info) => {
+        if (!ac.signal.aborted) setLimits(info)
+      })
+      .catch(() => {})
     firstRef.current?.focus()
+    return () => ac.abort()
   }, [isNew])
 
   // A new task's name must not be one the customer has: the server would file the
   // evidence into that task without a word (the upload finds a task by its name).
   useEffect(() => {
     if (!isNew || !companyId || companyId === '__new__') return setTaskNames([])
-    listProjects(companyId).then((ps) => setTaskNames(ps.map((p) => p.name.trim().toLowerCase()))).catch(() => setTaskNames([]))
+    const ac = new AbortController()
+    listProjects(companyId, { signal: ac.signal })
+      .then((ps) => {
+        if (!ac.signal.aborted) setTaskNames(ps.map((p) => p.name.trim().toLowerCase()))
+      })
+      .catch((err) => {
+        if (!ac.signal.aborted && err?.name !== 'AbortError') setTaskNames([])
+      })
+    return () => ac.abort()
   }, [isNew, companyId])
 
   useEffect(() => {
@@ -80,15 +111,16 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
   const update = (id, patch) => setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)))
 
   function check() {
-    if (isNew) {
+    if (isNew && !createdIdsRef.current) {
       if (!companyId) return 'Choose a customer, or add a new one'
       if (companyId === '__new__' && !newCompany.trim()) return 'Name the new customer'
       if (!name.trim()) return 'Give the task a name'
       if (taskNames.includes(name.trim().toLowerCase()))
         return `${companies.find((c) => c.company_id === companyId)?.name || 'This customer'} already has a task named "${name.trim()}" - open it and use Add evidence`
     }
-    if (!files.length) return isNew ? 'Add at least one evidence file - a task starts with its first evidence' : 'Add at least one file'
-    const big = files.find((f) => tooBig(f.file))
+    const pending = files.filter((f) => f.state !== 'done')
+    if (!pending.length) return isNew ? 'Add at least one evidence file - a task starts with its first evidence' : 'Add at least one file'
+    const big = pending.find((f) => tooBig(f.file))
     if (big) return `${big.file.name} is ${fmtBytes(big.file.size)} - the limit is ${fmtBytes(limits.max_bytes)} per file`
     return ''
   }
@@ -99,18 +131,24 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
     if (problem) return setError(problem)
     setError('')
     setBusy(true)
-    // The first upload makes the customer and the task when they are new; the rest go to
-    // the ids it answers with. Until one succeeds the names are sent again - the server
-    // finds a customer and a task by name, so a refused first file makes no second task.
-    let ids = isNew ? null : { companyId: task.company_id, projectId: task.project_id }
-    let done = 0
+    const ac = new AbortController()
+    uploadAbortRef.current = ac
+    // The first upload makes the customer and the task when they are new; the rest (and any
+    // retry after a partial failure) go to the ids it answered with.
+    let ids = isNew ? createdIdsRef.current : { companyId: task.company_id, projectId: task.project_id }
+    let done = files.filter((f) => f.state === 'done').length
     let refused = 0
+    let cancelled = false
     for (const f of files) {
       if (f.state === 'done') continue
+      if (ac.signal.aborted) {
+        cancelled = true
+        break
+      }
       update(f.id, { state: 'uploading', pct: 0, msg: '' })
       try {
         // FR-2.2: size and free disk space before a byte is sent.
-        await checkUpload(f.file.size)
+        await checkUpload(f.file.size, { signal: ac.signal })
         const data = await uploadFile({
           file: f.file,
           note,
@@ -118,17 +156,33 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
           companyName: ids ? '' : companyId === '__new__' ? newCompany.trim() : '',
           projectId: ids ? ids.projectId : '',
           projectName: ids ? '' : name.trim(),
-          onProgress: (p) => update(f.id, { pct: Math.round(p * 100) }),
+          onProgress: (p) => mountedRef.current && update(f.id, { pct: Math.round(p * 100) }),
+          signal: ac.signal,
         })
+        if (!mountedRef.current) return
         ids = { companyId: data.company_id, projectId: data.project_id }
+        if (isNew) createdIdsRef.current = ids
         update(f.id, { state: 'done', pct: 100, msg: data.case_id })
         done += 1
       } catch (err) {
+        if (!mountedRef.current) return
+        if (err?.name === 'AbortError') {
+          update(f.id, { state: 'waiting', pct: 0, msg: '' })
+          cancelled = true
+          break
+        }
         update(f.id, { state: 'refused', msg: err.message })
         refused += 1
       }
     }
+    uploadAbortRef.current = null
+    if (!mountedRef.current) return
     setBusy(false)
+    if (cancelled) {
+      setError('Upload cancelled.')
+      if (done > 0 && ids) setResult({ href: `#/tasks/${ids.companyId}/${ids.projectId}`, done, refused })
+      return
+    }
     const href = ids ? `#/tasks/${ids.companyId}/${ids.projectId}` : null
     // Everything went: open the task (a new one) or show it again with its new cases. A file
     // refused keeps the panel open, so the analyst sees which one and why.
@@ -215,7 +269,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
                     <div className="up-file-top">
                       <span className="up-file-name" title={f.file.name}>{f.file.name}</span>
                       <span className="muted">{fmtBytes(f.file.size)}</span>
-                      {f.state === 'waiting' && !busy && (
+                      {(f.state === 'waiting' || f.state === 'refused') && !busy && (
                         <button type="button" className="up-x" aria-label={`Remove ${f.file.name}`}
                                 onClick={() => setFiles((prev) => prev.filter((x) => x.id !== f.id))}>×</button>
                       )}
@@ -260,9 +314,15 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
         </div>
 
         <footer className="up-foot">
-          <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>
-            {result ? 'Close' : 'Cancel'}
-          </button>
+          {busy ? (
+            <button type="button" className="btn-secondary" onClick={() => uploadAbortRef.current?.abort()}>
+              Cancel upload
+            </button>
+          ) : (
+            <button type="button" className="btn-secondary" onClick={onClose}>
+              {result ? 'Close' : 'Cancel'}
+            </button>
+          )}
           <button type="submit" className="btn-primary" title={blockedWhy || undefined}
                   disabled={busy || !!blockedWhy || (!isNew && !left) || !mayUpload}>
             {busy ? 'Uploading...' : label}

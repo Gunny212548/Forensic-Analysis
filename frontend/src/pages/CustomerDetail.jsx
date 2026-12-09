@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react'
 import { getOverview, listCases, listCompanies, listProjects, moveCase } from '../api.js'
-import { ago, fmtNum, fmtTime } from '../format.js'
+import { LEVEL_EN, ago, fmtNum, fmtTime } from '../format.js'
 import { SeverityPill, StatusBadge } from '../components/common.jsx'
 import { Badge } from '../components/cards.jsx'
 import { useAccess } from '../permissions.js'
 
 const SEVS = ['critical', 'high', 'medium', 'low']
-const SEV_EN = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' }
 
 /** One customer's profile, opened from the Customers list: who they are, since when, what
  *  they sent, their tasks and every file. A task opens its own page (#/tasks/<co>/<pj>,
@@ -93,7 +92,7 @@ export default function CustomerDetail({ companyId }) {
               <dt>Flagged events</dt>
               <dd>{fmtNum(flagged)}</dd>
               <dt>Highest severity</dt>
-              <dd>{highest ? <span className={`sev-tag sev-tag-${highest}`}>{SEV_EN[highest]}</span> : '—'}</dd>
+              <dd>{highest ? <span className={`sev-tag sev-tag-${highest}`}>{LEVEL_EN[highest]}</span> : '—'}</dd>
               {/* Here, not in the Profile column: the names are long
                   (logsources.py) and read badly wrapped into a narrow one. */}
               <dt>Log sources</dt>
@@ -202,7 +201,7 @@ function ProjectsPanel({ companyId, projects, cases }) {
                   <td className="mono muted">{p.closed_at ? fmtTime(p.closed_at).slice(0, 10) : '—'}</td>
                   <td className="num mono">{p.cases}</td>
                   <td className="num mono">{fmtNum(p.unreviewed)} <span className="cell-sub">of {fmtNum(p.reviewable)}</span></td>
-                  <td>{p.highest ? <span className={`sev-tag sev-tag-${p.highest}`}>{SEV_EN[p.highest] || p.highest}</span> : '—'}</td>
+                  <td>{p.highest ? <span className={`sev-tag sev-tag-${p.highest}`}>{LEVEL_EN[p.highest] || p.highest}</span> : '—'}</td>
                   <td className="mono muted">{ago(own[0]?.uploaded_at || p.created_at)}</td>
                 </tr>
               )

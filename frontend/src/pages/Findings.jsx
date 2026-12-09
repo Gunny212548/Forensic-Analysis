@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { listCompanies, listFindings, listProjects } from '../api.js'
 import { LEVEL_EN, fmtNum, shortTs } from '../format.js'
 import { StatTile } from '../components/cards.jsx'
@@ -47,17 +47,31 @@ export default function Findings({ param }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
 
+  const loadAbortRef = useRef(null)
+
   useEffect(() => {
-    listCompanies()
-      .then(setCompanies)
-      .catch(() => setCompanies([]))
+    const ac = new AbortController()
+    listCompanies({ signal: ac.signal })
+      .then((list) => {
+        if (!ac.signal.aborted) setCompanies(list)
+      })
+      .catch((err) => {
+        if (!ac.signal.aborted && err?.name !== 'AbortError') setCompanies([])
+      })
+    return () => ac.abort()
   }, [])
 
   useEffect(() => {
     if (!companyId) return setProjects([])
-    listProjects(companyId)
-      .then(setProjects)
-      .catch(() => setProjects([]))
+    const ac = new AbortController()
+    listProjects(companyId, { signal: ac.signal })
+      .then((list) => {
+        if (!ac.signal.aborted) setProjects(list)
+      })
+      .catch((err) => {
+        if (!ac.signal.aborted && err?.name !== 'AbortError') setProjects([])
+      })
+    return () => ac.abort()
   }, [companyId])
 
   // Search waits for a pause in typing instead of asking the server per key.
@@ -70,16 +84,22 @@ export default function Findings({ param }) {
   }, [text])
 
   const load = useCallback(async () => {
+    loadAbortRef.current?.abort()
+    const ac = new AbortController()
+    loadAbortRef.current = ac
     try {
-      setData(await listFindings({ companyId, projectId, decision, severity, area, q, limit: PAGE, offset }))
+      const res = await listFindings({ companyId, projectId, decision, severity, area, q, limit: PAGE, offset, signal: ac.signal })
+      if (ac.signal.aborted) return
+      setData(res)
       setError('')
     } catch (err) {
-      setError(err.message)
+      if (err?.name !== 'AbortError') setError(err.message)
     }
   }, [companyId, projectId, decision, severity, area, q, offset])
 
   useEffect(() => {
     load()
+    return () => loadAbortRef.current?.abort()
   }, [load])
 
   function pick(setter) {
@@ -114,6 +134,8 @@ export default function Findings({ param }) {
           </button>
         </div>
       </div>
+
+      {error && <div className="status-line err" role="alert">Could not refresh findings: {error}</div>}
 
       {/* The two levels are filters as well as counts: a tile switches its level on and off. */}
       <div className="ui-stat-grid" aria-label="Findings per severity">
@@ -191,6 +213,7 @@ export default function Findings({ param }) {
           <input
             type="text"
             className="fd-search"
+            maxLength={200}
             placeholder="Search id, host, rule, file..."
             aria-label="Search findings"
             value={text}

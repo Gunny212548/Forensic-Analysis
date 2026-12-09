@@ -1,20 +1,56 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { AUTH_REQUIRED, getCase, getMe, listFindings, logout } from './api.js'
 import Overview from './pages/Overview.jsx'
 import Tasks from './pages/Tasks.jsx'
 import Customers from './pages/Customers.jsx'
 import Findings from './pages/Findings.jsx'
 import CustomerDetail from './pages/CustomerDetail.jsx'
-import TaskPage from './pages/TaskPage.jsx'
 import Reports from './pages/Reports.jsx'
 import FindingDetail from './pages/FindingDetail.jsx'
-import Placeholder from './pages/Placeholder.jsx'
 import Login from './pages/Login.jsx'
-import Llm from './pages/Llm.jsx'
 import Password from './pages/Password.jsx'
-import Users from './pages/Users.jsx'
 import Sidebar, { NAV_GROUPS } from './components/Sidebar.jsx'
-import { UserContext } from './permissions.js'
+import ErrorBoundary from './components/ErrorBoundary.jsx'
+import { ROLE_NAMES, UserContext } from './permissions.js'
+
+const CHUNK_RELOAD_KEY = 'fa_chunk_reload'
+
+/** Wrap React.lazy() so a stale hashed chunk after a deploy triggers one
+ *  sessionStorage-guarded page reload instead of caching a rejected import
+ *  promise forever; clears the guard once a lazy chunk loads cleanly. */
+function lazyWithRetry(importer, key) {
+  return lazy(() =>
+    importer()
+      .then((mod) => {
+        try {
+          sessionStorage.removeItem(CHUNK_RELOAD_KEY)
+        } catch {
+          // storage disabled
+        }
+        return mod
+      })
+      .catch((err) => {
+        let alreadyReloaded
+        try {
+          alreadyReloaded = sessionStorage.getItem(CHUNK_RELOAD_KEY) === key
+          if (!alreadyReloaded) sessionStorage.setItem(CHUNK_RELOAD_KEY, key)
+        } catch {
+          alreadyReloaded = true
+        }
+        if (!alreadyReloaded) {
+          window.location.reload()
+          return new Promise(() => {})
+        }
+        throw err
+      }),
+  )
+}
+
+// Lazy-load heavy routes (TaskPage brings in @xyflow/react; Llm/Users are admin-only)
+// so unauthenticated login and lightweight pages stay fast.
+const TaskPage = lazyWithRetry(() => import('./pages/TaskPage.jsx'), 'TaskPage')
+const Llm = lazyWithRetry(() => import('./pages/Llm.jsx'), 'Llm')
+const Users = lazyWithRetry(() => import('./pages/Users.jsx'), 'Users')
 
 const MENU = NAV_GROUPS.flatMap((g) => g.items)
 // The case page's older addresses, kept so links pasted into tickets still open.
@@ -48,6 +84,15 @@ const CASE_STEP_TO_TASK = {
   report: 'report',
 }
 
+function safeDecode(value) {
+  if (!value) return null
+  try {
+    return decodeURIComponent(value) || null
+  } catch {
+    return null
+  }
+}
+
 /** Where an old case address goes: its task's step, or the file's evidence panel; a case in
  *  no task (before Q112) has nowhere to be analysed, so its customer's page, to move it. */
 async function caseAddress(caseId, step) {
@@ -64,10 +109,12 @@ async function caseAddress(caseId, step) {
 
 function parseHash() {
   const h = window.location.hash.replace(/^#\/?/, '')
+  if (!h) return { page: 'dashboard', param: '' }
   const [page, ...rest] = h.split('/')
   if (page === 'login') return { page: 'login', param: '' }
+  if (!PAGES.includes(page)) return { page: 'not-found', param: h }
   return {
-    page: PAGES.includes(page) ? page : 'dashboard',
+    page,
     param: rest.join('/'),
   }
 }
@@ -88,18 +135,46 @@ function useHashRoute() {
   return route
 }
 
-/** undefined while the session is being checked, null when signed out. */
+/** undefined while the session is being checked, null when signed out (401).
+ *  Distinguishes 5xx/503/network errors from unauthenticated state so server
+ *  outages show a retryable error instead of silently redirecting to #/login. */
 function useSession() {
   const [user, setUser] = useState(undefined)
-  useEffect(() => {
-    getMe()
-      .then(setUser)
-      .catch(() => setUser(null))
-    const expired = () => setUser(null)
-    window.addEventListener(AUTH_REQUIRED, expired)
-    return () => window.removeEventListener(AUTH_REQUIRED, expired)
+  const [sessionError, setSessionError] = useState('')
+  const abortRef = useRef(null)
+
+  const check = useCallback(() => {
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
+    setSessionError('')
+    setUser(undefined)
+    getMe({ signal: ac.signal })
+      .then((u) => {
+        if (ac.signal.aborted) return
+        setUser(u)
+      })
+      .catch((err) => {
+        if (ac.signal.aborted || err?.name === 'AbortError') return
+        setSessionError(err?.message || 'Could not reach the server to verify your session')
+      })
   }, [])
-  return [user, setUser]
+
+  useEffect(() => {
+    check()
+    const expired = () => {
+      abortRef.current?.abort()
+      setSessionError('')
+      setUser(null)
+    }
+    window.addEventListener(AUTH_REQUIRED, expired)
+    return () => {
+      abortRef.current?.abort()
+      window.removeEventListener(AUTH_REQUIRED, expired)
+    }
+  }, [check])
+
+  return { user, setUser, sessionError, retry: check }
 }
 
 /** The count beside the Findings menu item (FR-0.2): high and critical findings
@@ -107,19 +182,24 @@ function useSession() {
  *  not-Resolved, which nothing on screen moves any more). null - no badge at all -
  *  until the server has answered, so an unknown count is never shown as 0. It is
  *  asked again when the page changes, because a decision on a case page changes it. */
-function useOpenFindings(user, page, param) {
+function useOpenFindings(user, canRead, page, param) {
   const [open, setOpen] = useState(null)
   useEffect(() => {
-    if (!user) return undefined
-    let dead = false
-    listFindings({ limit: 1 })
-      // Nothing waiting is no badge, not a red 0: the badge is a call to act (UX audit, 2026-11-04).
-      .then((r) => !dead && setOpen(r.undecided_count || null))
-      .catch(() => !dead && setOpen(null))
-    return () => {
-      dead = true
+    if (!user || !canRead) {
+      setOpen(null)
+      return undefined
     }
-  }, [user, page, param])
+    const ac = new AbortController()
+    listFindings({ limit: 1, signal: ac.signal })
+      // Nothing waiting is no badge, not a red 0: the badge is a call to act (UX audit, 2026-11-04).
+      .then((r) => {
+        if (!ac.signal.aborted) setOpen(r.undecided_count || null)
+      })
+      .catch((err) => {
+        if (!ac.signal.aborted && err?.name !== 'AbortError') setOpen(null)
+      })
+    return () => ac.abort()
+  }, [user, canRead, page, param])
   return open
 }
 
@@ -129,19 +209,30 @@ function useOpenFindings(user, page, param) {
 function splitResult(param) {
   const i = param.indexOf('/')
   if (i < 0) return { caseId: param, findingKey: null }
-  let findingKey = null
-  try {
-    findingKey = decodeURIComponent(param.slice(i + 1)) || null
-  } catch {
-    // a malformed key just opens the case without a target
-  }
-  return { caseId: param.slice(0, i), findingKey }
+  return { caseId: param.slice(0, i), findingKey: safeDecode(param.slice(i + 1)) }
+}
+
+function NotFound({ path }) {
+  return (
+    <section className="page">
+      <div className="panel">
+        <h1>Page not found</h1>
+        <p className="subtitle" style={{ marginTop: 8 }}>
+          No page exists at <code className="mono">#/{path}</code>.
+        </p>
+        <div style={{ marginTop: 14 }}>
+          <a className="btn-primary" href="#/dashboard">Back to Dashboard</a>
+        </div>
+      </div>
+    </section>
+  )
 }
 
 export default function App() {
   const { page, param } = useHashRoute()
-  const [user, setUser] = useSession()
-  const openFindings = useOpenFindings(user, page, param)
+  const { user, setUser, sessionError, retry } = useSession()
+  const canRead = Boolean(user && (user.permissions || []).includes('data:read'))
+  const openFindings = useOpenFindings(user, canRead, page, param)
 
   // Signed out, the address says so: #/login. Signing in always lands on
   // the Overview (the user's call, 2026-10-16) - not on the page a link
@@ -162,6 +253,7 @@ export default function App() {
   // opens its page, a case opens the matching step (or the one it is on); no
   // case is a dead end. replace() keeps the old address out of Back.
   useEffect(() => {
+    if (!user || !canRead) return undefined
     const go = (hash) => window.location.replace(hash)
     if (page === 'result') {
       const { caseId, findingKey } = splitResult(param)
@@ -191,13 +283,28 @@ export default function App() {
     return () => {
       dead = true
     }
-  }, [page, param])
-
-  const placeholder = MENU.find((it) => it.route === page && it.ready === false)
+  }, [user, canRead, page, param])
 
   async function signOut() {
     await logout().catch(() => {})
     setUser(null)
+  }
+
+  if (sessionError) {
+    return (
+      <section className="page" role="alert">
+        <div className="panel" style={{ maxWidth: 560, margin: '64px auto' }}>
+          <h1>Unable to connect</h1>
+          <p className="subtitle" style={{ marginTop: 8 }}>
+            The server could not verify your session right now.
+          </p>
+          <div className="status-line err" style={{ marginTop: 12 }}>{sessionError}</div>
+          <div className="lc-actions" style={{ marginTop: 16 }}>
+            <button type="button" className="btn-primary" onClick={retry}>Retry</button>
+          </div>
+        </div>
+      </section>
+    )
   }
 
   // Nothing renders until the session check answers, so a signed-out user
@@ -205,6 +312,36 @@ export default function App() {
   if (user === undefined) return null
   if (user === null) return <Login onLogin={setUser} />
   if (page === 'login') return null
+
+  if (!canRead) {
+    return (
+      <UserContext.Provider value={user}>
+        <div className="app">
+          <main className="layout">
+            {page === 'password' && user.has_password !== false ? (
+              <Password onChanged={setUser} />
+            ) : (
+              <section className="page">
+                <div className="panel" style={{ maxWidth: 560, margin: '48px auto' }}>
+                  <h1>Access denied</h1>
+                  <p className="subtitle" style={{ marginTop: 8 }}>
+                    Signed in as <strong>{user.email}</strong> ({ROLE_NAMES[user.role] || 'no role'}). Your account has
+                    no role that may use this console — ask an administrator to assign one.
+                  </p>
+                  <div className="lc-actions" style={{ marginTop: 16 }}>
+                    {user.has_password !== false && (
+                      <a className="btn-secondary" href="#/password">Change password</a>
+                    )}
+                    <button type="button" className="secondary" onClick={signOut}>Log out</button>
+                  </div>
+                </div>
+              </section>
+            )}
+          </main>
+        </div>
+      </UserContext.Provider>
+    )
+  }
 
   return (
     <UserContext.Provider value={user}>
@@ -217,33 +354,37 @@ export default function App() {
       />
 
       <main className="layout">
-        {page === 'dashboard' && (
-          // #/dashboard or #/dashboard/<customer>; a task's figures are on its page (Q-T1).
-          <Overview companyId={param.split('/')[0] || null} />
-        )}
-        {page === 'tasks' && (!param || param === 'new') && <Tasks openNew={param === 'new'} key={param} />}
-        {page === 'tasks' && param && param !== 'new' && (() => {
-          // #/tasks/<customer>/<project>[/<step>[/<case id>]]: keyed by the task only, so moving
-          // between steps, or opening a file's panel, keeps the page in place.
-          const [co, pj, step, cid] = param.split('/')
-          return (
-            <TaskPage companyId={co} projectId={pj} stepId={step || null}
-                      caseId={step === 'cases' && cid ? decodeURIComponent(cid) : null} key={`${co}/${pj}`} />
-          )
-        })()}
-        {page === 'findings' && <Findings param={param || null} key={param} />}
-        {page === 'customers' && !param && <Customers />}
-        {page === 'customers' && param && !param.includes('/projects/') && (
-          <CustomerDetail companyId={param.split('/')[0]} key={param} />
-        )}
-        {page === 'reports' && !param && <Reports />}
-        {page === 'finding' && splitResult(param).findingKey && (
-          <FindingDetail {...splitResult(param)} key={param} />
-        )}
-        {page === 'settings' && <Users />}
-        {page === 'llm' && <Llm />}
-        {page === 'password' && <Password onChanged={setUser} />}
-        {placeholder && <Placeholder title={placeholder.label} />}
+        <ErrorBoundary resetKey={`${page}/${param}`}>
+          <Suspense fallback={<div className="empty">Loading...</div>}>
+            {page === 'dashboard' && (
+              // #/dashboard or #/dashboard/<customer>; a task's figures are on its page (Q-T1).
+              <Overview companyId={param.split('/')[0] || null} />
+            )}
+            {page === 'tasks' && (!param || param === 'new') && <Tasks openNew={param === 'new'} key={param} />}
+            {page === 'tasks' && param && param !== 'new' && (() => {
+              // #/tasks/<customer>/<project>[/<step>[/<case id>]]: keyed by the task only, so moving
+              // between steps, or opening a file's panel, keeps the page in place.
+              const [co, pj, step, cid] = param.split('/')
+              return (
+                <TaskPage companyId={co} projectId={pj} stepId={step || null}
+                          caseId={step === 'cases' ? safeDecode(cid) : null} key={`${co}/${pj}`} />
+              )
+            })()}
+            {page === 'findings' && <Findings param={param || null} key={param} />}
+            {page === 'customers' && !param && <Customers />}
+            {page === 'customers' && param && !param.includes('/projects/') && (
+              <CustomerDetail companyId={param.split('/')[0]} key={param} />
+            )}
+            {page === 'reports' && !param && <Reports />}
+            {page === 'finding' && splitResult(param).findingKey && (
+              <FindingDetail {...splitResult(param)} key={param} />
+            )}
+            {page === 'settings' && <Users />}
+            {page === 'llm' && <Llm />}
+            {page === 'password' && <Password onChanged={setUser} />}
+            {page === 'not-found' && <NotFound path={param} />}
+          </Suspense>
+        </ErrorBoundary>
       </main>
     </div>
     </UserContext.Provider>

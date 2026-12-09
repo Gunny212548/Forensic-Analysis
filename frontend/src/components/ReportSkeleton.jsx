@@ -15,13 +15,22 @@ export default function ReportSkeleton() {
   const [done, setDone] = useState('')
   const [showTags, setShowTags] = useState(false)
   const formRef = useRef(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const load = useCallback(async () => {
     try {
-      setData(await getReportSkeleton())
+      const next = await getReportSkeleton()
+      if (!mountedRef.current) return
+      setData(next)
       setError('')
     } catch (err) {
-      setError(err.message)
+      if (mountedRef.current) setError(err.message)
     }
   }, [])
   useEffect(() => {
@@ -41,14 +50,16 @@ export default function ReportSkeleton() {
     setDone('')
     try {
       const line = await uploadReportSkeleton(file)
+      if (!mountedRef.current) return
       setDone(`${line.file} is the skeleton now`)
-      formRef.current.elements.file.value = ''
+      if (formRef.current?.elements?.file) formRef.current.elements.file.value = ''
       await load()
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err.message)
       setProblems(err.problems || [])
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 

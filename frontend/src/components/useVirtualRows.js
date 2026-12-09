@@ -4,6 +4,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 // fraction of the list - browsers stop laying out elements somewhere past 30M px,
 // and a 10 GB case can hold millions of events.
 const MAX_H = 8_000_000
+// Cap in-memory pages (40 x 200 = 8,000 rows max) so scrolling through a
+// multi-million-row case cannot grow browser memory without bound.
+const MAX_CACHED_PAGES = 40
 
 /** A list of `total` same-height rows in a scrolling box whose scrollbar stands
  *  for every one of them from the start (the user, 2026-11-02: scroll, not load
@@ -41,7 +44,15 @@ export function useVirtualRows(fetchPage, pick, resetKey, { page = 200, overscan
       fetchRef.current(p * page, page)
         .then((answer) => {
           if (g !== gen.current) return
-          cache.current.set(p, pickRef.current(answer) || [])
+          const rows = pickRef.current(answer) || []
+          // Insert as most-recently-used and evict oldest pages beyond the LRU cap.
+          cache.current.delete(p)
+          cache.current.set(p, rows)
+          while (cache.current.size > MAX_CACHED_PAGES) {
+            const oldest = cache.current.keys().next().value
+            if (oldest === undefined) break
+            cache.current.delete(oldest)
+          }
           if (p === 0) setMeta(answer)
           setFilled((n) => n + 1)
         })
@@ -104,7 +115,16 @@ export function useVirtualRows(fetchPage, pick, resetKey, { page = 200, overscan
     for (let p = Math.floor(range.start / page); p <= Math.floor((range.end - 1) / page); p++) want(p)
   }, [meta, range.start, range.end, page, want])
 
-  const rowAt = (i) => cache.current.get(Math.floor(i / page))?.[i % page]
+  const rowAt = (i) => {
+    const p = Math.floor(i / page)
+    const rows = cache.current.get(p)
+    if (rows !== undefined) {
+      // Touch page in Map iteration order for LRU eviction.
+      cache.current.delete(p)
+      cache.current.set(p, rows)
+    }
+    return rows?.[i % page]
+  }
 
   const measure = useCallback(
     (el) => {

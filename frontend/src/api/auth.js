@@ -1,5 +1,5 @@
 // Authentication, session, and admin account management endpoints.
-import { jsonOrThrow, sendJson } from './http.js'
+import { CSRF_HEADERS, checkSession, extractDetail, formatHttpError, jsonOrThrow, sendJson } from './http.js'
 
 export async function getLoginConfig() {
   return jsonOrThrow(await fetch('/api/auth/config'), 'Could not load the sign-in page')
@@ -7,8 +7,8 @@ export async function getLoginConfig() {
 
 /** Returns null when nobody is signed in - the normal state on first load,
  *  so it is not reported as an error. */
-export async function getMe() {
-  const resp = await fetch('/api/auth/me')
+export async function getMe({ signal } = {}) {
+  const resp = await fetch('/api/auth/me', { signal })
   if (resp.status === 401) return null
   return jsonOrThrow(resp, 'Could not check the sign-in')
 }
@@ -17,29 +17,42 @@ export async function getMe() {
 export async function login(email, password) {
   const resp = await fetch('/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
     body: JSON.stringify({ email, password }),
   })
   const body = await resp.json().catch(() => null)
-  if (!resp.ok) throw new Error((body && body.detail) || 'Sign-in failed')
+  if (!resp.ok) {
+    const retryAfter = resp.headers.get('Retry-After')
+    const err = new Error(formatHttpError(resp.status, extractDetail(body), retryAfter, 'Sign-in failed'))
+    err.status = resp.status
+    err.retryAfter = retryAfter
+    throw err
+  }
   return body
 }
 
 export async function logout() {
-  await fetch('/api/auth/logout', { method: 'POST' })
+  await fetch('/api/auth/logout', { method: 'POST', headers: CSRF_HEADERS })
 }
 
 /** The signed-in account changes its own password; returns the account (the session is
- *  re-issued, other sessions end). Not through jsonOrThrow: a 403 is a wrong current
- *  password, not a lost session. */
+ *  re-issued, other sessions end). Uses checkSession so a 401 expired session returns to
+ *  login, while a 403 wrong current password stays on the form as an error. */
 export async function changePassword(current, next) {
   const resp = await fetch('/api/auth/password', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
     body: JSON.stringify({ current, new: next }),
   })
+  checkSession(resp)
   const body = await resp.json().catch(() => null)
-  if (!resp.ok) throw new Error((body && body.detail) || 'Could not change the password')
+  if (!resp.ok) {
+    const retryAfter = resp.headers.get('Retry-After')
+    const err = new Error(formatHttpError(resp.status, extractDetail(body), retryAfter, 'Could not change the password'))
+    err.status = resp.status
+    err.retryAfter = retryAfter
+    throw err
+  }
   return body
 }
 

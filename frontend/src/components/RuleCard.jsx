@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getRule } from '../api.js'
-import { LEVEL_EN } from '../format.js'
+import { LEVEL_EN, safeExternalUrl } from '../format.js'
 
 /** One detection rule's documentation, opened from a finding: the Sigma
  *  metadata and the ADS sections (app/services/detection/rule_meta.py). An analyst
@@ -70,11 +70,17 @@ function AdsBody({ rule }) {
         <dt>ATT&amp;CK</dt>
         <dd>
           {rule.references.length
-            ? rule.references.map((u) => (
-                <a key={u} href={u} target="_blank" rel="noreferrer noopener" className="rule-ref">
-                  {u.replace('https://attack.mitre.org/techniques/', '').replace(/\/$/, '').replace('/', '.')}
-                </a>
-              ))
+            ? rule.references.map((u) => {
+                const safe = safeExternalUrl(u)
+                const label = u.replace('https://attack.mitre.org/techniques/', '').replace(/\/$/, '').replace('/', '.')
+                return safe ? (
+                  <a key={u} href={safe} target="_blank" rel="noreferrer noopener" className="rule-ref">
+                    {label}
+                  </a>
+                ) : (
+                  <span key={u} className="rule-ref">{label}</span>
+                )
+              })
             : 'none - context only'}
         </dd>
       </dl>
@@ -113,23 +119,36 @@ function SigmaBody({ rule }) {
         <dt>References</dt>
         <dd>
           {rule.references.length
-            ? rule.references.map((u) => (
-                <a key={u} href={u} target="_blank" rel="noreferrer noopener" className="rule-ref">
-                  {u}
-                </a>
-              ))
+            ? rule.references.map((u) => {
+                const safe = safeExternalUrl(u)
+                return safe ? (
+                  <a key={u} href={safe} target="_blank" rel="noreferrer noopener" className="rule-ref">
+                    {u}
+                  </a>
+                ) : (
+                  <span key={u} className="rule-ref">{u}</span>
+                )
+              })
             : 'none'}
         </dd>
       </dl>
       <div className="meta-line">
         SigmaHQ rule <span className="mono">{rule.id}</span> ·{' '}
-        <a href={rule.url} target="_blank" rel="noreferrer noopener">
-          the rule at commit {(rule.commit || '').slice(0, 7)}
-        </a>{' '}
+        {safeExternalUrl(rule.url) ? (
+          <a href={safeExternalUrl(rule.url)} target="_blank" rel="noreferrer noopener">
+            the rule at commit {(rule.commit || '').slice(0, 7)}
+          </a>
+        ) : (
+          <span>commit {(rule.commit || '').slice(0, 7)}</span>
+        )}{' '}
         ·{' '}
-        <a href={rule.license_url} target="_blank" rel="noreferrer noopener">
-          {rule.license}
-        </a>
+        {safeExternalUrl(rule.license_url) ? (
+          <a href={safeExternalUrl(rule.license_url)} target="_blank" rel="noreferrer noopener">
+            {rule.license}
+          </a>
+        ) : (
+          <span>{rule.license}</span>
+        )}
       </div>
     </>
   )

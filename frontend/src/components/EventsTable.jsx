@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { getEvents, getTaskEvents } from '../api.js'
-import { LEVEL_EN, SEV_CLASS, fmtNum } from '../format.js'
+import { LEVEL_EN, SEV_CLASS, fmtNum, safeExternalUrl } from '../format.js'
 import { Empty, MitreTags } from './common.jsx'
 import FollowPanel from './FollowPanel.jsx'
 import ProfilePanel from './ProfilePanel.jsx'
@@ -173,19 +173,19 @@ function SigmaMarks({ marks }) {
   if (!marks || !marks.length) return null
   return (
     <span className="sigma-marks">
-      {marks.map((m) => (
-        <a
-          key={m.rid}
-          href={m.url}
-          target="_blank"
-          rel="noreferrer noopener"
-          className={`sigma-mark sev-tag sev-tag-${m.level}`}
-          title={`SigmaHQ rule by ${m.author || 'unknown author'} (Detection Rule License 1.1)` +
-            (m.twin_of ? ` - the same events ${m.twin_of} decides` : '')}
-        >
-          {m.title}
-        </a>
-      ))}
+      {marks.map((m) => {
+        const safe = safeExternalUrl(m.url)
+        const cls = `sigma-mark sev-tag sev-tag-${m.level}`
+        const tip = `SigmaHQ rule by ${m.author || 'unknown author'} (Detection Rule License 1.1)` +
+          (m.twin_of ? ` - the same events ${m.twin_of} decides` : '')
+        return safe ? (
+          <a key={m.rid} href={safe} target="_blank" rel="noreferrer noopener" className={cls} title={tip}>
+            {m.title}
+          </a>
+        ) : (
+          <span key={m.rid} className={cls} title={tip}>{m.title}</span>
+        )
+      })}
     </span>
   )
 }
