@@ -1,7 +1,9 @@
 # The work happens on the Task - design (draft, 2026-11-23)
 
 **Status:** design answered by the user 2026-11-23 (Q-T1..Q-T4 below); built on branch `task-workspace`
-(gotcha #88); merged into `main`, deployed on 8091 and pushed (2026-11-30).
+(gotcha #88); merged into `main`, deployed on 8091 and pushed (2026-11-30). Extended on 2026-12-10
+(branch `ux-usability-dashboard`, gotcha #106) with a 7th task step (**Step 6: `IOCs`**, before **Step 7:
+`Report`**), single-task Dashboard isolation, and removal of `Findings` from the `Work` sidebar menu.
 
 ## Why
 
@@ -15,16 +17,17 @@ only visible on the task. The user chose (between "work on the Task" and "work o
 
 ## What goes where
 
-The task page is the only working page, in six steps:
+The task page is the only working page, in seven steps (six originally; `IOCs` added 2026-12-10, gotcha #106):
 
 | step | what it holds |
 |---|---|
-| 1 Cases | every evidence file of the task, its status, + Add evidence; a file opens its **evidence panel** |
+| 1 Evidence (`cases`) | every evidence file of the task, its status, + Add evidence; a file opens its **evidence panel** |
 | 2 Timeline | the events of every case on one time line, each naming its file |
 | 3 Attack events | every suggestion of every case; decisions made here |
 | 4 Attack timeline | confirmed groups of every case (`projects.timeline`, exists) |
 | 5 Attack path | one graph of every case (`projects.graph`, exists) |
-| 6 Report | the task's report (`ReportPanel`, exists) |
+| 6 IOCs | SQL-extracted task indicators across all ready files (`task_iocs.extract`), defang, offline intel & opt-in VT/AbuseIPDB, CSV/TXT/STIX 2.1 export (`TaskIocsPanel`) |
+| 7 Report | the task's report (`ReportPanel`, exists) |
 
 The **evidence panel** slides in from the right, as the upload panel does: the file, SHA-256 and
 custody, how it was read (log source, columns, rows not loaded), period, method, re-process, delete,
@@ -56,7 +59,7 @@ The question, Open / Closed, rename, close / reopen and delete stay in the task'
 ## Addresses
 
 - Task page: `#/tasks/<company>/<project>/<step>` (`<step>` one of cases, timeline, attack-events,
-  attack-timeline, attack-path, report). `#/customers/<co>/projects/<pj>` redirects there.
+  attack-timeline, attack-path, iocs, report). `#/customers/<co>/projects/<pj>` redirects there.
 - Evidence panel: `#/tasks/<company>/<project>/cases/<case_id>` (the Cases step with that file's panel open).
 - Old `#/case/<id>[/<step>]`: ingest -> the evidence panel; any other step -> that step of the case's task.
   A case in no task (before Q112) has nowhere to be analysed: its old link opens its customer's page,

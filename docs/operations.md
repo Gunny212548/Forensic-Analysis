@@ -8,7 +8,7 @@ Operational guide for running **Forensic Analyzer** for an internal SOC / IR tea
 - Place an HTTPS reverse proxy (Nginx, Caddy, Envoy, or corporate load balancer) in front of `127.0.0.1:8091` to terminate TLS.
 - Persistent volumes are split by security boundary:
   - `forensic-data` (`/data`): customer evidence, DuckDB case databases, per-customer SQLite WAL index (`index.sqlite`), threat-intel feeds, and custody logs.
-  - `forensic-auth` (`/auth`): `users.json` (`0600`), `session_secret` (`0600`), `revoked_sessions.json` (`0600`), LLM profiles/keys (`0600`), and enrichment keys (`0600`).
+  - `forensic-auth` (`/auth`): `users.json` (`0600`), `session_secret` (`0600`), `revoked_sessions.json` (`0600`), LLM profiles/keys (`0600`), enrichment keys (`0600`), and global retention policy/audit (`retention/policy.json`, `retention/log.jsonl`).
 - **Single-process rule:** Run exactly one container instance against a given `DATA_DIR` volume (`jobs.py` uses an in-process queue + per-case advisory locks).
 
 ## 2. Reverse-Proxy TLS Configuration
@@ -85,7 +85,22 @@ docker exec forensic-analyzer-forensic-analyzer-1 python tools/create_user.py ro
 docker exec forensic-analyzer-forensic-analyzer-1 python tools/create_user.py remove analyst@corp.example
 ```
 
-Roles: `admin`, `manager`, `analyst`. Disabling an account, changing its role, or resetting its password immediately invalidates its active sessions server-side.
+Roles: `superadmin`, `admin`, `manager`, `analyst`. `admin` manages accounts and system settings only (zero access to customer data); `manager` handles customers/tasks and shares Close/Reopen tasks only with `superadmin`; only `superadmin` may manage `superadmin` accounts. Disabling an account, changing its role, or resetting its password immediately invalidates its active sessions server-side.
+
+### Queue Scheduling & LLM Priority Preemption (`GET /api/ai/queue`)
+
+- **Task-ordered Ingest (`jobs.py`) and Background AI Review (`triage.py`):** Older Incident Tasks complete ingest and background AI review before newer tasks start; multiple files of the same oldest task still run concurrently up to `JOB_WORKERS`.
+- **Centralized LLM Priority Queue (`llm.py`):** Single-GPU Ollama executes 1 LLM call at a time (cloud OpenAI/Anthropic allow 2) across 3 priority tiers: `P0` urgent (Copilot, Report summary, Parser draft, Explain command), `P1` interactive (Cluster triage, Peer review, Rule optimizer), and `P2` background AI review. When a `P0`/`P1` analyst request arrives, in-flight `P2` background HTTP calls are cancelled within ~50 ms (no failure recorded, no progress lost) and automatically resume once the interactive call finishes.
+- Inspect live queue state via `GET /api/ai/queue` (requires `data:read`; customer-scoped accounts see only their own cases).
+
+### Post-Close Task Data Retention Policy (`retention.py`)
+
+Closed Incident Tasks are automatically purged (all evidence, DuckDB, AI reviews, draft/final reports, and task records — retaining only the hash-chained disposal audit record in `customers/<co>/deleted/log.jsonl`) after their configured retention period (default **30 days**):
+
+- `RETENTION_ENABLED` (default `1`): `0` disables the background sweeper thread.
+- `RETENTION_DEFAULT_DAYS` (default `30`, `1..3650`): initial default before any policy is saved on the Settings page (`GET/PUT /api/settings/retention`).
+- `RETENTION_SWEEP_INTERVAL_SECONDS` (default `3600`, min `60`): sweep cadence.
+- Global `enabled=false` in Settings acts as a master kill-switch pausing automatic disposal across all tasks; per-task agreed retention days and Legal Hold are managed per task (`PUT /api/companies/{co}/projects/{pj}/retention`) and never overwritten by global `default_days` changes. `superadmin` can trigger an immediate sweep via `POST /api/settings/retention/sweep`.
 
 ### Offline Threat-Intel Feed Refresh (`tools/refresh_intel.py`)
 

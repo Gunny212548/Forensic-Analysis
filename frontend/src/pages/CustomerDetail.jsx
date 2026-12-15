@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { getOverview, listCases, listCompanies, listProjects, moveCase } from '../api.js'
+import {
+  getOverview, listCases, listCompanies, listCustomerProfiles, listProjects, moveCase, revokeCustomerProfile,
+} from '../api.js'
 import { LEVEL_EN, ago, fmtNum, fmtTime } from '../format.js'
 import { SeverityPill, StatusBadge } from '../components/common.jsx'
 import { Badge } from '../components/cards.jsx'
@@ -17,12 +19,21 @@ export default function CustomerDetail({ companyId }) {
 
   useEffect(() => {
     let alive = true
-    Promise.all([listCompanies(), getOverview(companyId), listCases(companyId), listProjects(companyId)])
-      .then(([companies, overview, cases, projects]) => {
+    Promise.all([
+      listCompanies(),
+      getOverview(companyId),
+      listCases(companyId),
+      listProjects(companyId),
+      listCustomerProfiles(companyId).catch(() => ({ profiles: [] })),
+    ])
+      .then(([companies, overview, cases, projects, profRes]) => {
         if (!alive) return
         const customer = companies.find((c) => c.company_id === companyId)
         if (!customer) setError('Customer not found')
-        else setData({ customer, overview, cases, projects })
+        else {
+          setData({ customer, overview, cases, projects, profiles: profRes?.profiles || [] })
+          setError('')
+        }
       })
       .catch((err) => alive && setError(err.message))
     return () => {
@@ -30,10 +41,10 @@ export default function CustomerDetail({ companyId }) {
     }
   }, [companyId, version])
 
-  if (error) return <div className="panel empty">Could not load the customer: {error}</div>
+  if (error && !data) return <div className="panel empty">Could not load the customer: {error}</div>
   if (!data) return <div className="empty">Loading...</div>
 
-  const { customer, overview, cases, projects } = data
+  const { customer, overview, cases, projects, profiles } = data
   const t = overview.totals
   const lastActivity = overview.recent[0]?.ts || cases[0]?.uploaded_at || customer.created_at
   const highest = SEVS.find((s) => overview.case_severity[s] > 0)
@@ -46,6 +57,8 @@ export default function CustomerDetail({ companyId }) {
       <div className="back-link">
         <a href="#/customers">Customers</a> › {customer.name}
       </div>
+
+      {error && <div className="status-line err" role="alert">Could not refresh customer: {error}</div>}
 
       <div className="panel cp-head">
         <div className="cp-avatar" aria-hidden="true">
@@ -114,6 +127,9 @@ export default function CustomerDetail({ companyId }) {
 
           <CasesPanel cases={cases} showProject projects={projects} companyId={companyId}
                       onChange={() => setVersion((v) => v + 1)} />
+
+          <CustomerProfilesPanel companyId={companyId} profiles={profiles}
+                                 onChange={() => setVersion((v) => v + 1)} />
         </div>
       </div>
     </section>
@@ -128,6 +144,7 @@ function ProjectStatus({ project }) {
  *  Open project of the customer - never out of a Closed one, never while processing. */
 function CaseProject({ m, projects, companyId, onChange }) {
   const { can, why } = useAccess()
+  const [moving, setMoving] = useState(false)
   const [error, setError] = useState('')
   const current = projects.find((p) => p.project_id === m.project_id)
   const locked = current?.status === 'closed'
@@ -135,18 +152,21 @@ function CaseProject({ m, projects, companyId, onChange }) {
   const reason = why('customer:manage') || (locked ? `"${current.name}" is closed - reopen it to move evidence out`
     : busy ? 'The evidence is being processed' : '')
   const move = async (e) => {
+    setMoving(true)
     setError('')
     try {
       await moveCase(companyId, e.target.value, m.case_id)
       onChange()
     } catch (err) {
       setError(err.message)
+    } finally {
+      setMoving(false)
     }
   }
   return (
     <>
       <select className="cp-case-project" value={m.project_id || ''} aria-label={`Task of ${m.original_filename}`}
-              disabled={!can('customer:manage') || locked || busy} title={reason} onChange={move}>
+              disabled={!can('customer:manage') || locked || busy || moving} title={reason} onChange={move}>
         {!m.project_id && <option value="" disabled>No task</option>}
         {projects.map((p) => (
           <option key={p.project_id} value={p.project_id} disabled={p.status === 'closed' && p.project_id !== m.project_id}>
@@ -227,7 +247,7 @@ function CasesPanel({ cases, showProject = false, projects = [], companyId, onCh
   return (
     <div className="panel">
       <h2>
-        Cases <span className="muted mono">{cases.length}</span>
+        Evidence <span className="muted mono">{cases.length}</span>
       </h2>
       <div className="table-scroll">
         <table className="ov-table">
@@ -277,6 +297,112 @@ function CasesPanel({ cases, showProject = false, projects = [], companyId, onCh
           </tbody>
         </table>
       </div>
+    </div>
+  )
+}
+
+/** Customer-isolated saved Universal Ingest / custom parser profiles (U9/U10):
+ *  future uploads matching a saved structure fingerprint reuse it automatically
+ *  until a manager or admin revokes it here. */
+function CustomerProfilesPanel({ companyId, profiles, onChange }) {
+  const { can, why } = useAccess()
+  const mayManage = can('customer:manage')
+  const [confirmId, setConfirmId] = useState('')
+  const [busyId, setBusyId] = useState('')
+  const [error, setError] = useState('')
+
+  async function doRevoke(profileId) {
+    setBusyId(profileId)
+    setError('')
+    try {
+      await revokeCustomerProfile(companyId, profileId, 'Revoked from customer profile')
+      setConfirmId('')
+      onChange()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  return (
+    <div className="panel">
+      <h2>
+        Saved parser profiles <span className="muted mono">{profiles.length}</span>
+      </h2>
+      <div className="cell-sub" style={{ marginBottom: 10 }}>
+        Confirmed column mappings for this customer&apos;s custom log formats. Revoking a profile stops future
+        uploads from auto-matching it (existing processed evidence stays intact).
+      </div>
+      {error && <div className="lc-error">{error}</div>}
+      {!profiles.length ? (
+        <div className="empty">No saved custom parser profiles for this customer yet.</div>
+      ) : (
+        <div className="table-scroll">
+          <table className="ov-table">
+            <thead>
+              <tr>
+                <th>Profile</th>
+                <th>Format</th>
+                <th>Mapped fields</th>
+                <th>Approved</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {profiles.map((p) => {
+                const fields = Object.keys(p.field_map || {})
+                return (
+                  <tr key={p.profile_id}>
+                    <td>
+                      <strong>{p.name}</strong>
+                      <div className="cell-sub mono">{p.profile_id}</div>
+                    </td>
+                    <td className="mono">{(p.kind || '').toUpperCase()}</td>
+                    <td className="cell-sub mono">{fields.join(', ') || '—'}</td>
+                    <td className="cell-sub">
+                      {p.approved_at ? fmtTime(p.approved_at) : '—'}
+                      {p.approved_by ? ` by ${p.approved_by}` : ''}
+                    </td>
+                    <td className="num">
+                      {confirmId === p.profile_id ? (
+                        <div className="lc-actions" style={{ justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            className="rv-btn rv-reject"
+                            disabled={busyId === p.profile_id}
+                            onClick={() => doRevoke(p.profile_id)}
+                          >
+                            {busyId === p.profile_id ? 'Revoking...' : 'Confirm revoke'}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={busyId === p.profile_id}
+                            onClick={() => setConfirmId('')}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="secondary danger-outline"
+                          disabled={!mayManage || !!busyId}
+                          title={why('customer:manage') || 'Stop future uploads from matching this profile'}
+                          onClick={() => setConfirmId(p.profile_id)}
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

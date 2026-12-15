@@ -1,10 +1,11 @@
 // Customers, projects/tasks, cases, uploads, events, graphs, and Universal Ingest mappings.
 import { AUTH_REQUIRED, CSRF_HEADERS, extractDetail, formatHttpError, jsonOrThrow, projectUrl, sendJson } from './http.js'
 
-export async function getOverview(companyId, projectId, { signal } = {}) {
+export async function getOverview(companyId, projectId, { scope, signal } = {}) {
   const p = new URLSearchParams()
   if (companyId) p.set('company_id', companyId)
   if (companyId && projectId) p.set('project_id', projectId)
+  else if (companyId && scope) p.set('scope', scope)
   const q = p.toString() ? `?${p}` : ''
   return jsonOrThrow(await fetch(`/api/overview${q}`, { signal }), 'Could not load the overview')
 }
@@ -29,11 +30,11 @@ export async function listAllProjects({ signal } = {}) {
   return jsonOrThrow(await fetch('/api/projects', { signal }), 'Could not load the task list')
 }
 
-export async function changeProject(companyId, projectId, action) {
+export async function changeProject(companyId, projectId, action, body = undefined) {
   return sendJson(
     `/api/companies/${encodeURIComponent(companyId)}/projects/${encodeURIComponent(projectId)}/${action}`,
     'POST',
-    undefined,
+    body,
     `Could not ${action} the task`,
   )
 }
@@ -69,11 +70,13 @@ export async function getTaskFindings(companyId, projectId, { signal } = {}) {
   return jsonOrThrow(await fetch(projectUrl(companyId, projectId, '/findings'), { signal }), 'Could not load the suggestions')
 }
 
-export async function getTaskEvents(companyId, projectId, { limit, offset, flagged = false, since = '', until = '' }) {
-  const q = new URLSearchParams({ limit, offset, only_flagged: flagged })
-  if (since) q.set('since', since)
-  if (until) q.set('until', until)
-  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, `/events?${q}`)), 'Could not load events')
+export async function getTaskEvents(companyId, projectId, { limit, offset, flagged = false, since = '', until = '', q = '', caseId = '' }) {
+  const qs = new URLSearchParams({ limit, offset, only_flagged: flagged })
+  if (since) qs.set('since', since)
+  if (until) qs.set('until', until)
+  if (q) qs.set('q', q)
+  if (caseId) qs.set('case_id', caseId)
+  return jsonOrThrow(await fetch(projectUrl(companyId, projectId, `/events?${qs}`)), 'Could not load events')
 }
 
 export async function getTaskGraphEdge(companyId, projectId, src, dst) {
@@ -82,8 +85,32 @@ export async function getTaskGraphEdge(companyId, projectId, src, dst) {
     'Could not load the events on this edge')
 }
 
+export async function getTaskIocs(companyId, projectId, { scope = 'confirmed', signal } = {}) {
+  const q = new URLSearchParams({ scope })
+  return jsonOrThrow(
+    await fetch(projectUrl(companyId, projectId, `/iocs?${q}`), { signal }),
+    'Could not load the task IOCs',
+  )
+}
+
+export function taskIocsExportUrl(companyId, projectId, { format = 'csv', scope = 'confirmed', kind = '', defang = false } = {}) {
+  const q = new URLSearchParams({ format, scope })
+  if (kind) q.set('kind', kind)
+  if (defang) q.set('defang', 'true')
+  return projectUrl(companyId, projectId, `/iocs/export?${q}`)
+}
+
 export async function deleteProject(companyId, projectId) {
   return sendJson(projectUrl(companyId, projectId), 'DELETE', undefined, 'Could not delete the task')
+}
+
+export async function updateProjectRetention(companyId, projectId, body) {
+  return sendJson(
+    projectUrl(companyId, projectId, '/retention'),
+    'PUT',
+    body,
+    'Could not update task retention policy',
+  )
 }
 
 export async function getCustomerSummary({ signal } = {}) {
@@ -103,12 +130,13 @@ export async function getProfile(caseId, kind, value) {
   )
 }
 
-export async function getEvents(caseId, { limit, offset, flagged = true, order = 'row', since = '', until = '' }) {
-  const q = new URLSearchParams({ limit, offset, only_flagged: flagged, order })
-  if (since) q.set('since', since)
-  if (until) q.set('until', until)
+export async function getEvents(caseId, { limit, offset, flagged = true, order = 'row', since = '', until = '', q = '' }) {
+  const qs = new URLSearchParams({ limit, offset, only_flagged: flagged, order })
+  if (since) qs.set('since', since)
+  if (until) qs.set('until', until)
+  if (q) qs.set('q', q)
   return jsonOrThrow(
-    await fetch(`/api/cases/${encodeURIComponent(caseId)}/events?${q}`),
+    await fetch(`/api/cases/${encodeURIComponent(caseId)}/events?${qs}`),
     'Could not load events',
   )
 }
@@ -140,6 +168,10 @@ export async function aiReviewAgain(caseId) {
   return sendJson(`/api/cases/${encodeURIComponent(caseId)}/ai-review`, 'POST', undefined, 'Could not start the AI review again')
 }
 
+export async function stopAiReview(caseId) {
+  return sendJson(`/api/cases/${encodeURIComponent(caseId)}/ai-review/stop`, 'POST', undefined, 'Could not stop the AI review')
+}
+
 export async function reprocessCase(caseId, reason) {
   return sendJson(`/api/cases/${encodeURIComponent(caseId)}/reprocess`, 'POST', { reason }, 'Could not re-process the case')
 }
@@ -168,13 +200,16 @@ export async function checkUpload(size, { signal } = {}) {
   return jsonOrThrow(await fetch(`/api/upload/check${q}`, { signal }), 'Upload check failed')
 }
 
-export function uploadFile({ file, note, companyId, companyName, projectId, projectName, onProgress, signal }) {
+export function uploadFile({ file, note, companyId, companyName, projectId, projectName, retentionDays, onProgress, signal }) {
   const fd = new FormData()
   fd.append('note', note || '')
   if (companyName) fd.append('company_name', companyName)
   else if (companyId) fd.append('company_id', companyId)
   if (projectName) fd.append('project_name', projectName)
   else if (projectId) fd.append('project_id', projectId)
+  if (retentionDays != null && String(retentionDays).trim() !== '') {
+    fd.append('retention_days', String(retentionDays).trim())
+  }
   fd.append('file', file)
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {

@@ -8,7 +8,7 @@ import { useAccess } from '../permissions.js'
  *  Windows events state their zone; a declared zone stays applicable through
  *  the API, app/services/ingest/provenance.py). */
 
-export default function Reprocess({ caseId, ingest, onReprocessed }) {
+export default function Reprocess({ caseId, ingest, closedReason = '', onReprocessed }) {
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -36,8 +36,8 @@ export default function Reprocess({ caseId, ingest, onReprocessed }) {
           <button
             className={ingest.reprocess_needed ? 'rv-btn' : 'secondary'}
             type="button"
-            disabled={processing || !can('case:reprocess')}
-            title={why('case:reprocess')}
+            disabled={processing || !!closedReason || !can('case:reprocess')}
+            title={closedReason || why('case:reprocess') || undefined}
             onClick={() => setConfirm(true)}
           >
             {processing ? 'Processing...' : ingest.reprocess_needed ? 'Re-process to apply the time settings' : 'Re-process'}

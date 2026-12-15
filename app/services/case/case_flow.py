@@ -238,14 +238,41 @@ def _report(findings: list[dict], unreviewed: list[dict], step: dict,
             if made else "Every suggestion decided - make the report draft here"))
 
 
-# The task's six steps (docs/specs/task_flow.md, 2026-11-23): the work happens on the task, a case is
-# only the evidence file - so its first step lists the cases, and the others run over all of them.
-TASK_STEPS = [{**STEPS[0], "id": "cases", "title": "Evidence"}] + STEPS[1:]
+def _iocs(findings: list[dict], unreviewed: list[dict], confirmed: list[dict],
+          step: dict, events: int = 0) -> None:
+    """Task-level IOC extraction: finalized from confirmed findings and lead events once every
+    suggestion is decided; analysts can still preview all flagged indicators earlier."""
+    step.update(total=len(confirmed) + events)
+    if not findings and not events:
+        step.update(state=DONE, reason="No attack event was confirmed - nothing to export yet")
+    elif unreviewed:
+        step.update(
+            state=NOT_STARTED,
+            reason="Confirmed IOCs finalize once every suggestion is decided - switch to All flagged to preview now",
+        )
+    elif confirmed or events:
+        step.update(state=DONE, reason=f"Extracted from {_built_from(confirmed, events)} - filter, defang, or export")
+    else:
+        step.update(state=DONE, reason="No attack event was confirmed - switch to All flagged to preview rule hits")
+
+
+# The task's seven steps (docs/specs/task_flow.md): the work happens on the task, a case is
+# only the evidence file - so its first step lists the cases, IOCs collects task indicators
+# before the final Report, and the single-case STEPS above stays six steps.
+IOCS_STEP = {
+    "id": "iocs",
+    "title": "IOCs",
+    "standards": [
+        {"source": "OASIS STIX 2.1", "ref": "bundle export"},
+        {"source": "NIST SP 800-86", "ref": "3.3, 6.4.3 indicator extraction"},
+    ],
+}
+TASK_STEPS = [{**STEPS[0], "id": "cases", "title": "Evidence"}] + STEPS[1:-1] + [IOCS_STEP, STEPS[-1]]
 TASK_STEP_IDS = [s["id"] for s in TASK_STEPS]
 
 
 def build_task(company_id: str, project_id: str) -> dict:
-    """The task as six steps and where it stands on each, over every case of it: a step is
+    """The task as seven steps and where it stands on each, over every case of it: a step is
     computed as a case's is, from the suggestions of all the cases together."""
     from . import projects
     from ..store import storage
@@ -273,6 +300,7 @@ def build_task(company_id: str, project_id: str) -> dict:
         _attack_events(findings, unreviewed, steps["attack-events"])
         _attack_timeline(findings, unreviewed, confirmed, steps["attack-timeline"], events)
         _attack_path(findings, unreviewed, confirmed, steps["attack-path"], events)
+        _iocs(findings, unreviewed, confirmed, steps["iocs"], events)
         _report(findings, unreviewed, steps["report"],
                 {"company_id": company_id, "project_id": project_id},
                 inferred=universal.inferred_in_task(manifests))

@@ -20,10 +20,11 @@ from collections import defaultdict
 
 from ..case import case_views, projects, tracking
 from ..store import db, storage
-from . import json_call
+from . import json_call, llm
 
 MAX_RARE_DEFAULT = 40
 MAX_RARE_CAP = 50
+MAX_TAG_BATCH = 15
 MAX_SCAN_ROWS = 100_000
 _DECODE_MAX_BYTES = 16_384
 
@@ -323,6 +324,58 @@ Rules:
 - Keep each summary concise (1-2 sentences, plain English)."""
 
 
+def _command_llm_item(c: dict) -> dict:
+    return {
+        "template_id": str(c.get("template_id") or "")[:32],
+        "image": str(c.get("image") or "")[:200],
+        "command": str(c.get("sample_command") or c.get("command") or "")[:350],
+        "decoded_payload": (str(c.get("decoded_command") or c.get("decoded_payload") or "")[:350] or None),
+        "hosts": [str(h)[:80] for h in (c.get("hosts") or [])[:4]],
+        "accounts": [str(a)[:80] for a in (c.get("accounts") or [])[:3]],
+        "count": int(c.get("total_count") or c.get("count") or 1),
+        "days": int(c.get("day_count") or c.get("days") or 1),
+        "flagged_by_rule": bool(c.get("has_finding") or c.get("flagged_by_rule")),
+    }
+
+
+def _parse_batch_ai(parsed: dict | None, allowed_ids: set[str]) -> dict[str, dict]:
+    if not isinstance(parsed, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for ans in parsed.get("items") or []:
+        if not isinstance(ans, dict):
+            continue
+        tid = str(ans.get("template_id") or "")
+        if tid not in allowed_ids:
+            continue
+        tags = [t for t in (ans.get("behaviour_tags") or []) if t in BEHAVIOUR_TAGS][:4]
+        mitre = [m for m in (ans.get("mitre_candidates") or []) if _MITRE_RE.match(str(m))][:4]
+        out[tid] = {
+            "intent_summary": str(ans.get("intent_summary") or "").strip()[:400],
+            "behaviour_tags": tags or ["unknown"],
+            "mitre_candidates": mitre,
+            "risk_note": str(ans.get("risk_note") or "").strip()[:300],
+        }
+    return out
+
+
+def tag_command_batch(commands: list[dict]) -> dict:
+    """Semantically tag one small batch (1..15) of already-extracted command templates without re-scanning DuckDB."""
+    clean = [c for c in (commands or [])[:MAX_TAG_BATCH] if isinstance(c, dict) and str(c.get("template_id") or "").strip()]
+    if not clean:
+        return {"tags": {}, "ai_meta": {"status": "empty", "reason": "no commands in batch"}}
+    payload = [_command_llm_item(c) for c in clean]
+    allowed_ids = {p["template_id"] for p in payload}
+    with llm.call_priority(llm.PRIORITY_INTERACTIVE, "Suspicious commands"):
+        parsed, meta = json_call.call_json(
+            _BATCH_SYSTEM,
+            "Classify these rare commands and return JSON:\n" + json.dumps(payload, ensure_ascii=False),
+            _BATCH_SCHEMA,
+            max_tokens=1600,
+        )
+    return {"tags": _parse_batch_ai(parsed, allowed_ids), "ai_meta": meta}
+
+
 def analyze_task_commands(company_id: str, project_id: str, limit: int = MAX_RARE_DEFAULT,
                           use_llm: bool = True) -> dict:
     """Extract rare commands for a task and optionally annotate them with semantic LLM tags."""
@@ -332,52 +385,36 @@ def analyze_task_commands(company_id: str, project_id: str, limit: int = MAX_RAR
         return {
             "stats": extracted["stats"],
             "commands": commands,
-            "ai_meta": {"status": "skipped" if not use_llm else "empty", "reason": "no rare commands" if not commands else "deterministic only"},
+            "ai_meta": {"status": "skipped" if not use_llm else "empty", "reason": "no suspicious commands" if not commands else "deterministic only"},
         }
 
-    # Tag in compact batches of 10 templates so output never truncates
+    # Tag in compact batches of 15 templates via shared client + bounded concurrency
+    # (1 for local Ollama, 2 for cloud endpoints) so AI tagging completes quickly
+    # without truncating output or saturating the model.
     by_id = {c["template_id"]: c for c in commands}
-    last_meta: dict = {"status": "off"}
-    for i in range(0, len(commands), 10):
-        chunk = commands[i:i + 10]
-        payload = [
-            {
-                "template_id": c["template_id"],
-                "image": c["image"],
-                "command": c["sample_command"][:500],
-                "decoded_payload": (c["decoded_command"] or "")[:500] or None,
-                "hosts": c["hosts"][:5],
-                "accounts": c["accounts"][:4],
-                "count": c["total_count"],
-                "days": c["day_count"],
-                "flagged_by_rule": c["has_finding"],
-            }
-            for c in chunk
-        ]
-        parsed, meta = json_call.call_json(
+    requests: list[tuple[str, str, dict, int]] = []
+    for i in range(0, len(commands), MAX_TAG_BATCH):
+        chunk = commands[i:i + MAX_TAG_BATCH]
+        payload = [_command_llm_item(c) for c in chunk]
+        requests.append((
             _BATCH_SYSTEM,
             "Classify these rare commands and return JSON:\n" + json.dumps(payload, ensure_ascii=False),
             _BATCH_SCHEMA,
-            max_tokens=1800,
-        )
+            1800,
+        ))
+
+    with llm.call_priority(llm.PRIORITY_INTERACTIVE, "Suspicious commands"):
+        if len(requests) == 1:
+            results = [json_call.call_json(*requests[0])]
+        else:
+            results = json_call.call_json_many(requests, max_concurrency=2)
+
+    last_meta: dict = {"status": "off"}
+    allowed_ids = set(by_id.keys())
+    for parsed, meta in results:
         last_meta = meta
-        if parsed is None:
-            break
-        for ans in parsed.get("items") or []:
-            if not isinstance(ans, dict):
-                continue
-            tid = str(ans.get("template_id") or "")
-            target = by_id.get(tid)
-            if target is None:
-                continue
-            tags = [t for t in (ans.get("behaviour_tags") or []) if t in BEHAVIOUR_TAGS][:4]
-            mitre = [m for m in (ans.get("mitre_candidates") or []) if _MITRE_RE.match(str(m))][:4]
-            target["ai"] = {
-                "intent_summary": str(ans.get("intent_summary") or "").strip()[:400],
-                "behaviour_tags": tags or ["unknown"],
-                "mitre_candidates": mitre,
-                "risk_note": str(ans.get("risk_note") or "").strip()[:300],
-            }
+        for tid, ai_obj in _parse_batch_ai(parsed, allowed_ids).items():
+            by_id[tid]["ai"] = ai_obj
 
     return {"stats": extracted["stats"], "commands": commands, "ai_meta": last_meta}
 
@@ -456,12 +493,13 @@ def explain_single_command(case_id: str, row_id: int, use_llm: bool = True) -> d
     if not use_llm:
         return {"event": fact, "ai": None, "ai_meta": {"status": "skipped", "reason": "deterministic decode only"}}
 
-    parsed, meta = json_call.call_json(
-        _BATCH_SYSTEM,
-        "Explain this single command step by step and return JSON:\n" + json.dumps(fact, ensure_ascii=False),
-        _SINGLE_SCHEMA,
-        max_tokens=1200,
-    )
+    with llm.call_priority(llm.PRIORITY_URGENT, "Explain command"):
+        parsed, meta = json_call.call_json(
+            _BATCH_SYSTEM,
+            "Explain this single command step by step and return JSON:\n" + json.dumps(fact, ensure_ascii=False),
+            _SINGLE_SCHEMA,
+            max_tokens=1200,
+        )
     if parsed is None:
         return {"event": fact, "ai": None, "ai_meta": meta}
 

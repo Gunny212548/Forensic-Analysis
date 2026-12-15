@@ -22,7 +22,7 @@ import re
 from collections import defaultdict
 
 from ..case import projects
-from . import json_call
+from . import json_call, llm
 
 _CRED_KEYWORDS = ("lsass", "procdump", "ntds", "kerberoast", "credential", "shadow", "mimikatz",
                   "secretsdump", "sam", "hash", "dump", "4688", "env", "key", "password")
@@ -343,13 +343,14 @@ def review_task(company_id: str, project_id: str, use_llm: bool = True) -> dict:
     for e in graph.get("edges") or []:
         allowed_ips.update(json_call._IPV4_RE.findall(f"{e.get('from', '')} {e.get('to', '')}"))
 
-    parsed, meta = json_call.call_json(
-        _SYSTEM,
-        "Review this confirmed investigation snapshot and return JSON matching the schema:\n"
-        + json.dumps(snapshot, ensure_ascii=False),
-        _SCHEMA,
-        max_tokens=1800,
-    )
+    with llm.call_priority(llm.PRIORITY_INTERACTIVE, "Peer review"):
+        parsed, meta = json_call.call_json(
+            _SYSTEM,
+            "Review this confirmed investigation snapshot and return JSON matching the schema:\n"
+            + json.dumps(snapshot, ensure_ascii=False),
+            _SCHEMA,
+            max_tokens=1800,
+        )
     if parsed is None:
         return {"deterministic": pre, "ai": None, "ai_meta": meta, "warnings": []}
 

@@ -13,7 +13,7 @@ customer logs. Run it inside the container so it writes the same AUTH_DIR
 `add` on an existing email updates its name/role and resets its password.
 The password is prompted for; pass --password-stdin to pipe it in instead.
 Removing an account ends its sessions at once (see app/services/access/auth.py).
-Roles: admin, manager, analyst (app/services/access/authz.py, IAI-14). Every change
+Roles: superadmin, admin, manager, analyst (app/services/access/authz.py, IAI-14). Every change
 goes through auth.py like the Users page does - checked the same way (the last
 administrator stays one) and written to the hash-chained account audit log,
 with the actor `cli:<operating-system user>`.

@@ -37,9 +37,10 @@ run on `product IS NULL` Universal Ingest rows and every product that does not s
 explains every suggestion and never decides** (gotcha #72), **no cap** - in the background once the case is ready (gotchas #64,
 #71; the user, 2026-10-26: "ทุก Finding ที่เจอต้องได้รับการ review จาก AI"). **Every step must cite a
 standard that was actually read** (`docs/standards/SOURCES.md`). Design: `docs/specs/case_flow_design.md`
-(on `main` since IAI-92 was merged). Since 2026-11-23 the six steps are the **task's**, over every case of it,
+(on `main` since IAI-92 was merged). Since 2026-11-23 the steps are the **task's**, over every case of it,
 and there is no case page - a case is an evidence file opened in a panel on its task (gotcha #88,
-`docs/specs/task_flow.md`).
+`docs/specs/task_flow.md`); on 2026-12-10 **Step 6: `IOCs`** was added before **Step 7: `Report`** on
+`TASK_STEPS` (`task_iocs.py`, gotcha #106; single-case `STEPS` stays 6 steps).
 
 Formats exercised against real data so far: VMware ESXi `auth.log`,
 Palo Alto CSV exports, Check Point SmartLog CSV exports, Check Point Log Exporter
@@ -109,9 +110,9 @@ app/              FastAPI app - main.py (session middleware, static mount), conf
                        meta_generic meta_firewall meta_windows meta_auth_supa lines
                        areas severity intel profiles confidence
   services/findings/   review lifecycle finding_ids finding_queries related
-  services/case/       case_flow case_views task_views overview projects investigation
-                       case_delete customer_delete customer_index window event_queries
-                       graph_queries findings_index
+  services/case/       case_flow case_views task_views task_iocs overview projects
+                       retention investigation case_delete customer_delete customer_index
+                       window event_queries graph_queries findings_index
   services/ai/         llm llm_settings triage enrichment copilot command_analyzer
                        peer_review cluster_triage rule_optimizer parser_gen
   services/report/     report report_skeleton report_summary report_th stix_export
@@ -256,16 +257,16 @@ because the customer's own store went with it (gotcha #74) · `report/` the repo
 `cache/enrichment_cache.json` (TTL cache for VirusTotal / AbuseIPDB lookups; keys and audit log moved to `AUTH_DIR/enrichment/` with `0600` in gotcha #105, with legacy fallback read from `DATA_DIR/settings/enrichment.json`).
 A project's report drafts and finals are the customer's: `customers/<id>/reports/<pj-id>/`, each
 one a line of the project's hash-chained log (gotcha #83).
-**Login accounts and third-party API keys are not in `DATA_DIR` at all** (gotchas #41, #105): `users.json` (`0600`),
-`session_secret` (`0600`), `llm/`, and `enrichment/` live in `AUTH_DIR` (`/auth`, its own Docker volume
+**Login accounts and third-party API keys are not in `DATA_DIR` at all** (gotchas #41, #105, #107): `users.json` (`0600`),
+`session_secret` (`0600`), `llm/`, `enrichment/`, and `retention/` (`policy.json`, hash-chained `log.jsonl`) live in `AUTH_DIR` (`/auth`, its own Docker volume
 `forensic-auth`; see *Login and roles* below).
 
-**Login, roles and runtime hardening (FR-1, IAI-13, IAI-14; detail in `case-api`, gotcha #105).** Every `/api/*` route
+**Login, roles and runtime hardening (FR-1, IAI-13, IAI-14; detail in `case-api`, gotchas #105, #107).** Every `/api/*` route
 and interactive API doc route (`/docs`, `/redoc`, `/openapi.json`) needs a signed-in session except `/api/health`, `/api/auth/login`, `/api/auth/config` and
 Google's start / callback - enforced in `app/main.py` alongside `StreamBodyLimitMiddleware` (chunked body cap), strict CSP (`script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`), `Permissions-Policy`, and HTTPS HSTS. The Docker container runs as non-root `appuser` (`10001`, `CapEff=0`, `NoNewPrivs=1`) via `docker-entrypoint.sh`. Accounts live in `AUTH_DIR/users.json`, apart from customer data
 (gotcha #41), made with `tools/create_user.py` or the Users page; there is no sign-up page.
-Roles admin / manager / analyst are one table, `authz.PERMISSIONS`, deny by default, asked by
-`authz.require` on the route - the server is the gate, the UI only reads it. Sign in with
+Roles `superadmin` / `admin` / `manager` / `analyst` are one table, `authz.PERMISSIONS`, deny by default, asked by
+`authz.require` on the route - the server is the gate, the UI only reads it (`admin` holds `account:manage` only and sees zero customer data; `manager` handles customers/tasks and shares Close/Reopen tasks only with `superadmin`; `analyst` does investigation work and may create tasks under existing customers; only `superadmin` has full access and may manage `superadmin` accounts). Sign in with
 Google (gotcha #82) is off until its four settings are set. **The review actor comes from the
 session, never from the request body.**
 
@@ -396,6 +397,8 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 - #95 Following the attacker is by link, not by rule (`case/tracking.py`, docs/specs/attack_tracking.md): from an accepted suggestion or a Timeline row, leads before / after it over every case of the task; an address is a computer by the Windows ties or an sshd sign-in's client port matched to the firewall session's (no PAN-OS: its `raw` lacks the port); `coalesce` before `NOT IN`; a DC that only checked a credential is no entity; L4 is the process tree through a service file; a lead on several days is decided event by event (the CI job shares the attacker's path) and only marked events are followed; a lead is not a suggestion.
 - #96 Security & accuracy audit (`docs/specs/security_accuracy_attack_path.md`): DOCX skeletons render in `ImmutableSandboxedEnvironment` with 100 MB cap + `lxml.etree` (same for `check_svg`); `Throttle.release` frees one token on failure; LLM blocks numeric/link-local IPs and redirects; closed-project checks run under `PROJECT_LOCK` before threshold checks; `BRUTE-1..4` dedupes `rsyslog` repeats via `QUALIFY`; escape DuckDB regex backslashes as `\\\\` in Python strings; RFC 5737 TEST-NET-2 is `is_private` in Python 3.12.
 - #97 Multi-hop attack path, evidence gaps & rule precision (`docs/specs/security_accuracy_attack_path.md`): `tracking.task_graph_context` computes cross-case IP↔host ties (plus DNAT `natdst`) and per-host coverage in one pass; `_host_actions_sql` attaches confirmed host-local actions to nodes; merge task graphs without per-case `limit=14` and number edges chronologically (`step`); `projects.py` flags per-node `evidence_gaps` (`no_host_log`, `coverage_starts_late`, `coverage_ends_early`, `missing_days`); `overview.py` splits `benign_tp` vs `false_positive` for `precision` / `behaviour_accuracy`; validated by `tests/check_attack_path_benchmark.py`.
+- #106 UX overhaul — single-task Dashboard, Task sub-functions hardening, Per-Task IOCs step & Report updates (`task_iocs.py`, `TaskIocsPanel.jsx`, `Overview.jsx`, `AttackGraphExplore.jsx`, `EventsTable.jsx`, `FollowPanel.jsx`, `report.py`, `build_report_templates.py`): Customer Dashboard uses 1-click `TaskTabs` + `.ov-cards` `TaskCardGrid` (`scope=open|all|auto`) and **never combines charts across unrelated tasks** (dropdown and combined Open-tasks charts rejected); `TASK_STEPS` has 7 steps (`IOCs` before `Report`; single-case `STEPS` stays 6) with SQL-only IP/Domain/URL/Hash (incl. Sysmon)/Account/Host extraction, click-to-copy indicators, RFC 1918 vs external classification, offline staging intel check, `enrichment.classify_indicator`-gated VT/AbuseIPDB lookup, defang, and audited CSV/TXT/STIX 2.1 exports; `Findings` removed from `Sidebar.jsx` `Work` menu (`#/findings` deep links kept); `project:create` lets Analysts create tasks under existing customers; `AttackGraphExplore` adds filter bar + external `<SidePanel>` outside `.agx-wrap`; `EventsTable` adds `±` time-range stepper (`.tw-stepper`); `Rare commands` renamed to `Suspicious commands` in UI; `FollowPanel` raw log wrapping fixed; Report Section 5 replaces `Dst` with `Log source` (`s.log_source`, host machine name with filename fallback) and adds Section `5.1` Suspicious/Malicious Commands placeholder table between Sections 5 and 6.
+- #107 4-role RBAC (`superadmin` + `admin` isolation), 3-layer Task-ordered Queue & LLM Priority Preemption, Post-Close Data Retention Policy, Report Summary Grounding & Investigation UX Polish (`authz.py`, `jobs.py`, `llm.py`, `json_call.py`, `triage.py`, `retention.py`, `projects.py`, `report_summary.py`, `ReviewPanel.jsx`, `AiReview.jsx`, `EventsTable.jsx`, `StepBar.jsx`, `TaskPage.jsx`, `UploadPanel.jsx`, `RetentionPolicyPanel.jsx`): strict 4-role separation of duties (`superadmin` all 19 perms; `admin` `{ACCOUNTS}` only with zero customer data; `manager` all customer/task work + close/reopen without `ACCOUNTS`; `analyst` investigation + `project:create`); ingest (`jobs.py`) and AI review (`triage.py`) queues order older tasks ahead of newer tasks (same-task files still run concurrently) while centralized LLM priority tiers (`P0` urgent / `P1` interactive / `P2` background) preempt in-flight background triage HTTP calls within ~50ms without losing progress (`GET /api/ai/queue`); post-close task retention (`retention.py`, default 30d in Settings as master switch + per-task customer-agreed days on New Task / Close Task / Manage + Legal Hold, Reopen cancels countdown, auto-purge deletes all task data incl. reports & copilot logs leaving only hash-chained disposal audit record in `deleted/log.jsonl`, `tests/check_retention.py`); investigation UI streamlined (single-row 7-step `StepBar`, unified Filter + prominent `INVESTIGATION TOOLS` bar, compact decided cards, 2-column scannable `AiReview`, 2-row Timeline toolbar, and SQL-only instant `Suspicious & encoded commands` without AI).
 
 **Evidence, storage, jobs and access** (`custody.py`, `storage.py`, `jobs.py`, `auth.py`, `mcp_server.py`)
 - #28 Evidence is SHA-256 hashed on arrival and re-hashed before every run; custody log hash-chained.
@@ -429,7 +432,7 @@ on 2026-10-20 because this file had passed Claude Code's 150k-character limit.
 **Exports**
 - #32 ATT&CK Navigator layer (format 4.5).
 - #34 STIX 2.1 bundle (and why `stix2-validator` rejects every bundle).
-- #83 Report drafts (docs/specs/forensic_report.md, IAI-72/73): the system writes an editable Word draft per project from an uploaded skeleton; a skeleton's `INCLUDEPICTURE` fields fetched another organisation's logos - every linked field / external relationship refused; an element out of ECMA-376 order hangs Word on a hidden repair dialog; the AI's Thai summary is checked (address, machine, dotted account, time against its cited `F<n>`), not trusted.
+- #83 Report drafts (docs/specs/forensic_report.md, IAI-72/73): the system writes an editable Word draft per project from an uploaded skeleton; a skeleton's `INCLUDEPICTURE` fields fetched another organisation's logos - every linked field / external relationship refused; an element out of ECMA-376 order hangs Word on a hidden repair dialog; the AI's Thai summary is checked (address, machine, dotted account, time against its cited `F<n>`), not trusted; updated 2026-12-10 (#106) so Section 5 Attack Timeline shows `Log source` (`s.log_source` = source machine hostname, filename fallback) instead of `Dst` and adds Section `5.1` Suspicious/Malicious Commands editable placeholder table before Section 6.
 
 **Method**
 - #18 Measure before optimising: time a stage first; corpus wall-clock spread is host I/O.
@@ -450,7 +453,8 @@ one; update that table whenever a step changes.
 - **The Overview is called "Dashboard" on screen** (the user, 2026-11-24: "Overview ในความหมายของผมคือ
   Dashboard") - the menu and the page title; the code (`Overview.jsx`, `overview.py`), `#/dashboard`,
   `/api/overview` and the docs still say Overview. It is always **one customer's** - there is no Dashboard
-  of every customer together (the user, same day): with none chosen it shows a card per customer, each with its own figures, never summed.
+  of every customer together (the user, same day): with none chosen it shows a card per customer, each with its own figures, never summed. Inside a customer, `Open tasks` and `Closed` show separate per-task cards (`.ov-cards`), and charts/KPIs show **one task at a time** - never combined across unrelated tasks (the user, 2026-12-10, gotcha #106).
+- **`Findings` is off the main `Work` menu** (the user, 2026-12-10, gotcha #106): `Work` lists `Dashboard`, `Tasks`, and `Reports` only, and global open-findings polling is removed; `#/findings` and `#/finding/<case>/<key>` deep links remain functional.
 - **A project is called a "task" on screen** (the user, 2026-11-23, after ARTEX): the Tasks menu lists every
   customer's (`GET /api/projects`); "+ New task" opens the upload panel (`UploadPanel.jsx`), which makes the
   customer and the task from the first file; "+ Add evidence" on a task's page adds more. The Upload page is

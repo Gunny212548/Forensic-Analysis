@@ -219,16 +219,36 @@ def time_window(since=None, until=None, col: str = "ts") -> tuple[str, list]:
     return (" AND ".join(where) or "TRUE"), params
 
 
-def window_counts(case_id: str, since=None, until=None) -> tuple[int, int]:
-    """(events, distinct flagged events) inside a time window - counts() for a window."""
+def event_filter(since=None, until=None, q: str | None = None, *,
+                 alias: str = "", include_finding: bool = False) -> tuple[str, list]:
+    """(SQL condition, params) combining time_window with an optional case-insensitive
+    substring filter `q` across core event columns (and rule id/description when
+    `include_finding` is True). Every user value is bound as a parameter."""
+    p = f"{alias}." if alias else ""
+    cond, params = time_window(since, until, f"{p}ts")
+    where = [] if cond == "TRUE" else [cond]
+    needle = (q or "").strip().lower()
+    if needle:
+        cols = [f"{p}srcip", f"{p}dstip", f"{p}username", f"{p}hostname",
+                f"{p}action", f"{p}app", f"{p}raw"]
+        if include_finding:
+            cols += ["f.rid", "f.descr"]
+        where.append("(" + " OR ".join(f"contains(lower(coalesce({c}, '')), ?)" for c in cols) + ")")
+        params.extend([needle] * len(cols))
+    return (" AND ".join(where) or "TRUE"), params
+
+
+def window_counts(case_id: str, since=None, until=None, q: str | None = None) -> tuple[int, int]:
+    """(events, distinct flagged events) inside a time window and/or search filter."""
     if not db_path(case_id).exists():
         return 0, 0
-    cond, params = time_window(since, until, "r.ts")
+    raw_cond, raw_params = event_filter(since, until, q, alias="r", include_finding=False)
+    flg_cond, flg_params = event_filter(since, until, q, alias="r", include_finding=True)
     con = connect(case_id, read_only=True)
     try:
-        total = con.execute(f"SELECT count(*) FROM raw_events r WHERE {cond}", params).fetchone()[0]
+        total = con.execute(f"SELECT count(*) FROM raw_events r WHERE {raw_cond}", raw_params).fetchone()[0]
         flagged = con.execute(f"SELECT count(DISTINCT f.row_id) FROM findings f JOIN raw_events r "
-                              f"USING (row_id) WHERE {cond}", params).fetchone()[0]
+                              f"USING (row_id) WHERE {flg_cond}", flg_params).fetchone()[0]
         return total, flagged
     finally:
         con.close()

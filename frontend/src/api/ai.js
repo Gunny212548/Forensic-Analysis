@@ -18,48 +18,80 @@ export const turnLlmOff = () => llmCall('POST', '/off', null, 'Could not turn th
 export const testLlm = (body) => llmCall('POST', '/test', body, 'Could not test the connection')
 export const listLlmModels = (body) => llmCall('POST', '/models', body, 'Could not list the models')
 
-export async function runPeerReview(companyId, projectId, useLlm = true) {
+export async function runPeerReview(companyId, projectId, useLlm = true, { signal } = {}) {
   return sendJson(
     projectUrl(companyId, projectId, '/ai/peer-review'),
     'POST',
     { use_llm: useLlm },
     'Could not run peer review',
+    { signal },
   )
 }
 
-export async function analyzeRareCommands(companyId, projectId, { limit = 40, useLlm = true } = {}) {
+export async function analyzeRareCommands(companyId, projectId, { limit = 40, useLlm = true, signal } = {}) {
   return sendJson(
     projectUrl(companyId, projectId, '/ai/commands'),
     'POST',
     { limit, use_llm: useLlm },
-    'Could not analyze rare commands',
+    'Could not analyze suspicious commands',
+    { signal },
   )
 }
 
-export async function runClusterTriage(companyId, projectId, useLlm = true) {
+export async function tagRareCommands(companyId, projectId, commands, { signal } = {}) {
+  return sendJson(
+    projectUrl(companyId, projectId, '/ai/commands/tag'),
+    'POST',
+    { commands },
+    'Could not tag suspicious commands',
+    { signal },
+  )
+}
+
+export async function explainSingleCommand(caseId, rowId, { useLlm = true, signal } = {}) {
+  return sendJson(
+    `/api/cases/${encodeURIComponent(caseId)}/ai/explain-command`,
+    'POST',
+    { row_id: rowId, use_llm: useLlm },
+    'Could not explain command',
+    { signal },
+  )
+}
+
+export async function getAiQueueStatus({ signal } = {}) {
+  return jsonOrThrow(
+    await fetch('/api/ai/queue', { signal }),
+    'Could not load AI queue status',
+  )
+}
+
+export async function runClusterTriage(companyId, projectId, useLlm = true, { signal } = {}) {
   return sendJson(
     projectUrl(companyId, projectId, '/ai/clusters'),
     'POST',
     { use_llm: useLlm },
     'Could not group undecided suggestions',
+    { signal },
   )
 }
 
-export async function runRuleOptimize(companyId, rid, useLlm = true) {
+export async function runRuleOptimize(companyId, rid, useLlm = true, { signal } = {}) {
   return sendJson(
     `/api/companies/${encodeURIComponent(companyId)}/ai/rule-optimize`,
     'POST',
     { rid, use_llm: useLlm },
     'Could not suggest rule filters',
+    { signal },
   )
 }
 
-export async function runCopilotInvestigate(companyId, projectId, start, { maxSteps = 6, useLlm = true } = {}) {
+export async function runCopilotInvestigate(companyId, projectId, start, { maxSteps = 6, useLlm = true, signal } = {}) {
   return sendJson(
     projectUrl(companyId, projectId, '/ai/investigate'),
     'POST',
     { start, max_steps: maxSteps, use_llm: useLlm },
     'Could not investigate attack chain',
+    { signal },
   )
 }
 
@@ -98,5 +130,24 @@ export async function lookupEnrichment(indicator, { caseId = null, companyId = n
       bypass_cache: bypassCache,
     },
     'Could not enrich indicator',
+  )
+}
+
+export async function listCustomerProfiles(companyId, { includeRevoked = false, signal } = {}) {
+  const q = includeRevoked ? '?include_revoked=true' : ''
+  return jsonOrThrow(
+    await fetch(`/api/companies/${encodeURIComponent(companyId)}/custom-profiles${q}`, { signal }),
+    'Could not load custom parser profiles',
+  )
+}
+
+export async function revokeCustomerProfile(companyId, profileId, reason = '') {
+  const q = reason ? `?reason=${encodeURIComponent(reason)}` : ''
+  return jsonOrThrow(
+    await fetch(`/api/companies/${encodeURIComponent(companyId)}/custom-profiles/${encodeURIComponent(profileId)}${q}`, {
+      method: 'DELETE',
+      headers: CSRF_HEADERS,
+    }),
+    'Could not revoke the parser profile',
   )
 }

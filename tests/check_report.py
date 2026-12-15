@@ -74,7 +74,7 @@ LOOPS = {
     "evidence": ("e", "{{ e.name }} | {{ e.sha256 }} | {{ e.read_as }} | {{ e.rows_read }} | {{ e.first }}"),
     "standards": ("s", "{{ s.name }} | {{ s.used_for }}"),
     "tools": ("t", "{{ t.name }} | {{ t.value }}"),
-    "attack_timeline": ("s", "{{ s.ref }} | {{ s.time }} | {{ s.finding }} | {{ s.src }}"),
+    "attack_timeline": ("s", "TL {{ s.ref }} | {{ s.time }} | {{ s.finding }} | {{ s.src }} | SRC {{ s.log_source }}"),
     "edges": ("x", "{{ x.src }} -> {{ x.dst }} | {{ x.technique }}"),
     "confirmed": ("f", "CONF {{ f.ref }} | {{ f.rule }} | {{ f.entity }} | {{ f.note }} | FROM {{ f.first }}"),
     "rejected": ("f", "REJ {{ f.rule }} | {{ f.entity }} | {{ f.reason }}"),
@@ -135,11 +135,14 @@ other = storage.create_company("Zebra Unrelated Ltd")
 
 
 def case(company_id: str, project: dict, rows: list[tuple]) -> str:
-    """A ready case; rows = (rid, ts, srcip, username)."""
+    """A ready case; rows = (rid, ts, srcip, username[, hostname])."""
     cid = storage.create_case("evidence.log", "log", 1, company_id=company_id, project=project)["case_id"]
     con = db.init(cid)
-    for i, (rid, ts, src, user) in enumerate(rows):
-        con.execute("INSERT INTO raw_events (row_id, ts, srcip, username) VALUES (?, ?, ?, ?)", [i, ts, src, user])
+    for i, row in enumerate(rows):
+        rid, ts, src, user = row[:4]
+        host = row[4] if len(row) > 4 else None
+        con.execute("INSERT INTO raw_events (row_id, ts, srcip, username, hostname) VALUES (?, ?, ?, ?, ?)",
+                    [i, ts, src, user, host])
         con.execute("INSERT INTO findings (row_id, rid, lvl, descr, mitre) VALUES (?, ?, 3, 'seen', ['T1110'])",
                     [i, rid])
     con.close()
@@ -152,7 +155,7 @@ def case(company_id: str, project: dict, rows: list[tuple]) -> str:
 
 pj = storage.create_project(CO, "RDP intrusion", "check")
 PJ = pj["project_id"]
-c1 = case(CO, pj, [("R2000", "2026-09-17 02:04:13", "198.51.100.66", "adm.hd"),
+c1 = case(CO, pj, [("R2000", "2026-09-17 02:04:13", "198.51.100.66", "adm.hd", "RDS01"),
                    ("R2008", "2026-09-17 02:30:47", "198.51.100.66", "adm.hd"),
                    ("R3001", "2026-09-17 03:10:00", "10.0.0.9", "")])
 zpj = storage.create_project(other["company_id"], "Zebra case", "check")
@@ -203,9 +206,10 @@ good = skeleton()
 for who, c in (("manager", manager), ("analyst", analyst)):
     check(f"a {who} may not read or upload it (403)",
           c.get("/api/settings/report-skeleton").status_code == 403 and put_skeleton(c, good).status_code == 403)
-r = admin.get(f"{BASE}")
-check("no skeleton yet: the report gate says so",
-      r.status_code == 200 and any("skeleton" in x for x in r.json()["gate"]["reasons"]))
+r = manager.get(f"{BASE}")
+check("no skeleton yet: the report gate says so (admin gets 403 on customer reports)",
+      r.status_code == 200 and any("skeleton" in x for x in r.json()["gate"]["reasons"])
+      and admin.get(f"{BASE}").status_code == 403)
 refusals = {
     "not a Word file": b"plain text",
     "missing required tag(s): confirmed": skeleton(drop="confirmed"),
@@ -293,6 +297,9 @@ check("a refused paragraph is shown with its reason, in Thai, and its text",
 conf = re.findall(r"CONF F\d+[^|]*\|[^|]*\|", txt)
 check("section 7.1 lists the two confirmed groups as F1, F2",
       len(conf) == 2 and "CONF F1" in txt and "CONF F2" in txt)
+check("attack timeline log_source shows host machine name, falling back to evidence filename",
+      re.search(r"TL F1 .*\| SRC RDS01\b", txt) is not None
+      and re.search(r"TL F2 .*\| SRC evidence\.log\b", txt) is not None)
 check("the rejected group is in 7.2 with its reason, not in 7.1",
       re.search(r"REJ R3001[^|]*\| 10\.0\.0\.9 \| ตีความผิด - backup job", txt) is not None
       and "10.0.0.9 | ยืนยัน" not in txt)
@@ -395,8 +402,8 @@ print("The Reports page: every project's drafts and finals in one list")
 r = analyst.get("/api/reports")
 every = r.json()["files"] if r.status_code == 200 else []
 mine = [f for f in every if f["project_id"] == PJ]
-check(f"GET /api/reports answers every role ({r.status_code}, admin {admin.get('/api/reports').status_code})",
-      r.status_code == 200 and admin.get("/api/reports").status_code == 200)
+check(f"GET /api/reports answers analyst/manager (200) and refuses admin (403) ({r.status_code}, mgr {manager.get('/api/reports').status_code}, admin {admin.get('/api/reports').status_code})",
+      r.status_code == 200 and manager.get("/api/reports").status_code == 200 and admin.get("/api/reports").status_code == 403)
 check("it lists the project's 2 drafts and 3 finals, each named by customer and project",
       sorted((f["kind"], f["file"]) for f in mine) == [("draft", "0.1-draft.docx"), ("draft", "0.2-draft.docx"),
                                                          ("final", "0.1-final-2.pdf"), ("final", "0.1-final.pdf"),
@@ -411,14 +418,16 @@ check("signed out, it is refused", TestClient(app).get("/api/reports").status_co
 
 print("R-D10: the summary check (report_summary.ground)")
 groups = [{"rid": "R2000", "srcip": "198.51.100.66", "username": "adm.hd", "ts_first": "2026-09-17 02:04:13+07:00",
-           "ts_last": "2026-09-17 02:30:40+07:00", "cnt": 420, "descr": "brute force"},
+           "ts_last": "2026-09-17 02:30:40+07:00", "cnt": 420, "descr": "brute force",
+           "hostnames": ["rds01.mekong.local"]},
           {"rid": "R2008", "srcip": "10.20.0.40", "username": "adm.hd", "ts_first": "2026-09-17 02:57:49+07:00",
-           "ts_last": "2026-09-17 02:57:54+07:00", "cnt": 4, "descr": "login after brute force"}]
-_, known = report_summary.facts("q", groups, [{"from": "rds01.mekong.local", "to": "sql01.mekong.local",
-                                               "accounts": ["adm.hd"], "count": 4, "rules": ["R2008"]}])
+           "ts_last": "2026-09-17 02:57:54+07:00", "cnt": 4, "descr": "login after brute force, ran svch0st.exe",
+           "hostnames": ["sql01.mekong.local"]}]
+facts_txt, known = report_summary.facts("q", groups, [{"from": "rds01.mekong.local", "to": "sql01.mekong.local",
+                                                       "accounts": ["adm.hd"], "count": 4, "rules": ["R2008"]}])
 G = report_summary.ground
 check("a paragraph naming only what F1 holds passes",
-      G({"text": "จาก 198.51.100.66 เวลา 02:04 บัญชี adm.hd", "refs": ["F1"]}, known) == [])
+      G({"text": "จาก 198.51.100.66 เวลา 02:04 บัญชี adm.hd บน rds01", "refs": ["F1"]}, known) == [])
 check("an address no cited finding holds is refused",
       any("203.0.113.9" in p for p in G({"text": "จาก 203.0.113.9", "refs": ["F1"]}, known)))
 check("a mistyped account is refused", any("adm.hu" in p for p in G({"text": "บัญชี adm.hu", "refs": ["F1"]}, known)))
@@ -427,14 +436,36 @@ check("a time outside the cited finding is refused",
 check("the span's ends are accepted whatever is cited, a minute either side",
       G({"text": "ตั้งแต่ 02:04 ถึง 02:58", "refs": ["F1"]}, known) == [])
 check("an address is not read as a time", G({"text": "จาก 10.20.0.40", "refs": ["F2"]}, known) == [])
+check("decimal quantities with units are not read as times, while Thai dotted times still are",
+      G({"text": "ใช้เวลา 1.30 ชั่วโมง ส่งข้อมูล 12.50 MB (0.50%)", "refs": ["F1"]}, known) == []
+      and any("02:45" in p for p in G({"text": "เวลา 02.45 น.", "refs": ["F1"]}, known)))
 check("a machine on a confirmed path may be named", G({"text": "ไปยัง sql01", "refs": ["F2"]}, known) == [])
+check("a host machine from raw_events.hostname is shown in facts and accepted without edges",
+      "host rds01" in facts_txt
+      and G({"text": "บนเครื่อง rds01", "refs": ["F1"]},
+            report_summary.facts("q", [groups[0]], [])[1]) == [])
+check("edges in facts include matching finding refs and timestamps for lateral movement",
+      "rds01 -> sql01" in facts_txt and "2026-09-17 02:57:49 to 2026-09-17 02:57:54" in facts_txt
+      and "refs F2" in facts_txt)
+check("reference A allows entities across all findings, while A and S both refuse intermediate times",
+      G({"text": "จาก 198.51.100.66 และ 10.20.0.40 ไฟล์ svch0st.exe ตั้งแต่ 02:04 ถึง 02:58", "refs": ["A"]}, known) == []
+      and any("02:45" in p for p in G({"text": "เวลา 02:45", "refs": ["A"]}, known))
+      and any("02:45" in p for p in G({"text": "เวลา 02:45", "refs": ["S"]}, known)))
+file_probs = G({"text": "รันไฟล์ svch0st.exe", "refs": ["F1"]}, known)
+check("a file not in cited findings is refused once as a file, not as machine or account",
+      file_probs == ["names the file svch0st.exe, which no cited finding holds"])
+check("a file glued to Thai text is neither swallowed nor missed by _FILE",
+      G({"text": "รันไฟล์svch0st.exeที่เครื่อง", "refs": ["F2"]}, known) == []
+      and G({"text": "ใช้rclone.exeที่เครื่อง", "refs": ["F2"]}, known)
+      == ["names the file rclone.exe, which no cited finding holds"])
 check("a paragraph citing nothing is refused", G({"text": "x", "refs": []}, known) == ["cites no finding"])
-reasons = (G({"text": "จาก 203.0.113.9 บัญชี adm.hu เวลา 02:45 ไปยัง web99", "refs": ["F1"]}, known)
+reasons = (G({"text": "จาก 203.0.113.9 บัญชี adm.hu เวลา 02:45 ไปยัง web99 รัน rclone.exe", "refs": ["F1"]}, known)
            + ["cites no finding"])
 th = [report_summary.thai(p) for p in reasons]
 check(f"every reason the check gives has its Thai wording ({len(reasons)})",
-      len(reasons) == 5 and not any(p == t for p, t in zip(reasons, th))
-      and "203.0.113.9" in th[0] and all("อ้างถึง" in t or "ไม่ได้อ้างอิง" in t for t in th))
+      len(reasons) == 6 and not any(p == t for p, t in zip(reasons, th))
+      and "203.0.113.9" in th[0] and any("อ้างถึงไฟล์ rclone.exe" in t for t in th)
+      and all("อ้างถึง" in t or "ไม่ได้อ้างอิง" in t for t in th))
 check("a reason it does not know is kept as written", report_summary.thai("something new") == "something new")
 
 print("R-D10: many findings are summed up per rule so the facts fit the model's window (2026-11-03)")
@@ -449,14 +480,14 @@ text, mk = report_summary.facts(None, many, [])
 check(f"400 findings of one rule fit the budget ({len(text)} <= {report_summary.FACT_BUDGET} characters)",
       len(text) <= report_summary.FACT_BUDGET)
 check("the rule is one line G1, the lone finding keeps its own number F401",
-      list(mk["refs"]) == ["S", "G1", "F401"])
+      list(mk["refs"]) == ["S", "A", "G1", "F401"])
 check("G1's label names the rule and how many", mk["labels"] == {"G1": "WIN-BRUTE-1 ทั้ง 400 รายการ"})
 check("a paragraph citing G1 may name any of its sources and accounts",
       G({"text": "จาก 203.0.113.199 บัญชี user7", "refs": ["G1"]}, mk) == [])
 check("an address none of G1's findings holds is still refused",
       any("198.51.100.9" in p for p in G({"text": "จาก 198.51.100.9", "refs": ["G1"]}, mk)))
 check("G1 is not read as a machine", G({"text": "ตามข้อ G1", "refs": ["G1"]}, mk) == [])
-check("few findings stay one line each", list(known["refs"]) == ["S", "F1", "F2"] and known["labels"] == {})
+check("few findings stay one line each", list(known["refs"]) == ["S", "A", "F1", "F2"] and known["labels"] == {})
 sch = report_summary.schema(["F1"])["properties"]
 check(f"a paragraph and a recommendation each cite at most {report_summary.MAX_REFS}",
       sch["paragraphs"]["items"]["properties"]["refs"]["maxItems"] == report_summary.MAX_REFS
@@ -722,6 +753,52 @@ th_dr = r_th_draft.json()
 check("POST .../report/draft lang='th' still uses TH skeleton after EN skeleton upload",
       r_th_draft.status_code == 200 and th_dr.get("lang") == "th"
       and th_dr.get("skeleton_sha256") == th_sha_before)
+
+# Verify A/S citation labels in TH and EN report context
+from datetime import datetime  # noqa: E402
+_as_sum = {"paragraphs": [{"text": "Overview", "refs": ["A", "S"]}], "recommendations": [], "labels": {}}
+_ctx_th = report.context(CO, PJ, {"email": "analyst@x.test", "name": "A"}, {}, "0.9", "", datetime.now(report.TZ), _as_sum, lang="th")
+_ctx_en = report.context(CO, PJ, {"email": "analyst@x.test", "name": "A"}, {}, "0.9", "", datetime.now(report.TZ), _as_sum, lang="en")
+check("report.context renders A and S citation labels in Thai and English",
+      _ctx_th["exec_summary"] == ["Overview [ข้อค้นพบที่ยืนยันทั้งหมด, ช่วงเวลาทั้งหมด]"]
+      and _ctx_en["exec_summary"] == ["Overview [all confirmed findings, whole time span]"])
+
+# Verify _ask embeds JSON schema & reasoning_effort for OpenAI-compatible profiles and tolerates code fences
+import asyncio  # noqa: E402
+_seen_payloads = []
+_orig_active = report_summary.llm_settings.active
+_orig_max_tok = report_summary.llm.max_tokens
+_orig_model = report_summary.llm.model
+_orig_chat = report_summary.llm._chat
+
+
+async def _fake_openai_chat(client, payload):
+    _seen_payloads.append(payload)
+    return {
+        "choices": [{"message": {"content": '```json\n{"paragraphs":[{"text":"ok","refs":["F1"]}],"recommendations":[{"text":"act","refs":["F1"]}]}\n```'},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+    }
+
+
+report_summary.llm_settings.active = lambda: {"kind": "openai", "base_url": "https://api.openai.com/v1",
+                                              "model": "gpt-test", "think": False}
+report_summary.llm.max_tokens = lambda: 4096
+report_summary.llm.model = lambda: "gpt-test"
+report_summary.llm._chat = _fake_openai_chat
+try:
+    _parsed, _usage = asyncio.run(report_summary._ask("facts", report_summary.schema(["F1"]), "th"))
+    _sys_msg = _seen_payloads[-1]["messages"][0]["content"] if _seen_payloads else ""
+    check("report_summary._ask embeds JSON schema and reasoning_effort for OpenAI profiles and parses fenced JSON",
+          "JSON Schema" in _sys_msg and '"paragraphs"' in _sys_msg
+          and _seen_payloads[-1].get("reasoning_effort") == "none"
+          and _seen_payloads[-1].get("max_tokens") == report_summary.COMPLETION_TOKENS
+          and _parsed.get("paragraphs") == [{"text": "ok", "refs": ["F1"]}])
+finally:
+    report_summary.llm_settings.active = _orig_active
+    report_summary.llm.max_tokens = _orig_max_tok
+    report_summary.llm.model = _orig_model
+    report_summary.llm._chat = _orig_chat
 
 waiting = storage.create_case("late.log", "log", 1, company_id=CO, project=pj)["case_id"]
 gt = report.gate(CO, PJ)

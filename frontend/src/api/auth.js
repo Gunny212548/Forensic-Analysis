@@ -79,3 +79,15 @@ export async function removeUser(email) {
 export async function getAccountAudit() {
   return jsonOrThrow(await fetch('/api/users/audit'), 'Could not load the account history')
 }
+
+export async function getRetentionPolicy() {
+  return jsonOrThrow(await fetch('/api/settings/retention'), 'Could not load the retention policy')
+}
+
+export async function updateRetentionPolicy(body) {
+  return sendJson('/api/settings/retention', 'PUT', body, 'Could not update the retention policy')
+}
+
+export async function runRetentionSweep({ dryRun = false } = {}) {
+  return sendJson('/api/settings/retention/sweep', 'POST', { dry_run: !!dryRun }, 'Could not run retention sweep')
+}

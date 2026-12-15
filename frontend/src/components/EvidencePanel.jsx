@@ -22,7 +22,7 @@ const POLL_MS = 4000
  *  What the case page's Ingest step held: how the file was read, its digest and chain
  *  of custody, the period it covers, the rules per product, the method with Re-process,
  *  its events in file order, its exports, and Delete. Its analysis is the task's. */
-export default function EvidencePanel({ caseId, onClose, onChanged }) {
+export default function EvidencePanel({ caseId, closedReason = '', onClose, onChanged }) {
   const { can } = useAccess()
   const [manifest, setManifest] = useState(null)
   const [error, setError] = useState('')
@@ -119,6 +119,7 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
                   caseId={caseId}
                   manifest={manifest}
                   canEdit={can('case:reprocess')}
+                  lockedReason={closedReason}
                   onUpdated={() => { reload(); onChanged?.() }}
                 />
               )}
@@ -126,9 +127,10 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
                 && (manifest.mapping?.method === 'unrecognised' || manifest.mapping?.method === 'no_reader')
                 && manifest.mapping?.basis !== 'inferred'
                 && can('case:reprocess') && (
-                <ParserDraftPanel caseId={caseId} onApplied={() => { reload(); onChanged?.() }} />
+                <ParserDraftPanel caseId={caseId} lockedReason={closedReason} onApplied={() => { reload(); onChanged?.() }} />
               )}
-              <IngestRecord caseId={caseId} manifest={manifest} status={manifest.status} reload={reload} />
+              <IngestRecord caseId={caseId} manifest={manifest} status={manifest.status}
+                            closedReason={closedReason} reload={reload} onChanged={onChanged} />
               {ready && (
                 <Section icon="dashboard" tone="muted" title="Events, in file order" defaultOpen={false} lazy
                          sub="Every event as it stands in the file"
@@ -151,7 +153,7 @@ export default function EvidencePanel({ caseId, onClose, onChanged }) {
 /** Minimal inline date-order selector (W5, Q53): rendered only when a Windows CSV
  *  item has an unresolved date order or an analyst-declared one. Never brings back
  *  the removed Provenance form on ordinary files. */
-function DateOrderControl({ caseId, manifest, items, onSaved }) {
+function DateOrderControl({ caseId, manifest, items, closedReason = '', onSaved }) {
   const { can, why } = useAccess()
   const members = manifest?.members?.length
     ? manifest.members.map((m) => ({ name: m.name, mapping: m.mapping }))
@@ -194,8 +196,8 @@ function DateOrderControl({ caseId, manifest, items, onSaved }) {
             <select
               id={`do-${m.name}`}
               value={cur}
-              disabled={!can('evidence:provenance') || busy === m.name}
-              title={why('evidence:provenance')}
+              disabled={!!closedReason || !can('evidence:provenance') || busy === m.name}
+              title={closedReason || why('evidence:provenance') || undefined}
               onChange={(e) => setDrafts((prev) => ({ ...prev, [m.name]: e.target.value }))}
             >
               <option value="">Not stated</option>
@@ -205,8 +207,8 @@ function DateOrderControl({ caseId, manifest, items, onSaved }) {
             <button
               type="button"
               className="secondary"
-              disabled={!can('evidence:provenance') || busy === m.name}
-              title={why('evidence:provenance')}
+              disabled={!!closedReason || !can('evidence:provenance') || busy === m.name}
+              title={closedReason || why('evidence:provenance') || undefined}
               onClick={() => save(m.name)}
             >
               {busy === m.name ? 'Saving...' : 'Save'}
@@ -221,7 +223,7 @@ function DateOrderControl({ caseId, manifest, items, onSaved }) {
 
 /** The file's warnings, its custody, the period it covers, the rules per product, the
  *  lines drawn, SigmaHQ and the method with Re-process - the case page's Ingest record. */
-function IngestRecord({ caseId, manifest, status, reload }) {
+function IngestRecord({ caseId, manifest, status, closedReason = '', reload, onChanged }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [version, setVersion] = useState(0)
@@ -246,8 +248,9 @@ function IngestRecord({ caseId, manifest, status, reload }) {
   const saved = useCallback(() => {
     load()
     reload()
+    onChanged?.()
     setVersion((v) => v + 1)
-  }, [load, reload])
+  }, [load, reload, onChanged])
 
   if (error && !data) return <Empty>{error}</Empty>
   if (!data) return <Empty>Loading...</Empty>
@@ -266,7 +269,7 @@ function IngestRecord({ caseId, manifest, status, reload }) {
           ))}
         </div>
       )}
-      <DateOrderControl caseId={caseId} manifest={manifest} items={data.items} onSaved={saved} />
+      <DateOrderControl caseId={caseId} manifest={manifest} items={data.items} closedReason={closedReason} onSaved={saved} />
       <Section icon="shield-alert" tone="ok" title="Evidence and chain of custody"
                sub="The file's digest, checked before every run, and every action on it">
         <div className="ing-body" key={`${version}-${status}`}><Evidence caseId={caseId} /></div>
@@ -305,7 +308,7 @@ function IngestRecord({ caseId, manifest, status, reload }) {
                sub="Versions and settings, to run it again the same way">
         <div className="ing-body">
           <Method method={data.method} />
-          <Reprocess caseId={caseId} ingest={data} onReprocessed={saved} />
+          <Reprocess caseId={caseId} ingest={data} closedReason={closedReason} onReprocessed={saved} />
         </div>
       </Section>
     </>
@@ -326,23 +329,23 @@ function Exports({ caseId, manifest }) {
             Exports (VERIS, ATT&amp;CK Navigator layer, STIX 2.1) are blocked until the inferred column mapping is
             confirmed above.
           </div>
+        ) : !manifest.flagged_count ? (
+          <Empty>No findings to export from this file.</Empty>
         ) : (
           <>
             <Veris caseId={caseId} />
-            {manifest.flagged_count > 0 && (
-              <div className="meta-line">
-                {/* Same-origin link, so the session cookie goes with it. */}
-                <a href={`/api/cases/${encodeURIComponent(caseId)}/attack-layer`} download>
-                  Download ATT&amp;CK Navigator layer
-                </a>{' '}
-                - this file&apos;s techniques, scored by severity, for the MITRE ATT&amp;CK Navigator
-                <br />
-                <a href={`/api/cases/${encodeURIComponent(caseId)}/stix`} download>
-                  Download STIX 2.1 bundle
-                </a>{' '}
-                - findings as sightings of ATT&amp;CK techniques, for a threat-intel platform or SIEM
-              </div>
-            )}
+            <div className="meta-line">
+              {/* Same-origin link, so the session cookie goes with it. */}
+              <a href={`/api/cases/${encodeURIComponent(caseId)}/attack-layer`} download>
+                Download ATT&amp;CK Navigator layer
+              </a>{' '}
+              - this file&apos;s techniques, scored by severity, for the MITRE ATT&amp;CK Navigator
+              <br />
+              <a href={`/api/cases/${encodeURIComponent(caseId)}/stix`} download>
+                Download STIX 2.1 bundle
+              </a>{' '}
+              - findings as sightings of ATT&amp;CK techniques, for a threat-intel platform or SIEM
+            </div>
           </>
         )}
       </div>

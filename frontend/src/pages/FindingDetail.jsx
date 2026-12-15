@@ -30,7 +30,7 @@ export default function FindingDetail({ caseId, findingKey }) {
       <div className="top-bar">
         <div>
           <div className="back-link">
-            <a href="#/findings">Findings</a>
+            <a href="#/tasks">Tasks</a>
             {manifest?.company_name && <> › {manifest.company_name}</>}
             {manifest?.project_id ? (
               // Back to its task, on the step a finding is worked in (docs/specs/task_flow.md).

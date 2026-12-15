@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
-import { AUTH_REQUIRED, getCase, getMe, listFindings, logout } from './api.js'
+import { AUTH_REQUIRED, getCase, getMe, logout } from './api.js'
 import Overview from './pages/Overview.jsx'
 import Tasks from './pages/Tasks.jsx'
 import Customers from './pages/Customers.jsx'
@@ -58,7 +58,7 @@ const MENU = NAV_GROUPS.flatMap((g) => g.items)
 // #/case and #/cases: there is no case page or case list since 2026-11-23 - the work happens on
 // the task, and a case's address opens its task (docs/specs/task_flow.md).
 const LEGACY = ['result', 'reports', 'timeline', 'attack-graph', 'upload', 'cases']
-const PAGES = [...MENU.map((it) => it.route), 'case', 'finding', 'password', ...LEGACY]
+const PAGES = [...MENU.map((it) => it.route), 'case', 'finding', 'findings', 'password', ...LEGACY]
 
 // Where each tab of the old Reports page lives now (docs/specs/case_flow_design.md R13).
 const REPORTS_TAB_STEP = {
@@ -177,32 +177,6 @@ function useSession() {
   return { user, setUser, sessionError, retry: check }
 }
 
-/** The count beside the Findings menu item (FR-0.2): high and critical findings
- *  the analyst has not decided (since 2026-10-27; it was the status workflow's
- *  not-Resolved, which nothing on screen moves any more). null - no badge at all -
- *  until the server has answered, so an unknown count is never shown as 0. It is
- *  asked again when the page changes, because a decision on a case page changes it. */
-function useOpenFindings(user, canRead, page, param) {
-  const [open, setOpen] = useState(null)
-  useEffect(() => {
-    if (!user || !canRead) {
-      setOpen(null)
-      return undefined
-    }
-    const ac = new AbortController()
-    listFindings({ limit: 1, signal: ac.signal })
-      // Nothing waiting is no badge, not a red 0: the badge is a call to act (UX audit, 2026-11-04).
-      .then((r) => {
-        if (!ac.signal.aborted) setOpen(r.undecided_count || null)
-      })
-      .catch((err) => {
-        if (!ac.signal.aborted && err?.name !== 'AbortError') setOpen(null)
-      })
-    return () => ac.abort()
-  }, [user, canRead, page, param])
-  return open
-}
-
 /** #/finding/<case id>/<finding key, URL-encoded>. The old #/result/<case> and
  *  #/result/<case>/<key> have the same shape and still open: a case lands on
  *  its current step, a finding on its own page (see the redirect below). */
@@ -212,7 +186,7 @@ function splitResult(param) {
   return { caseId: param.slice(0, i), findingKey: safeDecode(param.slice(i + 1)) }
 }
 
-function NotFound({ path }) {
+function NotFound({ path, homeHash = '#/dashboard', homeLabel = 'Back to Dashboard' }) {
   return (
     <section className="page">
       <div className="panel">
@@ -221,26 +195,35 @@ function NotFound({ path }) {
           No page exists at <code className="mono">#/{path}</code>.
         </p>
         <div style={{ marginTop: 14 }}>
-          <a className="btn-primary" href="#/dashboard">Back to Dashboard</a>
+          <a className="btn-primary" href={homeHash}>{homeLabel}</a>
         </div>
       </div>
     </section>
   )
 }
 
+const ADMIN_ALLOWED_PAGES = new Set(['settings', 'llm', 'password', 'not-found'])
+
 export default function App() {
   const { page, param } = useHashRoute()
   const { user, setUser, sessionError, retry } = useSession()
-  const canRead = Boolean(user && (user.permissions || []).includes('data:read'))
-  const openFindings = useOpenFindings(user, canRead, page, param)
+  const perms = user?.permissions || []
+  const canRead = Boolean(user && perms.includes('data:read'))
+  const canManageAccounts = Boolean(user && perms.includes('account:manage'))
+  const hasConsoleAccess = canRead || canManageAccounts
+  const defaultHash = canRead ? '#/dashboard' : '#/settings'
+  const defaultLabel = canRead ? 'Back to Dashboard' : 'Back to Settings'
 
-  // Signed out, the address says so: #/login. Signing in always lands on
-  // the Overview (the user's call, 2026-10-16) - not on the page a link
-  // pointed to. replace() keeps the login step out of the Back history.
+  // Signed out, the address says so: #/login. Signing in lands on the Overview
+  // for investigators/managers, or Settings for admin (who has no customer-data
+  // access). replace() keeps the login step out of the Back history.
   useEffect(() => {
     if (user === null && page !== 'login') window.location.replace('#/login')
-    if (user && page === 'login') window.location.replace('#/dashboard')
-  }, [user, page])
+    if (user && page === 'login') window.location.replace(defaultHash)
+    if (user && !canRead && canManageAccounts && page === 'dashboard') {
+      window.location.replace('#/settings')
+    }
+  }, [user, page, canRead, canManageAccounts, defaultHash])
 
   // A new page opens at its top. The document is one scroll container
   // shared by every route, so without this a page opened from halfway down
@@ -313,7 +296,7 @@ export default function App() {
   if (user === null) return <Login onLogin={setUser} />
   if (page === 'login') return null
 
-  if (!canRead) {
+  if (!hasConsoleAccess) {
     return (
       <UserContext.Provider value={user}>
         <div className="app">
@@ -343,12 +326,13 @@ export default function App() {
     )
   }
 
+  const customerPageBlocked = !canRead && !ADMIN_ALLOWED_PAGES.has(page)
+
   return (
     <UserContext.Provider value={user}>
     <div className="app">
       <Sidebar
-        active={page === 'finding' ? 'findings' : page}
-        counts={{ findings: openFindings }}
+        active={page === 'finding' ? 'tasks' : page}
         user={user}
         onLogout={signOut}
       />
@@ -356,12 +340,26 @@ export default function App() {
       <main className="layout">
         <ErrorBoundary resetKey={`${page}/${param}`}>
           <Suspense fallback={<div className="empty">Loading...</div>}>
-            {page === 'dashboard' && (
+            {customerPageBlocked && (
+              <section className="page">
+                <div className="panel" style={{ maxWidth: 560, margin: '48px auto' }}>
+                  <h1>Customer data restricted</h1>
+                  <p className="subtitle" style={{ marginTop: 8 }}>
+                    Signed in as <strong>{user.email}</strong> ({ROLE_NAMES[user.role] || user.role}). This role
+                    manages accounts and system settings only and has no access to customer data.
+                  </p>
+                  <div className="lc-actions" style={{ marginTop: 16 }}>
+                    <a className="btn-primary" href="#/settings">Back to Settings</a>
+                  </div>
+                </div>
+              </section>
+            )}
+            {canRead && page === 'dashboard' && (
               // #/dashboard or #/dashboard/<customer>; a task's figures are on its page (Q-T1).
               <Overview companyId={param.split('/')[0] || null} />
             )}
-            {page === 'tasks' && (!param || param === 'new') && <Tasks openNew={param === 'new'} key={param} />}
-            {page === 'tasks' && param && param !== 'new' && (() => {
+            {canRead && page === 'tasks' && (!param || param === 'new') && <Tasks openNew={param === 'new'} key={param} />}
+            {canRead && page === 'tasks' && param && param !== 'new' && (() => {
               // #/tasks/<customer>/<project>[/<step>[/<case id>]]: keyed by the task only, so moving
               // between steps, or opening a file's panel, keeps the page in place.
               const [co, pj, step, cid] = param.split('/')
@@ -370,19 +368,19 @@ export default function App() {
                           caseId={step === 'cases' ? safeDecode(cid) : null} key={`${co}/${pj}`} />
               )
             })()}
-            {page === 'findings' && <Findings param={param || null} key={param} />}
-            {page === 'customers' && !param && <Customers />}
-            {page === 'customers' && param && !param.includes('/projects/') && (
+            {canRead && page === 'findings' && <Findings param={param || null} key={param} />}
+            {canRead && page === 'customers' && !param && <Customers />}
+            {canRead && page === 'customers' && param && !param.includes('/projects/') && (
               <CustomerDetail companyId={param.split('/')[0]} key={param} />
             )}
-            {page === 'reports' && !param && <Reports />}
-            {page === 'finding' && splitResult(param).findingKey && (
+            {canRead && page === 'reports' && !param && <Reports />}
+            {canRead && page === 'finding' && splitResult(param).findingKey && (
               <FindingDetail {...splitResult(param)} key={param} />
             )}
             {page === 'settings' && <Users />}
             {page === 'llm' && <Llm />}
             {page === 'password' && <Password onChanged={setUser} />}
-            {page === 'not-found' && <NotFound path={param} />}
+            {page === 'not-found' && <NotFound path={param} homeHash={defaultHash} homeLabel={defaultLabel} />}
           </Suspense>
         </ErrorBoundary>
       </main>

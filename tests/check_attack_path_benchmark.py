@@ -163,7 +163,7 @@ fw.sort(key=lambda line: line[:30])
 web.sort()
 app_log.sort()
 
-auth.create_account("setup", "analyst@bench.test", "Analyst", "admin", "correct horse battery")
+auth.create_account("setup", "analyst@bench.test", "Analyst", "manager", "correct horse battery")
 co = storage.create_company("Benchmark Corp")["company_id"]
 pj = storage.create_project(co, "Multi-hop Intrusion", "analyst@bench.test")
 PJ = pj["project_id"]

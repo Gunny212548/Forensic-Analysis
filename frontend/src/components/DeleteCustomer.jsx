@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { deleteCustomer, getCustomerDeletion } from '../api.js'
 import { fmtNum } from '../format.js'
 
@@ -13,9 +13,15 @@ export default function DeleteCustomer({ companyId, colSpan, onDone }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => {
+  const loadPreview = useCallback(() => {
+    setError('')
+    setInfo(null)
     getCustomerDeletion(companyId).then(setInfo, (err) => setError(err.message))
   }, [companyId])
+
+  useEffect(() => {
+    loadPreview()
+  }, [loadPreview])
 
   const confirm = async () => {
     setBusy(true)
@@ -35,7 +41,15 @@ export default function DeleteCustomer({ companyId, colSpan, onDone }) {
       <td colSpan={colSpan}>
         <div className="delete-case">
           {!info ? (
-            <div className="muted">{error || 'Reading what would be deleted...'}</div>
+            <>
+              <div className={error ? 'lc-error' : 'muted'}>{error || 'Reading what would be deleted...'}</div>
+              <div className="delete-actions">
+                {error && (
+                  <button type="button" className="secondary" onClick={loadPreview}>Retry</button>
+                )}
+                <button type="button" className="secondary" onClick={() => onDone(false)}>Cancel</button>
+              </div>
+            </>
           ) : (
             <>
               <div>
@@ -50,7 +64,7 @@ export default function DeleteCustomer({ companyId, colSpan, onDone }) {
                 ) : (
                   <>. It holds no evidence{info.projects ? `, and ${n(info.projects, 'task', 'tasks')} goes with it` : ''}.</>
                 )}{' '}
-                Who deleted it and when{info.cases ? ", and each case's evidence digest," : ''} stay in the deletion record.
+                Who deleted it and when{info.cases ? ", and each file's evidence digest," : ''} stay in the deletion record.
               </div>
               {info.busy.length > 0 && (
                 <div className="lc-error">

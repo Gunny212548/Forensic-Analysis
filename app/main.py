@@ -81,11 +81,15 @@ def on_startup():
         # (services/ai/triage.py, docs/specs/ai_review_coverage.md C-D4).
         from .services.ai import triage
         triage.resume()
+        from .services.case import retention
+        retention.start()
 
 
 def on_shutdown():
     # A deliberate stop (deploy, reboot): running jobs give their attempt back, so
     # only a stop nobody announced counts against a file (services/store/jobs.py).
+    from .services.case import retention
+    retention.stop()
     from .services.ai import triage
     triage.stop()
     jobs.stop()
@@ -112,6 +116,7 @@ app.include_router(companies_router.tasks_router)
 app.include_router(overview_router.router)
 app.include_router(rules_router.router)
 app.include_router(users_router.router)
+app.include_router(users_router.settings_router)
 app.include_router(report_router.router)
 app.include_router(llm_router.router)
 app.include_router(ai_forensic_router.router)
@@ -243,9 +248,11 @@ async def require_login(request: Request, call_next):
         if csrf_refused is not None:
             return csrf_refused
         request.state.user = user
-        # An account whose role may not read sees nothing but who it is (IAI-14:
-        # deny by default, NIST SP 800-53 AC-6).
-        if not authz.can(user, authz.READ) and norm_path not in SELF_API:
+        # An account with no permissions sees nothing but who it is (IAI-14:
+        # deny by default, NIST SP 800-53 AC-6). Admin holds only account:manage
+        # (no data:read), so per-route authz.require() enforces strict separation
+        # between system administration and customer data.
+        if not authz.permissions(user) and norm_path not in SELF_API:
             return JSONResponse({"detail": "Your account has no role that may use this tool - "
                                            "ask an administrator"}, status_code=403)
         bucket_spec = _rate_limit_bucket(request.method, norm_path)

@@ -79,29 +79,34 @@ def _ai_review(states: list[dict | None], total: int) -> dict | None:
     states = [s for s in states if s]
     if not states:
         return None
-    status = next((s for s in ("running", "queued", "failed") if any(x.get("status") == s for x in states)),
+    status = next((s for s in ("running", "queued", "stopped", "failed") if any(x.get("status") == s for x in states)),
                   states[0].get("status") if len({x.get("status") for x in states}) == 1 else "done")
     return {"status": status, "done": sum(x.get("done") or 0 for x in states),
             "failed": sum(x.get("failed") or 0 for x in states), "total": total,
             "model": next((x.get("model") for x in states if x.get("model")), None),
             # Why a case has no advice: its review was off (no profile active, M-D9) or stopped.
-            "reason": next((x.get("reason") for x in states if x.get("status") == "off" and x.get("reason")), None),
+            "reason": next((x.get("reason") for x in states if x.get("status") in ("off", "stopped") and x.get("reason")), None),
             "error": next((x.get("error") for x in states if x.get("status") == "failed" and x.get("error")), None)}
 
 
 def events(company_id: str, project_id: str, only_flagged: bool, limit: int, offset: int,
-           since=None, until=None) -> dict:
+           since=None, until=None, q: str | None = None, case_id: str | None = None) -> dict:
     """One page of the task's Timeline: the events (or rule-match lines) of every processed
     case in event time, each naming its case and file. Each case gives the sort keys of its
     first `offset + limit` rows, the keys are merged, and only the page's rows are read in
-    full - so a deep page costs keys, not rows. Ties: the older upload, then the row."""
-    cases = [m for m in _cases(company_id, project_id) if m.get("status") == "ready"]
+    full - so a deep page costs keys, not rows. Ties: the older upload, then the row.
+    Optional `q` filters case-insensitively across core event fields; optional `case_id`
+    scopes to one evidence file of the task while still listing all ready files in `cases`."""
+    all_ready = [m for m in _cases(company_id, project_id) if m.get("status") == "ready"]
+    cases = [m for m in all_ready if not case_id or m["case_id"] == case_id]
+    q_clean = (q or "").strip() or None
     keyed = []
     total_rows = flagged = total = 0
     firsts, lasts = [], []
     for i, m in enumerate(cases):
         cid = m["case_id"]
-        rows_n, flagged_n = db.window_counts(cid, since, until) if since or until else db.counts(cid)
+        rows_n, flagged_n = (db.window_counts(cid, since, until, q_clean)
+                             if (since or until or q_clean) else db.counts(cid))
         total_rows += rows_n
         flagged += flagged_n
         lo, hi = db.ts_range(cid)
@@ -109,10 +114,11 @@ def events(company_id: str, project_id: str, only_flagged: bool, limit: int, off
             firsts.append(lo)
         if hi:
             lasts.append(hi)
-        for k in finding_queries.time_keys(cid, offset + limit, only_flagged, since, until):
+        for k in finding_queries.time_keys(cid, offset + limit, only_flagged, since, until, q=q_clean):
             keyed.append(((0, k[0]) if k[0] is not None else _LAST, i, k[1], k[2] if only_flagged else "", cid))
         if only_flagged:
-            total += finding_queries.list_findings(cid, 1, 0, order="time", since=since, until=until)["total"]
+            total += finding_queries.list_findings(cid, 1, 0, order="time", since=since, until=until,
+                                                   q=q_clean)["total"]
     if not only_flagged:
         total = total_rows
     keyed.sort(key=lambda k: k[:4])
@@ -145,7 +151,9 @@ def events(company_id: str, project_id: str, only_flagged: bool, limit: int, off
         "ts_first": min(firsts) if firsts else None,
         "ts_last": max(lasts) if lasts else None,
         "windowed": bool(since or until),
-        "cases": [_case_ref(m) for m in cases],
+        "q": q_clean or "",
+        "case_id": case_id or "",
+        "cases": [_case_ref(m) for m in all_ready],
     }
 
 

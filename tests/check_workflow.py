@@ -445,7 +445,7 @@ def main() -> int:
         print("Overview: by customer")
         bc = ov["by_customer"]
         check({r["company_id"] for r in bc} >= {W, OTHER}, "every customer has a row")
-        for key in ("cases", "unreviewed", "reviewable", "open_cases"):
+        for key in ("cases", "unreviewed", "reviewable", "open_cases", "failed_cases", "inferred_files"):
             check(sum(r[key] for r in bc) == ov["totals"][key],
                   f"the rows' {key} add up to the page's total ({ov['totals'][key]})")
         for cid in (W, OTHER):

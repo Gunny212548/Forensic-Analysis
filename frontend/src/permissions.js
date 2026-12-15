@@ -6,7 +6,7 @@ import { createContext, useContext } from 'react'
  *  role it needs, never hidden (no hidden state, the keep-UX-simple rule). */
 export const UserContext = createContext(null)
 
-export const ROLE_NAMES = { admin: 'Admin', manager: 'Manager', analyst: 'Analyst' }
+export const ROLE_NAMES = { superadmin: 'Superadmin', admin: 'Admin', manager: 'Manager', analyst: 'Analyst' }
 
 export function useAccess() {
   const user = useContext(UserContext)

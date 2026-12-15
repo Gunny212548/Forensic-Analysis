@@ -39,10 +39,10 @@ running a job - the same single-process assumption as the case locks in
 storage.py. Do not run two workers of the app on one DATA_DIR.
 """
 
+import heapq
 import json
 import logging
 import os
-import queue
 import subprocess
 import sys
 import threading
@@ -64,7 +64,6 @@ class JobActive(RuntimeError):
     """The case already has a job queued or running."""
 
 
-_queue: "queue.Queue[str]" = queue.Queue()
 _queued: set[str] = set()      # case ids waiting or running, so a job is never queued twice
 _running: set[str] = set()     # case ids a worker is executing right now
 _children: dict[str, subprocess.Popen] = {}  # active isolated worker subprocesses
@@ -74,11 +73,17 @@ _runner: Callable[[str, Path, str], None] | None = None
 _stopping = False
 _recovered = False
 
-# Suspects run alone: a plain job needs `not _excl`, a suspect needs nothing else running.
+# Task-ordered priority queue + suspect exclusivity under one Condition:
+# - Suspects run alone (priority 0, _active == 0).
+# - Normal jobs are ordered by (task_created_at, enqueued_at, seq). A newer task never starts
+#   while a strictly older task is still running or queued; multiple files of the SAME oldest
+#   task still run concurrently up to JOB_WORKERS.
 _gate = threading.Condition()
+_pending: list[tuple[int, str, str, int, str, tuple[str, str]]] = []
+_seq = 0
 _active = 0
 _excl = False
-_suspects_waiting = 0
+_running_tasks: dict[str, tuple[str, tuple[str, str]]] = {}  # case_id -> (task_created_at, task_key)
 
 
 def _now() -> str:
@@ -175,6 +180,31 @@ def cancel(case_id: str) -> None:
     _job_path(case_id, create=False).unlink(missing_ok=True)
 
 
+def _task_order(case_id: str, job: dict | None = None) -> tuple[str, str, tuple[str, str]]:
+    """Return (task_created_at, enqueued_at, (company_id, project_id)) for task-first ordering."""
+    manifest = storage.load_manifest(case_id) or {}
+    company_id = str(manifest.get("company_id") or "")
+    project_id = str(manifest.get("project_id") or "")
+    enq = str((job or {}).get("enqueued_at") or manifest.get("created_at") or _now())
+    task_ts = ""
+    if company_id and project_id:
+        proj = storage.load_project(company_id, project_id) or {}
+        task_ts = str(proj.get("created_at") or "")
+    if not task_ts:
+        task_ts = str(manifest.get("created_at") or enq)
+    return task_ts, enq, (company_id, project_id)
+
+
+def _push(case_id: str, job: dict | None = None) -> None:
+    global _seq
+    suspect = bool((job or {}).get("suspect"))
+    task_ts, enq, task_key = _task_order(case_id, job)
+    with _gate:
+        _seq += 1
+        heapq.heappush(_pending, (0 if suspect else 1, task_ts, enq, _seq, case_id, task_key))
+        _gate.notify_all()
+
+
 def submit(case_id: str, path: Path, kind: str) -> None:
     """Record the job, then queue it. Returns at once. Starts the pool if
     nobody has (a submitted job must never sit in a queue nothing reads).
@@ -182,21 +212,23 @@ def submit(case_id: str, path: Path, kind: str) -> None:
     overwritten: that file is the only record of the run in progress."""
     storage.require_owner(case_id)
     _ensure_workers()
+    enq = _now()
+    job = {"case_id": case_id, "state": QUEUED, "path": str(path), "kind": kind,
+           "attempts": 0, "enqueued_at": enq}
     with _guard:
         if case_id in _queued:
             raise JobActive(f"{case_id} already has a job queued or running")
-        _write(case_id, {"case_id": case_id, "state": QUEUED, "path": str(path), "kind": kind,
-                         "attempts": 0, "enqueued_at": _now()})
+        _write(case_id, job)
         _queued.add(case_id)
-    _queue.put(case_id)
+    _push(case_id, job)
 
 
-def _enqueue(case_id: str) -> bool:
+def _enqueue(case_id: str, job: dict | None = None) -> bool:
     with _guard:
         if case_id in _queued:
             return False
         _queued.add(case_id)
-    _queue.put(case_id)
+    _push(case_id, job)
     return True
 
 
@@ -211,48 +243,67 @@ def _ensure_workers(n: int | None = None) -> None:
             _workers.append(t)
 
 
-def _enter(suspect: bool) -> None:
-    global _active, _excl, _suspects_waiting
-    with _gate:
-        if suspect:
-            _suspects_waiting += 1
-            try:
-                _gate.wait_for(lambda: _active == 0)
-            finally:
-                _suspects_waiting -= 1
-            _excl = True
-        else:
-            _gate.wait_for(lambda: not _excl and _suspects_waiting == 0)
-        _active += 1
+def _can_start_top() -> bool:
+    """True when `_pending[0]` may start now (caller holds `_gate`)."""
+    if not _pending:
+        return False
+    if _stopping:
+        return True  # drain cleanly on shutdown
+    prio, task_ts, _enq, _s, _cid, task_key = _pending[0]
+    if prio == 0:  # suspect runs alone
+        return _active == 0
+    if _excl:
+        return False
+    # Older-task-first: do not start a newer task while a strictly older task is still running.
+    for rt_ts, rt_key in _running_tasks.values():
+        if rt_key != task_key and (rt_ts, rt_key) < (task_ts, task_key):
+            return False
+    return True
 
 
-def _leave() -> None:
+def _take() -> tuple[str, bool, str, tuple[str, str]]:
+    """Wait for and claim the next eligible job, atomically updating active/running state."""
     global _active, _excl
     with _gate:
-        _active -= 1
-        _excl = False
+        _gate.wait_for(_can_start_top)
+        prio, task_ts, _enq, _s, case_id, task_key = heapq.heappop(_pending)
+        if _stopping:
+            return case_id, False, task_ts, task_key
+        _active += 1
+        if prio == 0:
+            _excl = True
+        _running_tasks[case_id] = (task_ts, task_key)
+        return case_id, True, task_ts, task_key
+
+
+def _leave(case_id: str) -> None:
+    global _active, _excl
+    with _gate:
+        _active = max(0, _active - 1)
+        _running_tasks.pop(case_id, None)
+        if _active == 0:
+            _excl = False
         _gate.notify_all()
 
 
 def _work() -> None:
     while True:
-        case_id = _queue.get()
+        case_id, claimed, _task_ts, _task_key = _take()
         try:
-            if _stopping:  # shutting down: the job file stays and is recovered next start
+            if not claimed or _stopping:  # shutting down: the job file stays and is recovered next start
                 with _guard:
                     _queued.discard(case_id)
                 continue
-            job = _read(case_id)
-            if job is None or job.get("state", QUEUED) != QUEUED:
-                with _guard:
-                    _queued.discard(case_id)
-                continue
-            if storage.load_manifest(case_id) is None:  # deleted while it waited
-                log.warning("job %s: the case no longer exists, dropping it", case_id)
-                _finish(case_id)
-                continue
-            _enter(bool(job.get("suspect")))
             try:
+                job = _read(case_id)
+                if job is None or job.get("state", QUEUED) != QUEUED:
+                    with _guard:
+                        _queued.discard(case_id)
+                    continue
+                if storage.load_manifest(case_id) is None:  # deleted while it waited
+                    log.warning("job %s: the case no longer exists, dropping it", case_id)
+                    _finish(case_id)
+                    continue
                 with _guard:
                     if _stopping:
                         _queued.discard(case_id)
@@ -268,16 +319,14 @@ def _work() -> None:
                     log.exception("job %s raised", case_id)
                     storage.update_case(case_id, status="failed",
                                         error=f"{type(exc).__name__}: {exc}")
+                _finish(case_id)
             finally:
-                _leave()
-            _finish(case_id)
+                _leave(case_id)
         except Exception:  # noqa: BLE001 - a worker must outlive any single job
             log.exception("worker error on %s", case_id)
             with _guard:
                 _queued.discard(case_id)
                 _running.discard(case_id)
-        finally:
-            _queue.task_done()
 
 
 _WORKER_ENV_ALLOW = (
@@ -406,6 +455,8 @@ def stop(wait_timeout: float = 5.0) -> None:
                 job["stopped_at"] = _now()
                 _write(case_id, job)
         children = list(_children.values())
+    with _gate:
+        _gate.notify_all()
     for proc in children:
         try:
             proc.terminate()
@@ -462,8 +513,9 @@ def stats() -> dict:
 
 def recover() -> dict:
     """Decide what every job file left by a previous process needs (module
-    docstring). Returns what it did."""
+    docstring). Returns what it did, requeuing oldest tasks first across all customers."""
     out = {"requeued": [], "gave_up": [], "settled": [], "interrupted_uploads": [], "orphans": []}
+    ready_to_queue: list[tuple[int, str, str, str, dict]] = []
     for path in _job_files():
         case_id = path.stem
         with _guard:
@@ -514,7 +566,11 @@ def recover() -> dict:
         storage.update_case(case_id, status="queued", progress=None)
         custody.record(case_id, "requeued", "system", attempts=attempts, suspect=was_running,
                        reason="restart while the case was queued or processing")
-        _enqueue(case_id)
+        task_ts, enq, _tkey = _task_order(case_id, job)
+        ready_to_queue.append((0 if was_running else 1, task_ts, enq, case_id, job))
+    ready_to_queue.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    for _prio, _tts, _enq, case_id, job in ready_to_queue:
+        _enqueue(case_id, job)
         out["requeued"].append(case_id)
     return out
 

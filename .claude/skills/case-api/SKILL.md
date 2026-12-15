@@ -24,8 +24,9 @@ GET  /api/auth/google/start | callback       Sign in with Google (gotcha #82), o
                                              without a session, answer with redirects;
 GET  /api/auth/config                        login + config + health are the
                                              only routes open without a session
-GET  /api/upload/check?size=                 FR-2.2 pre-flight: 413/507 before
-                                             a byte is sent (gotcha #25)
+GET  /api/upload/check?size=                 FR-2.2 pre-flight: 413/507 before a byte is sent
+                                             (gotcha #25) + active `default_retention_days` (#107);
+                                             POST `/api/upload` also accepts optional `retention_days`
 GET/POST /api/companies                      customers (FR-2.1 requires one)
 GET  /api/companies/summary                  Customers page: open/closed cases (shown as
                                              Open / Decided),
@@ -37,19 +38,24 @@ GET  /api/companies/{id}/projects            the customer's projects with status
 GET  /api/projects                           every customer's projects in one list,
                                              each naming its customer - the Tasks page
                                              (a project is a "task" on screen, 2026-11-23)
-POST .../projects/{pj}/close | reopen        manager / admin; close only when every
+POST .../projects/{pj}/close | reopen        manager / superadmin; close only when every
                                              case is processed and every suggestion
-                                             decided (gotcha #75)
+                                             decided (gotcha #75); `/close` accepts optional
+                                             `{retention_days, legal_hold, legal_hold_reason}` (#107)
+PUT  .../projects/{pj}/retention             manager / superadmin: set/clear per-task retention
+                                             days (`1..3650` or `null`) and/or `legal_hold` (#107)
 PUT  .../projects/{pj}                       rename (on the project and every case)
 POST .../projects/{pj}/cases {case_id}       move a case into this project
-GET  .../projects/{pj}/deletion, DELETE ...  delete the project with its cases
+GET  .../projects/{pj}/deletion, DELETE ...  delete the project with its cases, reports & copilot log
 GET  .../projects/{pj}/timeline | graph      the investigation across its cases:
                                              confirmed groups in time order; the
                                              cases' graphs and risk joined (P4);
                                              both empty, with `undecided`, while any
                                              suggestion of its cases is not decided
-GET  .../projects/{pj}/flow                  the task page's six steps over every case
-                                             (case_flow.build_task, gotcha #88)
+GET  .../projects/{pj}/flow                  the task page's seven steps over every case
+                                             (case_flow.build_task, gotchas #88, #106:
+                                             cases, timeline, attack-events, attack-timeline,
+                                             attack-path, iocs, report)
 GET  .../projects/{pj}/findings              every suggestion of every case, each with
                                              case_id / case_file; per-case AI review
                                              and review chain (task_views.findings)
@@ -65,6 +71,14 @@ POST .../projects/{pj}/leads/events          a page (<= 200) of a lead's events,
                                              its decision
 GET  .../projects/{pj}/graph/edge?src=&dst=  what happened on one edge of the task's
                                              path, merged over its cases
+GET  .../projects/{pj}/iocs?scope=           SQL-extracted deduplicated task IOCs
+                                             (`scope=confirmed|flagged`, task_iocs.extract,
+                                             gotcha #106): IP, domain, URL, hash (incl.
+                                             Sysmon), account, host + offline intel check
+GET  .../projects/{pj}/iocs/export?format=&scope=&kind=&defang=
+                                             download task IOCs as CSV (formula-safe),
+                                             plain/defanged TXT, or OASIS STIX 2.1 bundle
+                                             (activity_log `ioc_exported`, gotcha #106)
 GET  .../projects/{pj}/report                the report gate, drafts and finals with
                                              their SHA-256 (docs/specs/forensic_report.md)
 POST .../projects/{pj}/report/draft          a Word draft (case:analyze): only when every
@@ -76,8 +90,17 @@ POST .../projects/{pj}/report/final          the analyst's final back (.docx / .
 GET  .../projects/{pj}/report/files/{name}   download a draft or a final
 GET  /api/reports                            every draft and final of every project,
                                              newest first - the Reports menu page
-GET/POST /api/settings/report-skeleton[/{sha}] admin: the Word skeleton drafts are filled
+GET/POST /api/settings/report-skeleton[/{sha}] admin/superadmin: the Word skeleton drafts are filled
                                              into; refused if it links outside the file
+GET/PUT /api/settings/retention              admin/superadmin: global post-close task retention
+                                             policy (default 30d, master `enabled` switch) +
+                                             hash-chained audit (customer/project IDs redacted for
+                                             `admin`, gotcha #107)
+POST /api/settings/retention/sweep           superadmin only: run retention disposal sweep now (#107)
+GET  /api/ai/queue                           `data:read`: live snapshot of LLM priority queue,
+                                             task-ordered triage queue & ingest queue (#107)
+POST .../projects/{pj}/ai/commands[/tag]     `case:analyze`: extract/decode rare commands & optional
+                                             lightweight batch tagger (UI uses deterministic SQL only, #107)
 GET  /api/llm                                admin, the LLM page: profiles (no key, key_set,
                                              health), the active one, in use (null: AI off, + off_reason), log,
                                              `kinds` - the formats (ollama / openai /
@@ -171,9 +194,12 @@ MCP (stdio, read-only)                       app/mcp_server.py - 18 tools over t
                                              same views; every call hash-chain
                                              logged to mcp/access.jsonl (#38);
                                              never assigns FD ids (#51)
-GET  /api/overview[?company_id=[&project_id=]] one customer, one project of it (#75),
-                                             or all; KPIs, detection areas (every suggestion,
-                                             undecided, the case holding most),
+GET  /api/overview[?company_id=[&project_id=|&scope=open|all|auto]]
+                                             one customer, one project of it (#75), or
+                                             task scope (`open`/`all`/`auto`, 400 on
+                                             invalid, #106); KPIs, detection areas
+                                             (every suggestion, undecided, the case
+                                             holding most),
                                              attention, suggestions by first-event
                                              day, top entities (an account with its
                                              computers and source addresses), urgent
@@ -218,11 +244,15 @@ strict CSP, `Permissions-Policy`, and HTTPS HSTS. The page and its bundle stay p
   ends their sessions at once**; what logout cannot do is revoke a copy of
   the cookie taken before it expires - but a password reset does end them (gotcha #47).
   Failed sign-ins are throttled and every sign-in event is audit-logged (gotcha #47).
-- **Roles since IAI-14 (2026-10-22, `docs/specs/IAI-14_rbac.md`):** admin (everything the others may, plus
-  accounts - Q56's "accounts + read only" superseded by the user the same day),
-  manager (case work + customers and projects - create, close / reopen, rename, move a case -,
-  merge, assign, close / reopen findings, delete a case, a project or a customer), analyst (case
-  work, uploading into an existing project). One table,
+- **Roles (separation of duties, NIST SP 800-53 AC-5 / AC-6(2)):** superadmin (full access to
+  everything — all customer data, task/customer management, plus accounts and system settings;
+  only superadmin may manage superadmin accounts), admin (accounts, LLM profiles, report skeletons,
+  enrichment keys and operational metrics ONLY — zero access to customer data;
+  `PERMISSIONS[ADMIN] = {ACCOUNTS}`), manager (case work + customers and projects — create/delete
+  customers, create/rename/move/delete and closes/reopens incident tasks and resolves/reopens
+  findings; merge, assign, delete cases; cannot manage accounts or system settings), analyst
+  (investigation work only: creates tasks under existing customers, uploads evidence into open
+  tasks, reviews findings, follows leads, works own findings up to Contained, drafts reports). One table,
   `authz.PERMISSIONS`; deny by default; a route asks `authz.require`, the UI reads the same table
   through `/api/auth/me` (`frontend/src/permissions.js`) but the server is the gate. Accounts are
   managed on the Users page (admin only, `routers/users.py`), every change hash-chained to

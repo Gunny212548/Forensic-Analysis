@@ -30,11 +30,12 @@ A model that cannot be reached leaves the case ready, with the reason recorded.
 """
 
 import asyncio
+import heapq
 import json
 import logging
-import queue
 import re
 import threading
+import time
 from datetime import datetime, timezone
 
 from ... import config
@@ -324,6 +325,7 @@ def _ground(review: dict, fact_text: str) -> list[str]:
 async def _review_batch(client, batch) -> list[dict]:
     payload = {
         "model": llm.model(), "_schema": _schema(batch),
+        "_priority": llm.PRIORITY_BACKGROUND, "_label": "Background AI review",
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": _prompt(batch)}],
         "response_format": {"type": "json_object"}, "temperature": 0.2,
         "max_tokens": llm.max_tokens(),
@@ -373,25 +375,95 @@ def _accept(r: dict, sid: str, fs: list[str], fpl: list[str]) -> dict:
     return r
 
 
-async def _review_chunk(client, chunk) -> tuple[dict, dict, list[str]]:
+class _Preempted(Exception):
+    """Background triage batch yielded mid-flight to an urgent/interactive analyst request."""
+
+
+async def _wait_for_interactive(should_continue) -> bool:
+    """Pause background triage while any P0/P1 interactive request is active or queued.
+    Returns False if the background review itself was cancelled/stopped."""
+    while llm.interactive_active():
+        if should_continue and not should_continue():
+            return False
+        await asyncio.sleep(0.1)
+    return True
+
+
+async def _await_cancellable(coro, should_continue, *, preempt_for_interactive: bool = False):
+    """Await `coro`, cancelling it promptly if `should_continue()` becomes False or when
+    `preempt_for_interactive` is True and a higher-priority analyst request arrives."""
+    if should_continue is None and not preempt_for_interactive:
+        return await coro
+    task = asyncio.create_task(coro)
+    try:
+        while not task.done():
+            if should_continue is not None and not should_continue():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                raise asyncio.CancelledError("AI review stopped")
+            if preempt_for_interactive and llm.interactive_active():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                raise _Preempted()
+            done_set, _ = await asyncio.wait({task}, timeout=0.05)
+            if done_set:
+                break
+        return task.result()
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        raise
+
+
+async def _review_chunk(client, chunk, should_continue=None) -> tuple[dict, dict, list[str], bool]:
     """One batch, so that every suggestion in it ends with advice or an error (C-D4, Q103): the
     batch, once more if it failed or left some out, then each one left on its own.
-    Returns ({key: advice}, {key: error}, [batch-level error lines])."""
+    Yields/preempts cleanly before and during every LLM call whenever an interactive analyst
+    request arrives so background review never blocks interactive tools.
+    Returns ({key: advice}, {key: error}, [batch-level error lines], stopped)."""
     items, failed, notes = {}, {}, []
     left = list(chunk)
     for attempt in ("batch", "retry", "single"):
         if not left:
             break
+        if should_continue and not should_continue():
+            return items, failed, notes, True
         groups = [left] if attempt != "single" else [[x] for x in left]
         still = []
         for g in groups:
+            if should_continue and not should_continue():
+                return items, failed, notes, True
             batch = [(sid, fs, fpl) for sid, fs, fpl, _ in g]
-            try:
-                reviews = await _review_batch(client, batch)
-                err = None
-            except Exception as exc:  # noqa: BLE001 - recorded, then retried smaller
-                reviews, err = [], f"{type(exc).__name__}: {exc}"[:300]
-                notes.append(f"suggestions {g[0][0]}-{g[-1][0]} ({attempt}): {err}")
+            while True:
+                if not await _wait_for_interactive(should_continue):
+                    return items, failed, notes, True
+                try:
+                    reviews = await _await_cancellable(
+                        _review_batch(client, batch),
+                        should_continue,
+                        preempt_for_interactive=True,
+                    )
+                    err = None
+                    break
+                except _Preempted:
+                    # Interactive request took priority; wait until it finishes and re-run cleanly.
+                    continue
+                except asyncio.CancelledError:
+                    return items, failed, notes, True
+                except Exception as exc:  # noqa: BLE001 - recorded, then retried smaller
+                    reviews, err = [], f"{type(exc).__name__}: {exc}"[:300]
+                    notes.append(f"suggestions {g[0][0]}-{g[-1][0]} ({attempt}): {err}")
+                    break
             by_sid = {r.get("suggestion"): r for r in reviews}
             for sid, fs, fpl, f in g:
                 r = by_sid.get(sid)
@@ -402,11 +474,11 @@ async def _review_chunk(client, chunk) -> tuple[dict, dict, list[str]]:
                     if attempt == "single":
                         failed[f["key"]] = err or "the model's answer left this suggestion out"
         left = still
-    return items, failed, notes
+    return items, failed, notes, False
 
 
 async def _run(case_id: str, findings: list[dict], on_progress=None, done: dict | None = None,
-               on_batch=None) -> dict:
+               on_batch=None, should_continue=None) -> dict:
     """Review every suggestion not in `done` (no cap - the user: every finding is reviewed by
     the AI, C-D1). `on_batch(items, failed, notes)` is called after each batch, so the advice is
     kept and shown as it arrives; `on_progress(reviewed, total, failed)` counts suggestions."""
@@ -425,19 +497,37 @@ async def _run(case_id: str, findings: list[dict], on_progress=None, done: dict 
         con.close()
     failed: dict = {}
     notes: list[str] = []
+    stopped = False
     if on_progress:
         on_progress(len(items), len(findings), 0)
     async with llm._client() as client:
         for start in range(0, len(prepared), config.TRIAGE_BATCH):
-            got, bad, why = await _review_chunk(client, prepared[start:start + config.TRIAGE_BATCH])
+            # Yield between batches whenever an interactive analyst tool (Suspicious commands,
+            # Cluster triage, Peer review, Copilot) is using the model so background review
+            # does not starve interactive actions.
+            while llm.interactive_active():
+                if should_continue and not should_continue():
+                    stopped = True
+                    break
+                await asyncio.sleep(0.25)
+            if stopped or (should_continue and not should_continue()):
+                stopped = True
+                break
+            got, bad, why, chunk_stopped = await _review_chunk(
+                client, prepared[start:start + config.TRIAGE_BATCH], should_continue=should_continue,
+            )
             items.update(got)
             failed.update(bad)
             notes += why
+            if chunk_stopped:
+                stopped = True
+                break
             if on_batch and on_batch(items, failed, notes) is False:
-                break   # the case was re-processed or deleted under the review
+                stopped = True
+                break   # the case was stopped, re-processed or deleted under the review
             if on_progress:
                 on_progress(len(items), len(findings), len(failed))
-    return {"items": items, "failed": failed, "errors": notes}
+    return {"items": items, "failed": failed, "errors": notes, "stopped": stopped}
 
 
 def _write(case_id: str, result: dict) -> None:
@@ -481,23 +571,48 @@ def review_case(case_id: str, findings: list[dict], on_progress=None, again: boo
 
     try:
         llm._preflight()
-        out = asyncio.run(_run(case_id, findings, on_progress, done, on_batch))
-        result = snapshot(out["items"], out["failed"], out["errors"], "done")
+        out = asyncio.run(_run(case_id, findings, on_progress, done, on_batch, should_continue=should_continue))
+        status_out = "stopped" if out.get("stopped") else "done"
+        result = snapshot(out["items"], out["failed"], out["errors"], status_out)
     except Exception as exc:  # noqa: BLE001
         log.warning("case %s: AI review failed", case_id, exc_info=True)
         result = {**snapshot(so_far["items"], so_far["failed"], so_far["notes"], "failed"),
                   "error": f"{type(exc).__name__}: {exc}"[:500]}
     if should_continue is None or should_continue():
         _write(case_id, result)
+    elif result.get("status") == "stopped" and storage.load_manifest(case_id) is not None:
+        # Keep any advice completed before the analyst clicked Stop (never resurrect a deleted case).
+        _write(case_id, result)
     return result
 
 
 # --- in the background (C-D2, Q101): the case is ready after the rules; the review runs on ------
+# Task-ordered priority queue: oldest task (project created_at) always runs before newer tasks,
+# and on restart a case that was already `running` resumes first.
 
-_queue: "queue.Queue[tuple[str | None, str | None]]" = queue.Queue()   # (case_id, run) or (None, None) sentinel
+_q_cond = threading.Condition()
+_q_heap: list[tuple[int, str, str, int, str, str]] = []  # (resume_prio, task_ts, case_ts, seq, case_id, run)
+_q_seq = 0
+_q_in_flight = 0
+_q_active_case: str | None = None
 _worker: threading.Thread | None = None
 _stopping = False
 _guard = threading.Lock()
+_cancel_events: dict[str, threading.Event] = {}
+
+
+def _case_order(case_id: str) -> tuple[str, str]:
+    """Return (task_created_at, case_created_at) so older tasks always get AI review first."""
+    m = storage.load_manifest(case_id) or {}
+    co = str(m.get("company_id") or "")
+    pj = str(m.get("project_id") or "")
+    now = datetime.now(timezone.utc).isoformat()
+    case_ts = str(m.get("created_at") or now)
+    task_ts = ""
+    if co and pj:
+        proj = storage.load_project(co, pj) or {}
+        task_ts = str(proj.get("created_at") or "")
+    return (task_ts or case_ts), case_ts
 
 
 def _set(case_id: str, **fields) -> None:
@@ -510,10 +625,34 @@ def _set(case_id: str, **fields) -> None:
         storage.update_case(case_id, ai_review={**(m.get("ai_review") or {}), **fields})
 
 
-def enqueue(case_id: str, again: bool = False) -> None:
-    """Queue the case's AI review. A fresh review (after processing) starts from nothing - the
-    old advice belonged to the old findings; `again` sends only what has no advice yet."""
-    global _worker, _stopping
+def cancel(case_id: str, actor: str | None = None) -> dict | None:
+    """Stop a queued or running AI review for `case_id`, keeping any advice already written."""
+    with _guard:
+        ev = _cancel_events.get(case_id)
+        if ev is not None:
+            ev.set()
+    with storage._case_lock(case_id):
+        m = storage.load_manifest(case_id)
+        if m is None:
+            return None
+        ar = dict(m.get("ai_review") or {})
+        if ar.get("status") not in ("queued", "running"):
+            return ar
+        ar.update(
+            status="stopped",
+            run=None,
+            reason=f"stopped by {actor}" if actor else "stopped by analyst",
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+        storage.update_case(case_id, ai_review=ar)
+        return ar
+
+
+def enqueue(case_id: str, again: bool = False, *, resuming_running: bool = False) -> None:
+    """Queue the case's AI review in oldest-task-first order. A fresh review (after processing)
+    starts from nothing - the old advice belonged to the old findings; `again` sends only what
+    has no advice yet."""
+    global _worker, _stopping, _q_seq
     if not config.TRIAGE_ENABLED:
         _set(case_id, status="off", reason="AI review is switched off (TRIAGE_ENABLED)")
         return
@@ -526,9 +665,14 @@ def enqueue(case_id: str, again: bool = False) -> None:
     if not again:
         path(case_id).unlink(missing_ok=True)
     _set(case_id, status="queued", run=run, model=llm.model(), error=None, reason=None)
+    task_ts, case_ts = _case_order(case_id)
     with _guard:
         _stopping = False
-        _queue.put((case_id, run))
+        _cancel_events[case_id] = threading.Event()
+        with _q_cond:
+            _q_seq += 1
+            heapq.heappush(_q_heap, (0 if resuming_running else 1, task_ts, case_ts, _q_seq, case_id, run))
+            _q_cond.notify()
         if _worker is None or not _worker.is_alive():
             _worker = threading.Thread(target=_work, name="ai-review", daemon=True)
             _worker.start()
@@ -539,46 +683,60 @@ def stop(timeout: float = 5.0) -> None:
     global _stopping, _worker
     with _guard:
         _stopping = True
+        for ev in _cancel_events.values():
+            ev.set()
         w = _worker
-        if w is not None and w.is_alive():
-            _queue.put((None, None))
+    with _q_cond:
+        _q_cond.notify_all()
     if w is not None and w.is_alive():
         w.join(timeout=timeout)
 
 
 def _work() -> None:
-    # One review at a time: one model on this machine (docs/specs/ai_review_coverage.md C-D5).
+    global _q_in_flight, _q_active_case
+    # One review at a time: ordered oldest-task-first (docs/specs/ai_review_coverage.md C-D5).
     while True:
-        case_id, run = _queue.get()
+        with _q_cond:
+            while not _q_heap and not _stopping:
+                _q_cond.wait(timeout=0.5)
+            if _stopping:
+                return
+            _prio, _tts, _cts, _seq, case_id, run = heapq.heappop(_q_heap)
+            _q_in_flight += 1
+            _q_active_case = case_id
         try:
-            if case_id is None or _stopping:
-                if case_id is None:
-                    return
-                continue
             _review_queued(case_id, run)
         except Exception:  # noqa: BLE001 - the worker outlives any one case
             log.exception("AI review of %s failed", case_id)
             if case_id:
                 _set(case_id, status="failed", error="the review stopped on an internal error")
         finally:
-            _queue.task_done()
+            with _q_cond:
+                _q_in_flight = max(0, _q_in_flight - 1)
+                _q_active_case = None
+                _q_cond.notify_all()
 
 
 def _review_queued(case_id: str, run: str) -> None:
     from ..case import case_views  # imported here: case_views imports this module
 
+    with _guard:
+        cancel_ev = _cancel_events.get(case_id)
+
     def current() -> bool:
-        if _stopping:
+        if _stopping or (cancel_ev is not None and cancel_ev.is_set()):
             return False
         m = storage.load_manifest(case_id)
         return bool(m) and m.get("status") == "ready" and (m.get("ai_review") or {}).get("run") == run
 
     if not current():
-        return  # deleted, re-processed or queued again since
+        return  # deleted, stopped, re-processed or queued again since
     manifest = storage.load_manifest(case_id)
     findings = case_views.findings_view(case_id, manifest, assign_ids=False)
     again = bool(load(case_id).get("items"))
-    _set(case_id, status="running", total=len(findings), done=0, failed=0, started_at=datetime.now(timezone.utc).isoformat())
+    existing_done = len(load(case_id).get("items") or {}) if again else 0
+    _set(case_id, status="running", total=len(findings), done=existing_done, failed=0,
+         started_at=datetime.now(timezone.utc).isoformat())
 
     def progress(done, total, failed):
         if current():
@@ -589,12 +747,16 @@ def _review_queued(case_id: str, run: str) -> None:
         _set(case_id, status="done" if result.get("status") == "done" else "failed",
              done=result.get("reviewed", 0), total=len(findings), failed=len(result.get("failed") or {}),
              error=result.get("error"), finished_at=datetime.now(timezone.utc).isoformat())
+    elif result.get("status") == "stopped" and storage.load_manifest(case_id) is not None:
+        _set(case_id, done=result.get("reviewed", 0), total=len(findings),
+             failed=len(result.get("failed") or {}))
 
 
 def resume() -> list[str]:
     """At startup: every case whose review was queued or running when the process stopped is
-    queued again, sending only what has no advice yet."""
-    out = []
+    queued again, ordered by (was_running first, oldest task first, oldest case first) across
+    all customers - never alphabetically by company_id."""
+    found: list[tuple[int, str, str, str, bool]] = []
     root = storage.customers_dir()
     for store in (sorted(root.iterdir()) if root.is_dir() else []):
         for mp in sorted((store / "cases").glob("case-*.json")):
@@ -602,31 +764,51 @@ def resume() -> list[str]:
                 m = json.loads(mp.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if m.get("status") == "ready" and (m.get("ai_review") or {}).get("status") in ("queued", "running"):
-                enqueue(m["case_id"], again=True)
-                out.append(m["case_id"])
+            st = (m.get("ai_review") or {}).get("status")
+            if m.get("status") == "ready" and st in ("queued", "running"):
+                cid = m["case_id"]
+                task_ts, case_ts = _case_order(cid)
+                found.append((0 if st == "running" else 1, task_ts, case_ts, cid, st == "running"))
+    found.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    out = []
+    for _prio, _tts, _cts, cid, was_running in found:
+        enqueue(cid, again=True, resuming_running=was_running)
+        out.append(cid)
     return out
 
 
+def queue_status() -> dict:
+    """Snapshot of the background AI review queue (running case + queued count)."""
+    with _q_cond:
+        queued_cases = [cid for _p, _tts, _cts, _seq, cid, _run in sorted(_q_heap)]
+        active = _q_active_case
+    return {"running_case": active, "queued": len(queued_cases), "queued_cases": queued_cases}
+
+
 def wait_idle(timeout: float = 60.0) -> bool:
-    """Block until the queue is empty (tests)."""
-    import time
+    """Block until the queue is empty and no review is running (tests)."""
     end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if _queue.unfinished_tasks == 0:
-            return True
-        time.sleep(0.05)
-    return False
+    with _q_cond:
+        while _q_heap or _q_in_flight > 0:
+            rem = end - time.monotonic()
+            if rem <= 0:
+                return False
+            _q_cond.wait(timeout=min(0.05, rem))
+        return True
 
 
 def state_of(case_id: str, manifest: dict, key: str, items: dict, failed: dict) -> str:
-    """'done', 'pending' or 'failed' for one suggestion - what its page says when there is no advice."""
+    """'done', 'pending', 'stopped', 'off' or 'failed' for one suggestion - what its page says when there is no advice."""
     if key in items:
         return "done"
     if key in failed:
         return "failed"
     status = (manifest.get("ai_review") or {}).get("status")
-    return "pending" if status in ("queued", "running") else ("off" if status == "off" else "failed")
+    if status in ("queued", "running"):
+        return "pending"
+    if status in ("off", "stopped"):
+        return status
+    return "failed"
 
 
 def explanation_of(case_id: str, key: str) -> dict | None:

@@ -152,3 +152,10 @@ OLLAMA_SEED = int(os.environ.get("OLLAMA_SEED", "42"))
 TRIAGE_ENABLED = os.environ.get("TRIAGE_ENABLED", "1").strip().lower() not in ("0", "false", "no", "")
 # Suggestions per model call (docs/specs/ai_review_coverage.md C-D5: measured, see gotcha #71).
 TRIAGE_BATCH = max(1, int(os.environ.get("TRIAGE_BATCH", "5")))
+
+# Post-close task data retention policy (services/case/retention.py).
+# Default is 30 days after Close Task; configurable in Settings (admin/superadmin)
+# and per-task override / Legal Hold (manager/superadmin).
+RETENTION_ENABLED = os.environ.get("RETENTION_ENABLED", "1").strip().lower() not in ("0", "false", "no", "")
+RETENTION_DEFAULT_DAYS = max(1, min(3650, int(os.environ.get("RETENTION_DEFAULT_DAYS", "30"))))
+RETENTION_SWEEP_INTERVAL_SECONDS = max(60, int(os.environ.get("RETENTION_SWEEP_INTERVAL_SECONDS", "3600")))

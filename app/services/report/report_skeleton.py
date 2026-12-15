@@ -71,7 +71,7 @@ TAGS: dict[str, str] = {
                 "e.sha256_short, e.read_as, e.rows_read, e.rows_not_read, e.verified, e.received, e.received_by",
     "standards": "rows: s.name, s.used_for",
     "tools": "rows: t.name, t.value - the reproducibility record",
-    "attack_timeline": "rows: s.ref, s.time, s.tactic, s.finding, s.src, s.dst, s.account, s.events",
+    "attack_timeline": "rows: s.ref, s.time, s.tactic, s.finding, s.src, s.log_source, s.account, s.events",
     "attack_path_image": "the attack path picture",
     "edges": "rows: x.src, x.dst, x.technique, x.accounts, x.events",
     "confirmed": "rows: f.ref, f.fd, f.rule, f.level, f.entity, f.first, f.last, f.events, f.admiralty, f.note",
@@ -145,7 +145,7 @@ def sample_context(template) -> dict:
     row = {k: "x" for k in ("date_be", "editor", "version", "details", "name", "position", "product",
                             "first", "last", "silent_days", "size", "sha256", "sha256_short", "read_as",
                             "rows_read", "rows_not_read", "verified", "received", "received_by",
-                            "used_for", "value", "ref", "time", "tactic", "finding", "src", "dst",
+                            "used_for", "value", "ref", "time", "tactic", "finding", "src", "log_source", "dst",
                             "account", "events", "technique", "accounts", "fd", "rule", "level",
                             "entity", "admiralty", "note", "reason", "id", "title", "source",
                             "techniques", "actor", "decision")}

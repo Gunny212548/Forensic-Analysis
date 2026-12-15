@@ -26,9 +26,14 @@ export function RiskTables({ risk }) {
   if (!blocks.length) return null
   return (
     <div className="risk-wrap">
-      {blocks.map(([key, label]) => (
+      {blocks.map(([key, label]) => {
+        const list = risk[key] || []
+        return (
         <div className="risk-block" key={key}>
-          <div className="risk-role">{label}</div>
+          <div className="risk-role">
+            {label}
+            {list.length > 6 && <span className="muted"> · top 6 of {list.length}</span>}
+          </div>
           <table className="risk-table">
             <tbody>
               <tr>
@@ -37,7 +42,7 @@ export function RiskTables({ risk }) {
                 <th>findings</th>
                 <th>rules</th>
               </tr>
-              {risk[key].slice(0, 6).map((i) => (
+              {list.slice(0, 6).map((i) => (
                 <tr key={i.entity}>
                   <td className="risk-entity">
                     {i.entity}
@@ -58,7 +63,8 @@ export function RiskTables({ risk }) {
             </tbody>
           </table>
         </div>
-      ))}
+        )
+      })}
     </div>
   )
 }

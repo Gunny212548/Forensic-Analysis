@@ -15,7 +15,7 @@ from ..detection.rule_meta import RULE_META
 from ..detection.rules import RULE_LABELS, RULE_LEVEL, family_sql
 from ..detection.severity import PATTERNS, level_of
 from ..store import storage
-from ..store.db import TZ_MARKER_PATTERN, _fmt_ts, connect, db_path, entity_sql, finding_key, time_window
+from ..store.db import TZ_MARKER_PATTERN, _fmt_ts, connect, db_path, entity_sql, event_filter, finding_key
 
 
 def _escalation_map(con: duckdb.DuckDBPyConnection) -> dict[tuple, list[tuple[str, list[str]]]]:
@@ -106,7 +106,7 @@ FINDING_COLS = ["row_id", "ts", "ts_raw", "srcip", "dstip", "username", "hostnam
 
 
 def list_findings(case_id: str, limit: int, offset: int, order: str = "severity",
-                  since=None, until=None) -> dict:
+                  since=None, until=None, q: str | None = None) -> dict:
     """One page of rule matches - one line per event a rule matched, so an event two
     rules matched is two lines (gotcha #6) - and how many lines there are in all.
     {"total": n, "rows": [...]}. The total counts lines, not distinct events: paging
@@ -114,12 +114,12 @@ def list_findings(case_id: str, limit: int, offset: int, order: str = "severity"
     two matches. `order` "time" is the Timeline step (event time); "severity" the
     most severe first. The rule id breaks the last tie, so a page boundary never
     moves between two requests (gotcha #37's total-order rule). `since` / `until`:
-    the event-time window (time_window)."""
+    the event-time window (time_window); `q`: optional case-insensitive search."""
     if not db_path(case_id).exists():
         return {"total": 0, "rows": []}
     sort = ("r.ts NULLS LAST, r.row_id, f.rid" if order == "time"
             else "f.lvl DESC, r.ts NULLS LAST, r.row_id, f.rid")
-    cond, params = time_window(since, until, "r.ts")
+    cond, params = event_filter(since, until, q, alias="r", include_finding=True)
     con = connect(case_id, read_only=True)
     try:
         total = con.execute("SELECT count(*) FROM findings f JOIN raw_events r USING (row_id) "
@@ -174,14 +174,15 @@ def finding_rows(case_id: str, key: str, limit: int, offset: int = 0) -> dict:
 
 # A Windows event with no type of ours: its raw text starts "<id> <provider>:"
 # (winevent.timeline_row), and the table names it so instead of leaving it blank.
-def time_keys(case_id: str, limit: int, flagged: bool = False, since=None, until=None) -> list[tuple]:
+def time_keys(case_id: str, limit: int, flagged: bool = False, since=None, until=None,
+              q: str | None = None) -> list[tuple]:
     """The first `limit` events (or rule-match lines, `flagged`) of the case in time order,
     as sort keys only: (ts, row_id) or (ts, row_id, rid). A task's Timeline merges these
     across its cases and then reads the rows of one page (task_views.events) - the full
     rows of every event before the page would cost the layer C facts of each."""
     if not db_path(case_id).exists():
         return []
-    cond, params = time_window(since, until, "r.ts")
+    cond, params = event_filter(since, until, q, alias="r", include_finding=flagged)
     sql = ("SELECT r.ts, r.row_id, f.rid FROM findings f JOIN raw_events r USING (row_id) "
            f"WHERE {cond} ORDER BY r.ts NULLS LAST, r.row_id, f.rid LIMIT ?" if flagged
            else f"SELECT r.ts, r.row_id FROM raw_events r WHERE {cond} ORDER BY r.ts NULLS LAST, r.row_id LIMIT ?")
@@ -341,7 +342,9 @@ def collapsed_findings(case_id: str) -> list[dict]:
                        max(r.ts)             AS ts_max,
                        min(coalesce(r.ts_raw, '')) AS ts_raw_first,
                        min(r.row_id)         AS sample_row_id,
-                       arg_min(r.raw, r.row_id)      AS raw
+                       arg_min(r.raw, r.row_id)      AS raw,
+                       list(DISTINCT r.hostname ORDER BY r.hostname)
+                         FILTER (WHERE r.hostname IS NOT NULL AND trim(r.hostname) <> '') AS hostnames
                 FROM findings f
                 JOIN raw_events r USING (row_id)
                 GROUP BY f.rid, {src}, {user}
@@ -369,12 +372,13 @@ def collapsed_findings(case_id: str) -> list[dict]:
 
     cols = ["rid", "srcip", "username", "lvl", "descr", "mitre", "cnt",
             "ts_parsed", "ts_min", "ts_max", "ts_raw_first", "sample_row_id",
-            "raw", "entity_rules", "entity_families"]
+            "raw", "hostnames", "entity_rules", "entity_families"]
     declared = _declared_spans(case_id)
     out = []
     for r in rows:
         row = dict(zip(cols, r))
         row["mitre"] = list(row["mitre"] or [])
+        row["hostnames"] = [h for h in (row["hostnames"] or []) if h]
         # Fall back to the source text only when nothing parsed, so a row the
         # decoder could not read still shows the analyst something.
         row["ts_first"] = _fmt_ts(row["ts_min"]) or row["ts_raw_first"]

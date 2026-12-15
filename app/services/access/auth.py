@@ -538,7 +538,17 @@ def _check_role(role: str) -> None:
 
 
 def _admins_left(users: dict) -> int:
-    return sum(1 for u in users.values() if u.get("role") == authz.ADMIN and not u.get("disabled"))
+    return sum(
+        1 for u in users.values()
+        if u.get("role") in (authz.SUPERADMIN, authz.ADMIN) and not u.get("disabled")
+    )
+
+
+def _superadmins_left(users: dict) -> int:
+    return sum(
+        1 for u in users.values()
+        if u.get("role") == authz.SUPERADMIN and not u.get("disabled")
+    )
 
 
 def create_account(actor: str, email: str, name: str, role: str, password: str) -> dict:
@@ -587,7 +597,10 @@ def update_account(actor: str, email: str, *, name: str | None = None, role: str
         if email == actor and ({"role", "disabled"} & set(changes)):
             raise AccountError("you cannot change your own role or disable yourself - ask another administrator")
         after = {**user, **{k: v[1] for k, v in changes.items()}}
-        if user.get("role") == authz.ADMIN and _admins_left({**users, email: after}) == 0:
+        updated_map = {**users, email: after}
+        if user.get("role") == authz.SUPERADMIN and _superadmins_left(updated_map) == 0:
+            raise AccountError("this is the last enabled superadmin")
+        if user.get("role") in (authz.SUPERADMIN, authz.ADMIN) and _admins_left(updated_map) == 0:
             raise AccountError("this is the last enabled administrator")
         if {"role", "disabled"} & set(changes):
             after["token_version"] = int(user.get("token_version") or 0) + 1
@@ -693,7 +706,9 @@ def remove_account(actor: str, email: str) -> None:
         if email == actor:
             raise AccountError("you cannot remove your own account - ask another administrator")
         rest = {k: v for k, v in users.items() if k != email}
-        if user.get("role") == authz.ADMIN and _admins_left(rest) == 0:
+        if user.get("role") == authz.SUPERADMIN and _superadmins_left(rest) == 0:
+            raise AccountError("this is the last enabled superadmin")
+        if user.get("role") in (authz.SUPERADMIN, authz.ADMIN) and _admins_left(rest) == 0:
             raise AccountError("this is the last enabled administrator")
         _audit_account(actor, "account_removed", email, role=user.get("role"))
         save_users(rest)

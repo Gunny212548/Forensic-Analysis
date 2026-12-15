@@ -275,13 +275,18 @@ def main() -> int:
             f"strict CSP + HSTS on HTTPS active (csp={csp[:60]}...)",
         )
 
-        # Sign in and verify traceback is stripped from GET /api/cases/{id}
+        # Sign in as admin (cannot see customer cases) and manager (sees case with traceback stripped)
+        auth.create_account("system", "secmgr@test.local", "Sec Manager", "manager", "StrongPass!123456")
         r_login = client.post("/api/auth/login", json={"email": "secadmin@test.local", "password": "StrongPass!123456"})
         check(r_login.status_code == 200, f"admin signed in ({r_login.status_code})")
         co = storage.create_company("Sec Corp")
         cid = storage.create_case("bad.log", "log", 10, company_id=co["company_id"], company_name=co["name"])["case_id"]
         storage.update_case(cid, status="failed", error="parse error", traceback="Traceback (most recent call last): ...")
-        r_case = client.get(f"/api/cases/{cid}")
+        check(client.get(f"/api/cases/{cid}").status_code == 403,
+              "admin is forbidden from GET /api/cases/{id} (separation of duties)")
+        mgr_client = TestClient(app, client=("127.0.0.1", 50001))
+        mgr_client.post("/api/auth/login", json={"email": "secmgr@test.local", "password": "StrongPass!123456"})
+        r_case = mgr_client.get(f"/api/cases/{cid}")
         check(r_case.status_code == 200 and "traceback" not in r_case.json(),
               "GET /api/cases/{id} strips internal traceback from API response")
         # Signed-in user can still access /openapi.json

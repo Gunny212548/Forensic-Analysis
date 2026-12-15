@@ -15,22 +15,28 @@ const PAGE = 20
  *  says in words where the walk began. A lead is decided as a whole only when it falls on one day
  *  and every one of its events came back; otherwise event by event, since its pair may also be
  *  ordinary work (a CI job on the attacker's path). */
-export default function FollowPanel({ task, start, label, onClose, onChanged }) {
+export default function FollowPanel({ task, start, label, closedReason = '', onClose, onChanged }) {
   const [query, setQuery] = useState(start)
   const [from, setFrom] = useState(label)
+  // In-panel walk history so the analyst can step back without restarting; cleared on close.
+  const [history, setHistory] = useState([])
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [open, setOpen] = useState('') // the lead whose events are listed
   const [busy, setBusy] = useState('')
   const [saveError, setSaveError] = useState('')
+  const [startStatus, setStartStatus] = useState('')
   const [version, setVersion] = useState(0) // bumped after a decision, so an open event page reloads
   const { can, why } = useAccess()
   const mayReview = can('finding:review')
+  const canAct = mayReview && !closedReason
+  const lockTitle = closedReason || why('finding:review') || undefined
 
   useEffect(() => {
     let alive = true
     setData(null)
     setError('')
+    setSaveError('')
     setOpen('')
     getLeads(task.company_id, task.project_id, query)
       .then((d) => alive && setData(d))
@@ -39,6 +45,23 @@ export default function FollowPanel({ task, start, label, onClose, onChanged }) 
       alive = false
     }
   }, [task.company_id, task.project_id, query])
+
+  useEffect(() => {
+    if (query.side !== 'all' || !query.start?.events?.length) {
+      setStartStatus('')
+      return undefined
+    }
+    let alive = true
+    Promise.resolve(getLeadEvents(task.company_id, task.project_id, query.start.events))
+      .then((d) => {
+        if (!alive || !d?.events?.length) return
+        setStartStatus(d.events[0]?.status || '')
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [task.company_id, task.project_id, query, version])
 
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
@@ -54,6 +77,9 @@ export default function FollowPanel({ task, start, label, onClose, onChanged }) 
     const origin = { followed: from, direction: query.direction, link: LINK[lead.kind], lead: `${lead.from} -> ${lead.to}` }
     try {
       for (const [cid, rows] of Object.entries(byCase)) await postEventReview(cid, rows, action, origin)
+      if (id === 'start') {
+        setStartStatus(action === 'attack' ? 'Attack event' : action === 'unrelated' ? 'Not related' : '')
+      }
       onChanged?.()
       setData(await getLeads(task.company_id, task.project_id, query))
       setVersion((v) => v + 1)
@@ -68,8 +94,17 @@ export default function FollowPanel({ task, start, label, onClose, onChanged }) 
   // pair may also be ordinary work (the CI job on the attacker's path).
   function follow(lead, direction) {
     const marked = lead.events.filter((e) => e.status === 'Attack event')
+    setHistory((prev) => [...prev, { query, from }])
     setFrom(`${LINK[lead.kind]} ${lead.from} -> ${lead.to}`)
     setQuery({ start: { events: marked.map(({ case_id, row_id }) => ({ case_id, row_id })) }, direction, side: 'peer' })
+  }
+
+  function stepBack() {
+    if (!history.length) return
+    const prev = history[history.length - 1]
+    setHistory((h) => h.slice(0, -1))
+    setQuery(prev.query)
+    setFrom(prev.from)
   }
 
   const s = data?.start
@@ -79,9 +114,21 @@ export default function FollowPanel({ task, start, label, onClose, onChanged }) 
       <aside className="up-sheet ev-sheet" role="dialog" aria-modal="true" aria-labelledby="fl-title">
         <header className="up-head">
           <div>
-            <div className="ui-kicker">Follow</div>
+            <div className="fl-kicker-row">
+              <div className="ui-kicker">Follow{history.length > 0 ? ` · Step ${history.length + 1}` : ''}</div>
+              {history.length > 0 && (
+                <button type="button" className="rv-btn fl-back" onClick={stepBack}>
+                  ← Back
+                </button>
+              )}
+            </div>
             <h2 id="fl-title" className="ev-title">{TITLE[query.direction]}</h2>
             <div className="cell-sub">From {from}</div>
+            {history.length > 0 && (
+              <div className="cell-sub fl-trail">
+                Trail: {[...history.map((h) => h.from), from].join(' › ')}
+              </div>
+            )}
             {s && (
               <div className="cell-sub">
                 {[...s.hosts, ...s.addresses.filter((a) => !s.hosts.includes(a))].join(', ') || '—'}
@@ -93,16 +140,18 @@ export default function FollowPanel({ task, start, label, onClose, onChanged }) 
           <button type="button" className="up-close" aria-label="Close" onClick={onClose}>×</button>
         </header>
         <div className="up-body">
+          {closedReason && <div className="map-note">{closedReason}</div>}
           {/* Started from a Timeline row: that event itself can be decided here, so any event of the
               evidence can join the attack, whether or not a lead reaches it (AT-Q2). */}
           {query.side === 'all' && query.start.events && (
-            <div className="rv-actions" title={why('finding:review') || undefined}>
+            <div className="rv-actions" title={lockTitle}>
               <span className="cell-sub">This event:</span>
-              <button className="rv-btn rv-accept" disabled={!!busy || !mayReview}
+              <span className="rv-status">{startStatus || 'Not marked'}</span>
+              <button className="rv-btn rv-accept" disabled={!!busy || !canAct || startStatus === 'Attack event'}
                       onClick={() => mark('start', query.start.events, 'attack', { kind: 'row', from, to: '' })}>
-                Attack event
+                {busy === 'start' ? 'Saving...' : 'Attack event'}
               </button>
-              <button className="rv-btn" disabled={!!busy || !mayReview}
+              <button className="rv-btn" disabled={!!busy || !canAct || !startStatus}
                       onClick={() => mark('start', query.start.events, 'unreview', { kind: 'row', from, to: '' })}>
                 Undo
               </button>
@@ -149,14 +198,14 @@ export default function FollowPanel({ task, start, label, onClose, onChanged }) 
                     {lead.decided.unrelated > 0 && `${fmtNum(lead.decided.unrelated)} not related`}
                   </div>
                 )}
-                <div className="rv-actions" title={why('finding:review') || undefined}>
+                <div className="rv-actions" title={lockTitle}>
                   {oneDay && whole ? (
                     <>
-                      <button className="rv-btn rv-accept" disabled={!!busy || !mayReview}
+                      <button className="rv-btn rv-accept" disabled={!!busy || !canAct}
                               onClick={() => mark(id, lead.events, 'attack', lead)}>
                         Attack event
                       </button>
-                      <button className="rv-btn" disabled={!!busy || !mayReview}
+                      <button className="rv-btn" disabled={!!busy || !canAct}
                               onClick={() => mark(id, lead.events, 'unrelated', lead)}>
                         Not related
                       </button>
@@ -177,7 +226,7 @@ export default function FollowPanel({ task, start, label, onClose, onChanged }) 
                   )}
                 </div>
                 {shown && (
-                  <LeadEvents task={task} lead={lead} version={version} busy={!!busy} mayReview={mayReview}
+                  <LeadEvents task={task} lead={lead} version={version} busy={!!busy} canAct={canAct} lockTitle={lockTitle}
                               onMark={(e, action) => mark(`${id}#${e.case_id}#${e.row_id}`, [e], action, lead)} />
                 )}
               </div>
@@ -190,7 +239,7 @@ export default function FollowPanel({ task, start, label, onClose, onChanged }) 
 }
 
 /** A lead's events a page at a time (the server describes each page), each with its decision. */
-function LeadEvents({ task, lead, version, busy, mayReview, onMark }) {
+function LeadEvents({ task, lead, version, busy, canAct, lockTitle, onMark }) {
   const [page, setPage] = useState(0)
   const [rows, setRows] = useState(null)
   const [error, setError] = useState('')
@@ -210,38 +259,42 @@ function LeadEvents({ task, lead, version, busy, mayReview, onMark }) {
   if (!rows) return <Empty>Loading...</Empty>
   return (
     <>
-      <table className="events-table fl-events">
-        <thead>
-          <tr>
-            <th>time</th>
-            <th>file</th>
-            <th>event</th>
-            <th />
-            <th>raw message</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((e) => (
-            <tr key={`${e.case_id}#${e.row_id}`}>
-              <td className="mono">{e.ts}</td>
-              <td className="mono">{e.case_file || e.case_id}</td>
-              <td>{e.event || ''}{e.status ? <div className="cell-sub">{e.status}</div> : null}</td>
-              <td className="fl-row-actions">
-                <button className="rv-btn rv-accept" disabled={busy || !mayReview}
-                        onClick={() => onMark(e, e.status === 'Attack event' ? 'unreview' : 'attack')}>
-                  {e.status === 'Attack event' ? 'Undo' : 'Attack'}
-                </button>
-                {e.status !== 'Not related' && (
-                  <button className="rv-btn" disabled={busy || !mayReview} onClick={() => onMark(e, 'unrelated')}>
-                    Not related
-                  </button>
-                )}
-              </td>
-              <td className="raw-cell fl-raw" title={e.raw}>{e.raw}</td>
+      <div className="table-scroll fl-events-wrap">
+        <table className="events-table fl-events">
+          <thead>
+            <tr>
+              <th>time</th>
+              <th>file</th>
+              <th>event</th>
+              <th />
+              <th>raw message</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((e) => (
+              <tr key={`${e.case_id}#${e.row_id}`}>
+                <td className="mono">{e.ts}</td>
+                <td className="mono fl-file">{e.case_file || e.case_id}</td>
+                <td className="fl-ev">{e.event || ''}{e.status ? <div className="cell-sub">{e.status}</div> : null}</td>
+                <td className="fl-row-actions" title={lockTitle}>
+                  <button className="rv-btn rv-accept" disabled={busy || !canAct}
+                          onClick={() => onMark(e, e.status === 'Attack event' ? 'unreview' : 'attack')}>
+                    {e.status === 'Attack event' ? 'Undo' : 'Attack'}
+                  </button>
+                  {e.status !== 'Not related' && (
+                    <button className="rv-btn" disabled={busy || !canAct} onClick={() => onMark(e, 'unrelated')}>
+                      Not related
+                    </button>
+                  )}
+                </td>
+                <td className="raw-cell fl-raw" title={e.raw}>
+                  <div className="fl-raw-text">{e.raw}</div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div className="fl-pager">
         {pages > 1 && (
           <>

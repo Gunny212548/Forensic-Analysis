@@ -87,7 +87,7 @@ def skeleton_download(sha256: str, request: Request):
 @router.get("/api/reports")
 def reports_all(request: Request):
     """The Reports page: every draft and final of every project, newest first (`data:read`)."""
-    user = request.state.user
+    user = _require(request, authz.READ)
     return {"files": [f for f in report.all_files() if authz.can(user, authz.READ, f.get("company_id"))]}
 
 

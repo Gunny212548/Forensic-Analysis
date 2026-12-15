@@ -12,7 +12,7 @@ import duckdb
 
 from ..detection.rules import DENY_VERDICTS
 from ..ingest import winevent
-from ..store.db import _fmt_ts, connect, db_path, time_window
+from ..store.db import _fmt_ts, connect, db_path, event_filter
 
 
 # Layer A (docs/specs/rules_review.md, D12): what an event is, named from the
@@ -52,12 +52,12 @@ _EXT_EVENT_COLS = ["bytes_recv", "domain", "url", "http_method", "http_status", 
 
 
 def list_raw(case_id: str, limit: int, offset: int, order: str = "row",
-             since=None, until=None) -> list[dict]:
+             since=None, until=None, q: str | None = None) -> list[dict]:
     """One page of events, each with its event type (`event`, layer A) and its
-    layer C facts (`context`); inside an event-time window when one is given."""
+    layer C facts (`context`); inside an event-time window and/or search filter."""
     if not db_path(case_id).exists():
         return []
-    cond, params = time_window(since, until)
+    cond, params = event_filter(since, until, q)
     con = connect(case_id, read_only=True)
     try:
         return _events(con, cond, params, order, limit, offset)

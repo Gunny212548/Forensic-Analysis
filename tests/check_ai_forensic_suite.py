@@ -83,7 +83,7 @@ n2 = command_analyzer.normalize_command(r"C:\Users\bob\AppData\tmp.exe {aaaaaaaa
 check("normalize_command collapses volatile user/GUID/hex tokens", n1 == n2)
 
 # --------------------------------------------------------------------------- 2. Build realistic multi-customer corpus
-auth.create_account("setup", "analyst@aif.test", "Analyst", "admin", "correct horse battery")
+auth.create_account("setup", "analyst@aif.test", "Analyst", "manager", "correct horse battery")
 co_a = storage.create_company("Alpha Corp")["company_id"]
 co_b = storage.create_company("Beta Corp")["company_id"]
 
@@ -508,6 +508,31 @@ with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
     r_dr = c.post(f"/api/cases/{cid_cust}/parser/draft", json={"use_llm": False})
     check("POST /cases/{id}/parser/draft -> 200 with deterministic fallback",
           r_dr.status_code == 200 and r_dr.json()["dry_run"]["parsed_rows"] == 6)
+    r_q = c.get("/api/ai/queue")
+    check("GET /api/ai/queue -> 200 with llm, triage, ingest snapshots",
+          r_q.status_code == 200 and all(k in r_q.json() for k in ("llm", "triage", "ingest")))
+    r_tag_bad = c.post(f"/api/companies/{co_a}/projects/{PJ}/ai/commands/tag", json={"commands": []})
+    check("POST .../ai/commands/tag rejects empty list -> 400", r_tag_bad.status_code == 400)
+    try:
+        def _fake_tag_llm(system, user, schema, max_tokens=1600):
+            return {"items": [{
+                "template_id": "C1",
+                "intent_summary": "Runs whoami discovery",
+                "behaviour_tags": ["discovery"],
+                "mitre_candidates": ["T1033"],
+                "risk_note": "Reconnaissance",
+            }]}, {"status": "ok", "model": "fake-32b", "provider": "ollama"}
+        json_call.call_json = _fake_tag_llm
+        r_tag_ok = c.post(f"/api/companies/{co_a}/projects/{PJ}/ai/commands/tag", json={
+            "commands": [{"template_id": "C1", "image": "whoami.exe", "sample_command": "whoami /all",
+                          "hosts": ["WS01"], "accounts": ["alice"], "total_count": 1, "day_count": 1, "has_finding": False}],
+        })
+        body_tag = r_tag_ok.json()
+        check("POST .../ai/commands/tag -> 200 tags batch without DuckDB re-scan",
+              r_tag_ok.status_code == 200 and body_tag["tags"]["C1"]["behaviour_tags"] == ["discovery"]
+              and body_tag["tags"]["C1"]["mitre_candidates"] == ["T1033"])
+    finally:
+        json_call.call_json = orig_call
     r_bad = c.post(f"/api/cases/{cid_cust}/parser/apply",
                    json={"profile": {"name": "Bad", "kind": "regex", "regex": r"(?P<action>(a+)+)b"}})
     check("POST /cases/{id}/parser/apply rejects ReDoS regex -> 400", r_bad.status_code == 400)

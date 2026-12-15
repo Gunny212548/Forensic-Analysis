@@ -7,7 +7,7 @@ import { Empty } from './common.jsx'
  *  (docs/specs/behaviour_profiles.md): what it did, how fast and how widely,
  *  ranked against the others of its kind in the same evidence. Facts, not a
  *  verdict - nothing here is a finding. */
-export default function ProfilePanel({ caseId, kind, value, onClose }) {
+export default function ProfilePanel({ caseId, caseFile = '', kind, value, onClose }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -28,7 +28,8 @@ export default function ProfilePanel({ caseId, kind, value, onClose }) {
         <strong className="mono">{value}</strong>
         <span className="muted">
           {' '}
-          · {kind === 'account' ? 'account' : 'address'} behaviour profile - facts counted from this evidence, not a
+          · {kind === 'account' ? 'account' : 'address'} behaviour profile
+          {caseFile ? <> in <span className="mono">{caseFile}</span></> : ''} - facts counted from this evidence, not a
           verdict
         </span>
         <button className="secondary profile-close" onClick={onClose}>

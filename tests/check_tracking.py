@@ -127,7 +127,7 @@ windows = [
                                            "ParentImage": "C:\\Windows\\System32\\svchost.exe"}, sysmon=True),
 ]
 
-auth.create_account("setup", "t@example.com", "Tester", "admin", "correct horse battery")
+auth.create_account("setup", "t@example.com", "Tester", "manager", "correct horse battery")
 co = storage.create_company("Tracking")["company_id"]
 pj = storage.create_project(co, "chain", "t@example.com")
 cases = {}

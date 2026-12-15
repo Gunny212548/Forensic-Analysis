@@ -67,8 +67,9 @@ def upload(c: TestClient, **form):
 
 
 def case_with_findings(project: dict | None, keys: list[tuple[str, str, str]]) -> str:
-    """A ready case of Acme whose findings collapse to `keys` (rid, srcip, user)."""
-    cid = storage.create_case("f.log", "log", 1, company_id=CO, project=project)["case_id"]
+    """A ready case whose findings collapse to `keys` (rid, srcip, user)."""
+    cid_co = project["company_id"] if project else CO
+    cid = storage.create_case("f.log", "log", 1, company_id=cid_co, project=project)["case_id"]
     con = db.init(cid)
     for i, (rid, src, user) in enumerate(keys):
         con.execute("INSERT INTO raw_events (row_id, srcip, username) VALUES (?, ?, ?)", [i, src, user])
@@ -373,8 +374,8 @@ check("an unknown project is 404",
 
 print("the task page: every case of a task read as one (docs/specs/task_flow.md)")
 fl = analyst.get(f"/api/companies/{CO}/projects/{IV}/flow").json()
-check("the task's six steps, Cases first, every role reads them",
-      [s["id"] for s in fl["steps"]] == ["cases", "timeline", "attack-events", "attack-timeline", "attack-path", "report"])
+check("the task's seven steps, Cases first and IOCs before Report, every role reads them",
+      [s["id"] for s in fl["steps"]] == ["cases", "timeline", "attack-events", "attack-timeline", "attack-path", "iocs", "report"])
 st = {s["id"]: s for s in fl["steps"]}
 check(f"over both cases: 3 suggestions, all decided, 2 confirmed ({st['attack-events']['reason']!r})",
       st["attack-events"]["total"] == 3 and st["attack-events"]["remaining"] == 0
@@ -401,6 +402,41 @@ check("flagged only: the rule-match lines of both cases, each with its rule",
       fe["total"] == 3 and [e["rid"] for e in fe["events"]] == ["R3001", "R2002", "R2007"])
 check("a bad window is refused (422)",
       analyst.get(f"/api/companies/{CO}/projects/{IV}/events", params={"since": "May 2"}).status_code == 422)
+# Timeline search (q) and file filter (case_id) on task events & single-case events.
+sq = analyst.get(f"/api/companies/{CO}/projects/{IV}/events", params={"q": "203.0.113.9"}).json()
+check(f"timeline search q filters across cases ({sq['total']})",
+      sq["total"] == 2 and all(e["srcip"] == "203.0.113.9" for e in sq["events"]) and len(sq["cases"]) == 2)
+sf = analyst.get(f"/api/companies/{CO}/projects/{IV}/events", params={"case_id": firewall}).json()
+check(f"timeline file filter scopes to one case while keeping all cases listed ({sf['total']})",
+      sf["total"] == 1 and [e["case_id"] for e in sf["events"]] == [firewall] and len(sf["cases"]) == 2)
+fq = analyst.get(f"/api/companies/{CO}/projects/{IV}/events", params={"only_flagged": True, "q": "R2007"}).json()
+check(f"timeline flagged search matches by rule id ({fq['total']})",
+      fq["total"] == 1 and [e["rid"] for e in fq["events"]] == ["R2007"])
+cq = analyst.get(f"/api/cases/{hosts}/events", params={"only_flagged": False, "q": "198.51.100.4"}).json()
+check(f"single-case events search q filters rows ({cq['total']})",
+      cq["total"] == 1 and cq["events"][0]["dstip"] == "198.51.100.4")
+
+# Batch reject with structured reason_code (FR-4.6).
+br_pj = storage.create_project(CO, "Batch Reject", "check")
+br_case = timed_case([("2026-05-05 10:00:00", "R2002", "203.0.113.50", "10.0.0.40", ["T1046"]),
+                      ("2026-05-05 10:01:00", "R2007", "203.0.113.51", "10.0.0.41", ["T1071"])], br_pj)
+br_keys = [f["key"] for f in finding_queries.collapsed_findings(br_case)]
+BR = f"/api/cases/{br_case}/review/batch"
+check("batch reject with unknown reason_code is refused (400)",
+      analyst.post(BR, json={"finding_keys": br_keys, "action": "reject", "reason_code": "nope"}).status_code == 400)
+r_br = analyst.post(BR, json={"finding_keys": br_keys, "action": "reject",
+                              "reason_code": "benign_true_positive", "note": "scheduled scanner"})
+check(f"batch reject with valid reason_code records all ({r_br.status_code}, {r_br.json().get('recorded')})",
+      r_br.status_code == 200 and r_br.json()["recorded"] == len(br_keys))
+br_log = manager.get(f"/api/cases/{br_case}/review-log").json()
+check("batch reject writes one hash-chained entry per key with reason_code and note",
+      len(br_log["entries"]) == len(br_keys)
+      and all(e["action"] == "reject" and e["reason_code"] == "benign_true_positive"
+              and e["note"] == "scheduled scanner" for e in br_log["entries"])
+      and br_log["chain"]["intact"])
+check("batch reject on already-decided keys is refused (409)",
+      analyst.post(BR, json={"finding_keys": br_keys, "action": "reject",
+                             "reason_code": "other"}).status_code == 409)
 edge = analyst.get(f"/api/companies/{CO}/projects/{IV}/graph/edge",
                    params={"src": "203.0.113.9", "dst": "10.0.0.20"}).json()
 check(f"an edge of the task's path says what happened on it in every case ({edge.get('total')})",
@@ -435,6 +471,160 @@ check("a project's row carries its own areas and evidence, as its Overview count
       row["areas"] == {a["id"]: sum(a["total"].values()) for a in one["areas"] if sum(a["total"].values())}
       and [(c["product"], c["days"]) for c in row["coverage"]]
       == [(c["product"], c["days"]) for c in one["coverage"] if "days" in c])
+
+print("\nCustomer Dashboard task scope (open / all / auto / single task)")
+check("invalid scope is 400",
+      manager.get("/api/overview", params={"company_id": CO, "scope": "bogus"}).status_code == 400)
+# Create a dedicated customer with 1 Open task and 1 Closed task so counts are deterministic.
+SCO = storage.create_company("Scope Test Co")["company_id"]
+sp_open = storage.create_project(SCO, "Open Incident", "check")
+sp_closed = storage.create_project(SCO, "Old Closed Incident", "check")
+c_open = case_with_findings(sp_open, [("R3001", "198.51.100.11", "alice")])
+c_closed = case_with_findings(sp_closed, [("R3002", "198.51.100.22", "bob")])
+for f in analyst.get(f"/api/cases/{c_closed}/findings").json()["findings"]:
+    manager.post(f"/api/cases/{c_closed}/review", json={"finding_key": f["key"], "action": "accept"})
+check("close Old Closed Incident",
+      manager.post(f"/api/companies/{SCO}/projects/{sp_closed['project_id']}/close").status_code == 200)
+ov_open = manager.get("/api/overview", params={"company_id": SCO, "scope": "open"}).json()
+ov_auto = manager.get("/api/overview", params={"company_id": SCO, "scope": "auto"}).json()
+ov_all = manager.get("/api/overview", params={"company_id": SCO, "scope": "all"}).json()
+check("scope=open excludes closed task's cases/confirmed attacks while listing all tasks in project_options",
+      ov_open["task_scope"] == "open"
+      and ov_open["totals"]["cases"] == 1
+      and ov_open["totals"]["confirmed"] == 0
+      and [p["project_id"] for p in ov_open["by_project"]] == [sp_open["project_id"]]
+      and {p["project_id"] for p in ov_open["project_options"]} == {sp_open["project_id"], sp_closed["project_id"]})
+check("scope=auto picks open when an open task exists",
+      ov_auto["task_scope"] == "open" and ov_auto["totals"]["cases"] == 1)
+check("scope=all includes both open and closed tasks",
+      ov_all["task_scope"] == "all" and ov_all["totals"]["cases"] == 2 and ov_all["totals"]["confirmed"] == 1)
+for f in analyst.get(f"/api/cases/{c_open}/findings").json()["findings"]:
+    manager.post(f"/api/cases/{c_open}/review", json={"finding_key": f["key"], "action": "accept"})
+check("close Open Incident too",
+      manager.post(f"/api/companies/{SCO}/projects/{sp_open['project_id']}/close").status_code == 200)
+ov_auto_all = manager.get("/api/overview", params={"company_id": SCO, "scope": "auto"}).json()
+check("scope=auto falls back to all when 0 open tasks remain",
+      ov_auto_all["task_scope"] == "all" and ov_auto_all["totals"]["cases"] == 2)
+
+print("\nPer-task IOC extraction & exports (/iocs, /iocs/export)")
+ioc_pj = storage.create_project(CO, "IOC Extraction Test", "check")
+IOC_PJ = ioc_pj["project_id"]
+ioc_cid = storage.create_case("edr.log", "log", 1, company_id=CO, project=ioc_pj)["case_id"]
+sha256_val = "a" * 64
+md5_val = "b" * 32
+sha1_val = "c" * 40
+con = db.init(ioc_cid)
+# Row 0: Accepted finding with public IP, internal IP, external domain, URL, SHA256, Sysmon MD5+SHA1, user, host
+con.execute(
+    "INSERT INTO raw_events (row_id, ts, srcip, dstip, dstport, username, hostname, domain, url, file_hash) "
+    "VALUES (0, TIMESTAMP '2026-06-01 08:00:00', '1.2.3.4', '10.0.0.20', 443, 'alice', 'web-01', "
+    "'c2.badhost.net', 'https://c2.badhost.net/drop.exe', ?)",
+    [sha256_val],
+)
+con.execute(
+    "INSERT INTO findings (row_id, rid, lvl, descr, mitre) VALUES (0, 'R3001', 3, 'c2', ['T1071'])"
+)
+con.execute(
+    "INSERT INTO win_events (row_id, channel, event_id, data) VALUES (0, 'Sysmon', 1, map(['Hashes'], [?]))",
+    [f"MD5={md5_val.upper()},SHA1={sha1_val.upper()}"],
+)
+# Row 1: Unreviewed finding with internal domain & distinct IP (only visible under scope=flagged)
+con.execute(
+    "INSERT INTO raw_events (row_id, ts, srcip, dstip, dstport, username, hostname, domain, url, file_hash) "
+    "VALUES (1, TIMESTAMP '2026-06-01 09:00:00', '203.0.113.99', '10.0.0.21', 22, 'bob', 'app-02', "
+    "'dc01.corp.local', NULL, NULL)"
+)
+con.execute(
+    "INSERT INTO findings (row_id, rid, lvl, descr, mitre) VALUES (1, 'R2002', 2, 'scan', ['T1046'])"
+)
+# Row 2: Unflagged event manually confirmed as an attack lead
+con.execute(
+    "INSERT INTO raw_events (row_id, ts, srcip, dstip, dstport, username, hostname, domain, url, file_hash) "
+    "VALUES (2, TIMESTAMP '2026-06-01 10:00:00', '8.8.4.4', '10.0.0.20', 8443, 'svc_lead', 'web-01', "
+    "'lead.badhost.net', NULL, NULL)"
+)
+con.close()
+storage.raw_path(ioc_cid, "log").write_text("dummy\n", encoding="utf-8")
+storage.update_case(ioc_cid, status="ready")
+
+# Accept row 0 finding only (leaving row 1 unreviewed) and mark row 2 as a confirmed lead event
+ioc_findings = finding_queries.collapsed_findings(ioc_cid)
+r3001_key = next(f["key"] for f in ioc_findings if f["rid"] == "R3001")
+check("accept R3001 for IOC test",
+      analyst.post(f"/api/cases/{ioc_cid}/review", json={"finding_key": r3001_key, "action": "accept"}).status_code == 200)
+check("mark row 2 as confirmed lead event",
+      analyst.post(f"/api/cases/{ioc_cid}/events/review",
+                   json={"row_ids": [2], "action": "attack"}).status_code == 200)
+
+ioc_fl = analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/flow").json()
+ioc_step = next(s for s in ioc_fl["steps"] if s["id"] == "iocs")
+check("IOCs step waits (not_started) while a suggestion is undecided",
+      ioc_step["state"] == "not_started" and "All flagged" in ioc_step["reason"])
+
+ioc_conf = analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/iocs").json()
+by_key = {(x["type"], x["value"]): x for x in ioc_conf["iocs"]}
+check("scope=confirmed extracts accepted finding + lead event and excludes unreviewed finding",
+      ioc_conf["scope"] == "confirmed"
+      and ioc_conf["undecided"] == 1
+      and ("ip", "1.2.3.4") in by_key
+      and ("ip", "8.8.4.4") in by_key
+      and ("ip", "203.0.113.99") not in by_key
+      and ("domain", "dc01.corp.local") not in by_key)
+check("extracts IP external/internal, enrichable flag, domain, URL defang, Sysmon+raw hashes, account, host",
+      by_key[("ip", "1.2.3.4")]["subtype"] == "external"
+      and by_key[("ip", "1.2.3.4")]["enrichable"] is True
+      and by_key[("ip", "10.0.0.20")]["subtype"] == "internal"
+      and by_key[("ip", "10.0.0.20")]["enrichable"] is False
+      and by_key[("domain", "c2.badhost.net")]["subtype"] == "external"
+      and by_key[("domain", "c2.badhost.net")]["defanged"] == "c2[.]badhost[.]net"
+      and by_key[("url", "https://c2.badhost.net/drop.exe")]["defanged"] == "hxxps://c2[.]badhost[.]net/drop.exe"
+      and ("hash", sha256_val) in by_key and by_key[("hash", sha256_val)]["subtype"] == "SHA256"
+      and ("hash", md5_val) in by_key and by_key[("hash", md5_val)]["subtype"] == "MD5"
+      and ("hash", sha1_val) in by_key and by_key[("hash", sha1_val)]["subtype"] == "SHA1"
+      and ("account", "alice") in by_key and ("account", "svc_lead") in by_key
+      and by_key[("account", "svc_lead")]["from_lead"] is True
+      and ("host", "web-01") in by_key)
+
+ioc_flag = analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/iocs", params={"scope": "flagged"}).json()
+flag_keys = {(x["type"], x["value"]): x for x in ioc_flag["iocs"]}
+check("scope=flagged includes unreviewed RFC 5737 external IP & internal domain",
+      ("ip", "203.0.113.99") in flag_keys
+      and flag_keys[("ip", "203.0.113.99")]["subtype"] == "external"
+      and ("domain", "dc01.corp.local") in flag_keys
+      and flag_keys[("domain", "dc01.corp.local")]["subtype"] == "internal"
+      and flag_keys[("domain", "dc01.corp.local")]["enrichable"] is False)
+
+csv_resp = analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/iocs/export",
+                       params={"format": "csv", "scope": "confirmed", "defang": "true"})
+check("CSV export succeeds with defanged values and attachment header",
+      csv_resp.status_code == 200
+      and "text/csv" in csv_resp.headers.get("content-type", "")
+      and "attachment;" in csv_resp.headers.get("content-disposition", "")
+      and "1[.]2[.]3[.]4" in csv_resp.text
+      and "hxxps://c2[.]badhost[.]net/drop.exe" in csv_resp.text)
+
+txt_resp = analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/iocs/export",
+                       params={"format": "txt", "scope": "confirmed", "kind": "ip", "defang": "true"})
+txt_lines = [ln for ln in txt_resp.text.splitlines() if ln.strip()]
+check("TXT export with kind=ip&defang=true returns only defanged IPs",
+      txt_resp.status_code == 200
+      and set(txt_lines) == {"1[.]2[.]3[.]4", "8[.]8[.]4[.]4", "10[.]0[.]0[.]20"})
+
+stix_resp = analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/iocs/export",
+                        params={"format": "stix", "scope": "confirmed"})
+stix_body = stix_resp.json() if stix_resp.status_code == 200 else {}
+stix_types = {o.get("type") for o in stix_body.get("objects", [])}
+check("STIX 2.1 export returns valid bundle with indicators, SCOs, and report",
+      stix_resp.status_code == 200
+      and stix_body.get("type") == "bundle"
+      and {"identity", "indicator", "report", "ipv4-addr", "domain-name", "url", "file", "user-account"} <= stix_types)
+
+check("invalid IOC query params return 400 and unknown task returns 404",
+      analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/iocs", params={"scope": "bogus"}).status_code == 400
+      and analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/iocs/export", params={"format": "xml"}).status_code == 400
+      and analyst.get(f"/api/companies/{CO}/projects/{IOC_PJ}/iocs/export", params={"format": "csv", "kind": "bogus"}).status_code == 400
+      and analyst.get(f"/api/companies/{CO}/projects/pj-000000000000/iocs").status_code == 404
+      and analyst.get(f"/api/companies/{CO}/projects/pj-000000000000/iocs/export").status_code == 404)
 
 print("\nsync routes run side by side in the thread pool (gotcha #87)")
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402

@@ -41,21 +41,29 @@ def check(name: str, ok: bool) -> None:
 
 
 print("the matrix (docs/specs/IAI-14_rbac.md)")
-A, M, N = authz.ADMIN, authz.MANAGER, authz.ANALYST
+S, A, M, N = authz.SUPERADMIN, authz.ADMIN, authz.MANAGER, authz.ANALYST
 TABLE = {
-    authz.READ: {A, M, N}, authz.UPLOAD: {A, M, N}, authz.CUSTOMERS: {A, M}, authz.QUESTION: {A, M},
-    authz.PROVENANCE: {A, M, N}, authz.VERIFY: {A, M, N}, authz.REPROCESS: {A, M, N},
-    authz.MERGE: {A, M}, authz.ANALYZE: {A, M, N}, authz.REVIEW: {A, M, N}, authz.ASSIGN: {A, M},
-    authz.WORK: {A, M}, authz.CLOSE: {A, M}, authz.REOPEN: {A, M}, authz.ACCOUNTS: {A},
-    authz.LIFECYCLE: {A, M, N}, authz.DELETE_CASE: {A, M}, authz.DELETE_CUSTOMER: {A, M},
+    authz.READ: {S, M, N}, authz.UPLOAD: {S, M, N}, authz.CREATE_PROJECT: {S, M, N},
+    authz.CUSTOMERS: {S, M}, authz.QUESTION: {S, M},
+    authz.PROVENANCE: {S, M, N}, authz.VERIFY: {S, M, N}, authz.REPROCESS: {S, M, N},
+    authz.MERGE: {S, M}, authz.ANALYZE: {S, M, N}, authz.REVIEW: {S, M, N}, authz.ASSIGN: {S, M},
+    authz.WORK: {S, M}, authz.CLOSE: {S, M}, authz.REOPEN: {S, M}, authz.ACCOUNTS: {S, A},
+    authz.LIFECYCLE: {S, M, N}, authz.DELETE_CASE: {S, M}, authz.DELETE_CUSTOMER: {S, M},
 }
 wrong = [(action, role) for action, roles in TABLE.items() for role in authz.ROLES
          if authz.can({"role": role}, action) != (role in roles)]
 check(f"every action x role as the table says {wrong}", not wrong)
 check("deny by default: an unknown role, or none, may do nothing",
       not any(authz.can({"role": r}, a) for r in ("viewer", "", None, "Admin") for a in TABLE))
-check("admin may do everything any other role may (the user, 2026-10-22)",
-      all(set(authz.PERMISSIONS[r]) <= set(authz.PERMISSIONS[A]) for r in authz.ROLES))
+check("superadmin holds every permission across all roles",
+      all(set(authz.PERMISSIONS[r]) <= set(authz.PERMISSIONS[S]) for r in authz.ROLES))
+check("separation of duties: admin holds only account:manage (zero customer-data permissions)",
+      authz.PERMISSIONS[A] == frozenset({authz.ACCOUNTS}))
+check("manager cannot manage accounts and shares customer/task close permissions only with superadmin",
+      authz.ACCOUNTS not in authz.PERMISSIONS[M]
+      and set(authz.NEEDS[authz.CUSTOMERS]) == {S, M}
+      and set(authz.NEEDS[authz.CLOSE]) == {S, M}
+      and set(authz.NEEDS[authz.REOPEN]) == {S, M})
 try:
     authz.require({"email": "a@x", "role": N}, authz.CLOSE)
     check("a refusal names who and what is needed", False)
@@ -93,20 +101,23 @@ mgr = {"email": "mgr@x", "role": M}
 check("a manager may assign, work, resolve and reopen any",
       all(allowed(mgr, a, {"assignee": "bob@x"}, {"assignee": "bob@x"})
           for a in ("assign", "investigate", "contain", "resolve", "reopen")))
-check("an admin may make any lifecycle change, as a manager",
-      all(allowed({"email": "adm@x", "role": A}, a, {"assignee": "bob@x"}, {"assignee": "bob@x"})
+check("a superadmin may make any lifecycle change",
+      all(allowed({"email": "sa@x", "role": S}, a, {"assignee": "bob@x"}, {"assignee": "bob@x"})
           for a in ("assign", "investigate", "contain", "resolve", "reopen")))
+check("an admin may not make any lifecycle change (no customer-data access)",
+      not any(allowed({"email": "adm@x", "role": A}, a, {"assignee": "bob@x"}, {"assignee": "bob@x"})
+              for a in ("assign", "investigate", "contain", "resolve", "reopen")))
 
 print("over HTTP")
 PW = "correct horse battery"
-for email, role in (("admin@x.test", A), ("manager@x.test", M), ("analyst@x.test", N)):
+for email, role in (("superadmin@x.test", S), ("admin@x.test", A), ("manager@x.test", M), ("analyst@x.test", N)):
     auth.create_account("check", email, role, role, PW)
 users = auth.load_users()
 users["norole@x.test"] = {"email": "norole@x.test", "name": "", "role": "viewer",
                           "password": auth.hash_password(PW)}
 auth.save_users(users)
 co = storage.create_company("Existing customer")
-storage.create_project(co["company_id"], "Existing project", "check")
+existing_pj = storage.create_project(co["company_id"], "Existing project", "check")
 
 from app.main import app  # noqa: E402
 
@@ -118,17 +129,35 @@ def client(email: str) -> TestClient:
     return c
 
 
-admin, manager, analyst, norole = (client(e) for e in
-                                   ("admin@x.test", "manager@x.test", "analyst@x.test", "norole@x.test"))
+superadmin, admin, manager, analyst, norole = (
+    client(e) for e in ("superadmin@x.test", "admin@x.test", "manager@x.test", "analyst@x.test", "norole@x.test")
+)
 me_ = analyst.get("/api/auth/me").json()
 check("/me carries the role and its permissions",
       me_["role"] == "analyst" and authz.CLOSE not in me_["permissions"] and authz.REVIEW in me_["permissions"])
-check("every role reads; an account with no role reads nothing but who it is",
-      all(c.get("/api/cases").status_code == 200 for c in (admin, manager, analyst))
+check("superadmin, manager and analyst read customer data; admin and no-role get 403 on all customer data",
+      all(c.get("/api/cases").status_code == 200 for c in (superadmin, manager, analyst))
+      and superadmin.get("/api/users").status_code == 200
+      and admin.get("/api/auth/me").status_code == 200
+      and all(admin.get(p).status_code == 403 for p in (
+          "/api/cases", "/api/companies", "/api/companies/summary", "/api/projects",
+          "/api/overview", "/api/findings", "/api/reports", "/api/upload/check",
+          f"/api/companies/{co['company_id']}/projects",
+      ))
       and norole.get("/api/cases").status_code == 403 and norole.get("/api/auth/me").status_code == 200)
-check("a new customer: admin and manager 200, analyst 403",
-      [c.post("/api/companies", json={"name": "New Co"}).status_code for c in (analyst, admin, manager)]
-      == [403, 200, 200])
+check("a new customer: superadmin and manager 200, analyst and admin 403",
+      [c.post("/api/companies", json={"name": f"New Co {i}"}).status_code
+       for i, c in enumerate((analyst, admin, manager, superadmin))]
+      == [403, 403, 200, 200])
+check("close and reopen an incident task: manager/superadmin allowed, admin and analyst 403",
+      admin.post(f"/api/companies/{co['company_id']}/projects/{existing_pj['project_id']}/close").status_code == 403
+      and analyst.post(f"/api/companies/{co['company_id']}/projects/{existing_pj['project_id']}/close").status_code == 403
+      and admin.post(f"/api/companies/{co['company_id']}/projects/{existing_pj['project_id']}/reopen").status_code == 403
+      and analyst.post(f"/api/companies/{co['company_id']}/projects/{existing_pj['project_id']}/reopen").status_code == 403
+      and manager.post(f"/api/companies/{co['company_id']}/projects/{existing_pj['project_id']}/close").status_code != 403
+      and manager.post(f"/api/companies/{co['company_id']}/projects/{existing_pj['project_id']}/reopen").status_code != 403
+      and superadmin.post(f"/api/companies/{co['company_id']}/projects/{existing_pj['project_id']}/close").status_code != 403
+      and superadmin.post(f"/api/companies/{co['company_id']}/projects/{existing_pj['project_id']}/reopen").status_code != 403)
 
 
 def upload(c: TestClient, **form) -> int:
@@ -140,11 +169,12 @@ def upload(c: TestClient, **form) -> int:
 
 check("upload: an account with no role refused before the body is read",
       upload(norole, company_id=co["company_id"]) == 403)
-check("upload: an admin may", upload(admin, company_id=co["company_id"]) == 200)
+check("upload: an admin may not upload customer evidence (403)",
+      upload(admin, company_id=co["company_id"]) == 403)
 check("upload: an analyst into an existing customer", upload(analyst, company_id=co["company_id"]) == 200)
-check("upload: an analyst may not create a customer or a project on the way",
-      upload(analyst, company_name="Brand new") == 403
-      and upload(analyst, company_id=co["company_id"], project_name="New project") == 403)
+check("upload: an analyst may create a new task under an existing customer, but not a new customer",
+      upload(analyst, company_id=co["company_id"], project_name="New project") == 200
+      and upload(analyst, company_name="Brand new") == 403)
 check("upload: a manager may", upload(manager, company_name="Brand new") == 200)
 check("an existing customer named on upload is not a new one",
       upload(analyst, company_name="existing customer") == 200)
@@ -162,7 +192,7 @@ ROUTES = [  # (method, path, body, action)
     ("post", f"/api/cases/{cid}/lifecycle", {"finding_key": "none"}, authz.LIFECYCLE),
     ("post", f"/api/cases/{cid}/review", {"finding_key": "none"}, authz.REVIEW),
 ]
-sessions = {A: admin, M: manager, N: analyst, "viewer": norole}
+sessions = {S: superadmin, A: admin, M: manager, N: analyst, "viewer": norole}
 wrong = []
 for method, path, body, action in ROUTES:
     for role, c in sessions.items():
@@ -172,8 +202,19 @@ for method, path, body, action in ROUTES:
 check(f"each route answers 403 exactly where the matrix says no {wrong}", not wrong)
 
 print("accounts (the Users page)")
-check("only an admin lists accounts", [c.get("/api/users").status_code for c in (analyst, manager, admin)]
-      == [403, 403, 200])
+check("only an admin or superadmin lists accounts",
+      [c.get("/api/users").status_code for c in (analyst, manager, admin, superadmin)] == [403, 403, 200, 200])
+check("privilege escalation guard: admin cannot create, promote to, modify, reset, or remove superadmin (403)",
+      admin.post("/api/users", json={"email": "sa2@x.test", "name": "SA2", "role": "superadmin", "password": PW}).status_code == 403
+      and admin.patch("/api/users/analyst@x.test", json={"role": "superadmin"}).status_code == 403
+      and admin.patch("/api/users/superadmin@x.test", json={"disabled": True}).status_code == 403
+      and admin.post("/api/users/superadmin@x.test/password", json={"password": PW + "!"}).status_code == 403
+      and admin.delete("/api/users/superadmin@x.test").status_code == 403)
+check("superadmin creates and removes another superadmin, while the last enabled superadmin stays protected",
+      superadmin.post("/api/users", json={"email": "sa2@x.test", "name": "SA2", "role": "superadmin", "password": PW}).status_code == 200
+      and superadmin.delete("/api/users/sa2@x.test").status_code == 200
+      and superadmin.delete("/api/users/superadmin@x.test").status_code == 400
+      and superadmin.patch("/api/users/superadmin@x.test", json={"role": "admin"}).status_code == 400)
 r = admin.post("/api/users", json={"email": "new@x.test", "name": "New", "role": "analyst", "password": PW})
 check("an admin creates an account", r.status_code == 200 and r.json()["role"] == "analyst")
 check("a short password or an unknown role is refused",
@@ -199,7 +240,7 @@ auth.create_account("check", "admin2@x.test", "Second", A, PW)
 admin2.post("/api/auth/login", json={"email": "admin2@x.test", "password": PW})
 check("another admin may; the last enabled admin stays one",
       admin2.patch("/api/users/admin@x.test", json={"disabled": True}).status_code == 200
-      and admin.get("/api/cases").status_code == 401
+      and admin.get("/api/users").status_code == 401
       and admin2.patch("/api/users/admin2@x.test", json={"role": "manager"}).status_code == 400)
 admin2.patch("/api/users/admin@x.test", json={"disabled": False})
 admin = client("admin@x.test")
@@ -228,20 +269,21 @@ con.execute("INSERT INTO raw_events (row_id, srcip, username) VALUES (0, '192.16
 con.execute("INSERT INTO findings (row_id, rid, lvl, descr, mitre) VALUES (0, 'R3001', 1, 'Large outbound transfer', ['T1041'])")
 con.close()
 storage.update_case(spaced, status="ready")
+auth.create_account("check", "manager3@x.test", "Deleter", M, PW)
+manager = client("manager3@x.test")  # the accounts section above ended the first one's sessions
 key = "R3001|192.168.10.62|Ekkachai Suwan (ekkachai.s) "
 check("a reviewer accepts a finding whose key ends in a space",
-      admin.post(f"/api/cases/{spaced}/review", json={"finding_key": key, "action": "accept"}).status_code == 200)
+      manager.post(f"/api/cases/{spaced}/review", json={"finding_key": key, "action": "accept"}).status_code == 200)
 check("the same key stripped is another key, and not found",
-      admin.post(f"/api/cases/{spaced}/review",
-                 json={"finding_key": key.strip(), "action": "accept"}).status_code == 404)
+      manager.post(f"/api/cases/{spaced}/review",
+                   json={"finding_key": key.strip(), "action": "accept"}).status_code == 404)
 check("an empty or blank key is refused (400)",
-      admin.post(f"/api/cases/{spaced}/review", json={"finding_key": "  ", "action": "accept"}).status_code == 400)
+      manager.post(f"/api/cases/{spaced}/review", json={"finding_key": "  ", "action": "accept"}).status_code == 400)
+check("an admin may not review customer findings (403)",
+      admin.post(f"/api/cases/{spaced}/review", json={"finding_key": key, "action": "accept"}).status_code == 403)
 
 print("deleting a case (docs/specs/case_delete.md)")
 from app.services.case import case_delete  # noqa: E402
-
-auth.create_account("check", "manager3@x.test", "Deleter", M, PW)
-manager = client("manager3@x.test")  # the accounts section above ended the first one's sessions
 
 keep = storage.create_case("keep.log", "log", 1, company_id=co["company_id"])["case_id"]
 storage.update_case(keep, status="ready")
@@ -261,10 +303,11 @@ check("it answers 404 afterwards, and leaves the case list",
       manager.get(f"/api/cases/{gone}").status_code == 404
       and gone not in {c["case_id"] for c in manager.get("/api/cases").json()})
 storage.update_case(busy, status="ready")
-check("an admin deletes a case", admin.delete(f"/api/cases/{busy}").status_code == 200)
+check("an admin may not delete a case (403)", admin.delete(f"/api/cases/{busy}").status_code == 403)
+check("a manager deletes a second case", manager.delete(f"/api/cases/{busy}").status_code == 200)
 rec = case_delete.records(co["company_id"])
 check("each deletion is recorded outside the case: who, what, its files",
-      [(e["case_id"], e["actor"]) for e in rec] == [(gone, "manager3@x.test"), (busy, "admin@x.test")]
+      [(e["case_id"], e["actor"]) for e in rec] == [(gone, "manager3@x.test"), (busy, "manager3@x.test")]
       and f"raw/{gone}.log" in rec[0]["files_removed"] and rec[0]["original_filename"] == "gone.log")
 check("the deletion log is hash-chained and intact",
       hashchain.verify(case_delete.log_path(co["company_id"])).get("intact"))
@@ -286,16 +329,18 @@ con.execute("INSERT INTO findings (row_id, rid, lvl, descr, mitre) VALUES (0, 'R
 con.close()
 fd_key = "R3001|10.0.0.9|eve"
 finding_ids.ensure(c1)
-admin.post(f"/api/cases/{c1}/review", json={"finding_key": fd_key, "action": "accept"})
+manager.post(f"/api/cases/{c1}/review", json={"finding_key": fd_key, "action": "accept"})
 c2 = storage.create_case("two.log", "log", 1, company_id=did)["case_id"]
 storage.update_case(c2, status="processing")
 old = storage.create_case("old.log", "log", 1, company_id=did)["case_id"]
 storage.update_case(old, status="ready")
-check("a case of it deleted earlier", admin.delete(f"/api/cases/{old}").status_code == 200)
+check("a case of it deleted earlier", manager.delete(f"/api/cases/{old}").status_code == 200)
 
-check("an analyst may not see what deleting a customer removes, nor delete one",
+check("an analyst and an admin may not see what deleting a customer removes, nor delete one",
       analyst.get(f"/api/companies/{did}/deletion").status_code == 403
-      and analyst.delete(f"/api/companies/{did}").status_code == 403)
+      and analyst.delete(f"/api/companies/{did}").status_code == 403
+      and admin.get(f"/api/companies/{did}/deletion").status_code == 403
+      and admin.delete(f"/api/companies/{did}").status_code == 403)
 pre = manager.get(f"/api/companies/{did}/deletion").json()
 check(f"the preview counts what goes and names the case that blocks it {pre}",
       pre["cases"] == 2 and pre["projects"] == 1 and pre["suggestions"] == 1 and pre["decisions"] == 1
@@ -310,16 +355,16 @@ check("its store is gone, nothing left beside the customers",
       not storage.customer_dir(did).exists()
       and not [p.name for p in storage.customers_dir().iterdir() if p.name.startswith(".deleting")])
 check("it leaves every list: customers, summary, cases, overview",
-      did not in {x["company_id"] for x in admin.get("/api/companies").json()}
-      and did not in {x["company_id"] for x in admin.get("/api/companies/summary").json()["customers"]}
-      and not {c1, c2} & {x["case_id"] for x in admin.get("/api/cases").json()}
-      and did not in {x["company_id"] for x in admin.get("/api/overview").json()["by_customer"]})
+      did not in {x["company_id"] for x in manager.get("/api/companies").json()}
+      and did not in {x["company_id"] for x in manager.get("/api/companies/summary").json()["customers"]}
+      and not {c1, c2} & {x["case_id"] for x in manager.get("/api/cases").json()}
+      and did not in {x["company_id"] for x in manager.get("/api/overview").json()["by_customer"]})
 check("its cases answer 404, and the customer does",
-      admin.get(f"/api/cases/{c1}").status_code == 404
-      and admin.get(f"/api/companies/{did}/projects").status_code == 404
-      and admin.delete(f"/api/companies/{did}").status_code == 404)
+      manager.get(f"/api/cases/{c1}").status_code == 404
+      and manager.get(f"/api/companies/{did}/projects").status_code == 404
+      and manager.delete(f"/api/companies/{did}").status_code == 404)
 check("an upload naming it is refused, and creates nothing",
-      upload(admin, company_id=did) in (400, 404) and not storage.customer_dir(did).exists())
+      upload(manager, company_id=did) in (400, 404) and not storage.customer_dir(did).exists())
 check("the other customer is untouched", storage.load_company(co["company_id"]) is not None
       and storage.load_manifest(keep) is not None)
 rec = customer_delete.records()
@@ -334,7 +379,7 @@ check("with the case deleted from it before, carried over",
 check("the customer deletion log is hash-chained and intact",
       hashchain.verify(customer_delete.log_path()).get("intact"))
 check("a customer with that name later is a new customer",
-      admin.post("/api/companies", json={"name": "Doomed Co"}).json()["company_id"] != did)
+      manager.post("/api/companies", json={"name": "Doomed Co"}).json()["company_id"] != did)
 
 from app.services.store import jobs as _jobs  # noqa: E402
 _jobs.wait_idle(15)

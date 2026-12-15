@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   analyzeRareCommands,
   applyParserProfile,
@@ -14,23 +14,53 @@ import {
   runRuleOptimize,
 } from '../api.js'
 import { LEVEL_EN, fmtNum } from '../format.js'
+import { useAccess } from '../permissions.js'
 import { MitreTags } from './common.jsx'
 import { EnrichmentResultCard } from './EnrichmentPanel.jsx'
 
+/** Live elapsed-seconds counter while an AI request is in flight. */
+function useElapsed(active) {
+  const [sec, setSec] = useState(0)
+  useEffect(() => {
+    if (!active) return undefined
+    const t = setInterval(() => setSec((s) => s + 1), 1000)
+    return () => {
+      clearInterval(t)
+      setSec(0)
+    }
+  }, [active])
+  return active ? sec : 0
+}
+
 /** Wave 1 #5: Adversarial Peer Reviewer on the Attack path step (on-demand, read-only). */
-export function PeerReviewPanel({ companyId, projectId }) {
+export function PeerReviewPanel({ companyId, projectId, hasConfirmed = true }) {
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [statusMsg, setStatusMsg] = useState('')
   const [error, setError] = useState('')
+  const abortRef = useRef(null)
+  const elapsed = useElapsed(busy)
+
+  useEffect(() => () => abortRef.current?.abort(), [])
+
+  function stop() {
+    abortRef.current?.abort()
+  }
 
   async function run() {
+    abortRef.current?.abort()
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
     setBusy(true)
     setError('')
+    setStatusMsg('')
     try {
-      setData(await runPeerReview(companyId, projectId, true))
+      setData(await runPeerReview(companyId, projectId, true, { signal: ctrl.signal }))
     } catch (err) {
-      setError(err.message)
+      if (err?.name === 'AbortError') setStatusMsg('Peer review stopped by analyst.')
+      else setError(err.message)
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null
       setBusy(false)
     }
   }
@@ -46,10 +76,32 @@ export function PeerReviewPanel({ companyId, projectId }) {
             Checks confirmed hops for clock anomalies, unexplained credential switches, and evidence gaps.
           </div>
         </div>
-        <button type="button" className="secondary" disabled={busy} onClick={run}>
-          {busy ? 'Reviewing...' : data ? 'Run again' : 'Run peer review'}
-        </button>
+        <div className="aif-actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy || !hasConfirmed}
+            title={!hasConfirmed ? 'Confirm at least one attack event before running peer review.' : undefined}
+            onClick={run}
+          >
+            {busy ? 'Reviewing...' : data ? 'Run again' : 'Run peer review'}
+          </button>
+          {busy && (
+            <button type="button" className="rv-btn" onClick={stop}>Stop</button>
+          )}
+        </div>
       </div>
+      {busy && (
+        <div className="cell-sub" role="status" style={{ marginTop: 6 }}>
+          Running deterministic checks &amp; AI peer critique... ({elapsed}s)
+        </div>
+      )}
+      {!busy && statusMsg && <div className="cell-sub" style={{ marginTop: 6 }}>{statusMsg}</div>}
+      {!hasConfirmed && !data && (
+        <div className="cell-sub" style={{ marginTop: 6 }}>
+          Confirm at least one attack event before running peer review.
+        </div>
+      )}
       {error && <div className="aif-err">{error}</div>}
       {data && (
         <div className="aif-body">
@@ -137,24 +189,53 @@ export function PeerReviewPanel({ companyId, projectId }) {
 }
 
 /** Wave 1 #3: Cluster-Level Triage bar for undecided suggestions (on-demand, read-only). */
-export function ClusterTriagePanel({ companyId, projectId, undecidedCount, onSelectIds }) {
+export function ClusterTriagePanel({
+  companyId,
+  projectId,
+  undecidedCount,
+  selectedIds = null,
+  onSelectIds,
+  onClose = null,
+}) {
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [statusMsg, setStatusMsg] = useState('')
   const [error, setError] = useState('')
+  const abortRef = useRef(null)
+  const elapsed = useElapsed(busy)
+
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   if (!undecidedCount) return null
 
+  function stop() {
+    abortRef.current?.abort()
+  }
+
   async function run() {
+    abortRef.current?.abort()
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
     setBusy(true)
     setError('')
+    setStatusMsg('')
     try {
-      setData(await runClusterTriage(companyId, projectId, true))
+      setData(await runClusterTriage(companyId, projectId, true, { signal: ctrl.signal }))
     } catch (err) {
-      setError(err.message)
+      if (err?.name === 'AbortError') setStatusMsg('Cluster grouping stopped by analyst.')
+      else setError(err.message)
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null
       setBusy(false)
     }
   }
+
+  const totalSelectedInClusters = data && selectedIds
+    ? (data.clusters || []).reduce(
+        (sum, c) => sum + (c.member_ids || []).filter((id) => selectedIds.has(id)).length,
+        0,
+      )
+    : 0
 
   return (
     <div className="panel aif-panel">
@@ -169,11 +250,23 @@ export function ClusterTriagePanel({ companyId, projectId, undecidedCount, onSel
           <button type="button" className="secondary" disabled={busy} onClick={run}>
             {busy ? 'Grouping...' : data ? 'Refresh clusters' : `Group ${fmtNum(undecidedCount)} undecided`}
           </button>
-          {data && (
-            <button type="button" className="rv-btn" onClick={() => setData(null)}>Hide</button>
+          {busy && (
+            <button type="button" className="rv-btn" onClick={stop}>Stop</button>
+          )}
+          {data && !busy && (
+            <button type="button" className="rv-btn" onClick={() => setData(null)}>Clear</button>
+          )}
+          {onClose && (
+            <button type="button" className="rv-btn" onClick={() => { stop(); onClose() }}>Close</button>
           )}
         </div>
       </div>
+      {busy && (
+        <div className="cell-sub" role="status" style={{ marginTop: 6 }}>
+          Grouping undecided suggestions &amp; requesting AI summaries... ({elapsed}s)
+        </div>
+      )}
+      {!busy && statusMsg && <div className="cell-sub" style={{ marginTop: 6 }}>{statusMsg}</div>}
       {error && <div className="aif-err">{error}</div>}
       {data && (
         <div className="aif-body">
@@ -181,13 +274,26 @@ export function ClusterTriagePanel({ companyId, projectId, undecidedCount, onSel
             {fmtNum(data.stats.undecided_suggestions)} undecided suggestions collapsed into{' '}
             <strong>{fmtNum(data.stats.clusters)}</strong> cluster(s) ({data.stats.call_reduction_pct}% fewer AI calls).
             {data.ai_meta?.status && data.ai_meta.status !== 'ok' && ` AI: ${data.ai_meta.reason || data.ai_meta.status}.`}
+            {totalSelectedInClusters > 0 && (
+              <>
+                {' · '}
+                <strong className="aif-sel-summary">
+                  ✓ {fmtNum(totalSelectedInClusters)} selected — use the bar below to Accept or Reject
+                </strong>
+              </>
+            )}
           </div>
           {data.warnings?.length > 0 && (
             <div className="aif-warn">{data.warnings.join(' · ')}</div>
           )}
           <div className="aif-list">
-            {(data.clusters || []).map((c) => (
-              <div key={c.cluster_id} className="aif-card">
+            {(data.clusters || []).map((c) => {
+              const members = c.member_ids || []
+              const selCount = selectedIds ? members.filter((id) => selectedIds.has(id)).length : 0
+              const allSelected = members.length > 0 && selCount === members.length
+              const partSelected = selCount > 0 && !allSelected
+              return (
+              <div key={c.cluster_id} className={`aif-card${allSelected ? ' aif-card-selected' : ''}`}>
                 <div className="aif-card-head">
                   <span className="mono">{c.cluster_id}</span>
                   <span className={`sev-tag sev-tag-${c.level}`}>{LEVEL_EN[c.level] || c.level}</span>
@@ -198,10 +304,16 @@ export function ClusterTriagePanel({ companyId, projectId, undecidedCount, onSel
                   {onSelectIds && (
                     <button
                       type="button"
-                      className="rv-btn"
-                      onClick={() => onSelectIds(c.member_ids)}
+                      className={`rv-btn${allSelected ? ' aif-btn-selected' : partSelected ? ' aif-btn-partial' : ''}`}
+                      aria-pressed={allSelected}
+                      title={allSelected ? 'Click to deselect this cluster' : 'Select all suggestions in this cluster'}
+                      onClick={() => onSelectIds(members, !allSelected)}
                     >
-                      Select {fmtNum(c.size)}
+                      {allSelected
+                        ? `✓ Selected (${fmtNum(members.length)})`
+                        : partSelected
+                          ? `Select ${fmtNum(members.length)} (${fmtNum(selCount)} selected)`
+                          : `Select ${fmtNum(c.size)}`}
                     </button>
                   )}
                 </div>
@@ -221,7 +333,8 @@ export function ClusterTriagePanel({ companyId, projectId, undecidedCount, onSel
                   </div>
                 )}
               </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       )}
@@ -229,20 +342,41 @@ export function ClusterTriagePanel({ companyId, projectId, undecidedCount, onSel
   )
 }
 
-/** Wave 1 #2: Semantic Rare Command Analyzer (on-demand, read-only, Layer C context). */
-export function RareCommandsPanel({ companyId, projectId, onFollowEvent }) {
+/** Wave 1 #2: Rare & Encoded Command Detector (deterministic SQL + Base64 decode, no AI).
+ *  Deduplicates process/sudo commands, filters fleet baselines, and decodes obfuscated
+ *  PowerShell Base64 payloads immediately for the analyst to inspect. */
+export function RareCommandsPanel({ companyId, projectId, onFollowEvent, onClose = null }) {
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [statusMsg, setStatusMsg] = useState('')
   const [error, setError] = useState('')
+  const abortRef = useRef(null)
+  const elapsed = useElapsed(busy)
+
+  useEffect(() => () => abortRef.current?.abort(), [])
+
+  function stop() {
+    abortRef.current?.abort()
+  }
 
   async function run() {
+    abortRef.current?.abort()
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
     setBusy(true)
     setError('')
+    setStatusMsg('')
     try {
-      setData(await analyzeRareCommands(companyId, projectId, { limit: 40, useLlm: true }))
+      const res = await analyzeRareCommands(companyId, projectId, { limit: 40, useLlm: false, signal: ctrl.signal })
+      setData(res)
+      if (!res?.commands?.length) {
+        setStatusMsg('No suspicious or encoded process/sudo commands found in this task\u2019s evidence.')
+      }
     } catch (err) {
-      setError(err.message)
+      if (err?.name === 'AbortError') setStatusMsg('Scan stopped by analyst.')
+      else setError(err.message)
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null
       setBusy(false)
     }
   }
@@ -251,27 +385,38 @@ export function RareCommandsPanel({ companyId, projectId, onFollowEvent }) {
     <div className="panel aif-panel">
       <div className="aif-head">
         <div>
-          <strong>Rare &amp; encoded commands</strong>
+          <strong>Suspicious &amp; encoded commands</strong>
           <div className="cell-sub">
-            Deduplicates process/sudo commands in SQL, decodes PowerShell Base64, and tags rare ones (context only).
+            Detects rare process/sudo commands in SQL and automatically decodes PowerShell Base64 payloads for analyst review (deterministic, no AI).
           </div>
         </div>
         <div className="aif-actions">
           <button type="button" className="secondary" disabled={busy} onClick={run}>
-            {busy ? 'Scanning...' : data ? 'Scan again' : 'Analyze rare commands'}
+            {busy ? 'Scanning...' : data ? 'Scan again' : 'Scan suspicious commands'}
           </button>
-          {data && (
-            <button type="button" className="rv-btn" onClick={() => setData(null)}>Hide</button>
+          {busy && (
+            <button type="button" className="rv-btn" onClick={stop}>Stop</button>
+          )}
+          {data && !busy && (
+            <button type="button" className="rv-btn" onClick={() => { setData(null); setStatusMsg('') }}>Clear</button>
+          )}
+          {onClose && (
+            <button type="button" className="rv-btn" onClick={() => { stop(); onClose() }}>Close</button>
           )}
         </div>
       </div>
+      {busy && (
+        <div className="cell-sub" role="status" style={{ marginTop: 6 }}>
+          Scanning process/sudo commands in SQL &amp; decoding Base64... ({elapsed}s)
+        </div>
+      )}
+      {!busy && statusMsg && <div className="cell-sub" style={{ marginTop: 6 }}>{statusMsg}</div>}
       {error && <div className="aif-err">{error}</div>}
       {data && (
         <div className="aif-body">
           <div className="cell-sub">
             {fmtNum(data.stats.total_command_rows)} command rows → {fmtNum(data.stats.unique_templates)} unique →{' '}
-            {fmtNum(data.stats.baseline_filtered)} routine filtered → <strong>{fmtNum(data.stats.rare_count)}</strong> rare shown.
-            {data.ai_meta?.status && data.ai_meta.status !== 'ok' && ` AI: ${data.ai_meta.reason || data.ai_meta.status}.`}
+            {fmtNum(data.stats.baseline_filtered)} routine filtered → <strong>{fmtNum(data.stats.rare_count)}</strong> suspicious detected.
           </div>
           <div className="aif-list">
             {(data.commands || []).map((c) => {
@@ -283,10 +428,6 @@ export function RareCommandsPanel({ companyId, projectId, onFollowEvent }) {
                     <span className="aif-pill">×{fmtNum(c.total_count)} · {c.host_count} host(s) · {c.day_count} day(s)</span>
                     {c.decoded_command && <span className="aif-pill aif-pill-warn">Base64 decoded</span>}
                     {c.has_finding && <span className="aif-pill">Rule hit</span>}
-                    {(c.ai?.behaviour_tags || []).map((t) => (
-                      <span key={t} className="aif-pill">{t}</span>
-                    ))}
-                    <MitreTags list={c.ai?.mitre_candidates || []} />
                     {sample && onFollowEvent && (
                       <button
                         type="button"
@@ -305,12 +446,6 @@ export function RareCommandsPanel({ companyId, projectId, onFollowEvent }) {
                     Hosts: {(c.hosts || []).join(', ') || '—'} · Accounts: {(c.accounts || []).join(', ') || '—'}
                     {c.first_ts ? ` · ${c.first_ts}` : ''}
                   </div>
-                  {c.ai && (
-                    <div className="aif-ai-note">
-                      <div>{c.ai.intent_summary}</div>
-                      {c.ai.risk_note && <div className="cell-sub">{c.ai.risk_note}</div>}
-                    </div>
-                  )}
                 </div>
               )
             })}
@@ -322,30 +457,48 @@ export function RareCommandsPanel({ companyId, projectId, onFollowEvent }) {
 }
 
 /** Wave 2 #4: Tool-Calling Forensic Copilot panel (read-only draft; analyst confirms hops). */
-export function CopilotPanel({ task, start, label, onClose, onChanged }) {
+export function CopilotPanel({ task, start, label, closedReason = '', onClose, onChanged }) {
+  const { can, why } = useAccess()
+  const mayReview = can('finding:review')
+  const lockMsg = closedReason || why('finding:review')
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
   const [confirmBusy, setConfirmBusy] = useState(false)
+  const [statusMsg, setStatusMsg] = useState('')
   const [error, setError] = useState('')
   const [selected, setSelected] = useState(() => new Set())
   const [doneMsg, setDoneMsg] = useState('')
+  const abortRef = useRef(null)
+  const elapsed = useElapsed(busy)
+
+  function stop() {
+    abortRef.current?.abort()
+  }
 
   useEffect(() => {
-    let alive = true
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
     setBusy(true)
     setError('')
+    setStatusMsg('')
     setDoneMsg('')
     setSelected(new Set())
-    runCopilotInvestigate(task.company_id, task.project_id, start, { maxSteps: 6, useLlm: true })
+    runCopilotInvestigate(task.company_id, task.project_id, start, { maxSteps: 6, useLlm: true, signal: ctrl.signal })
       .then((res) => {
-        if (!alive) return
+        if (ctrl.signal.aborted) return
         setData(res)
         setSelected(new Set((res.proposed_chain || []).map((h) => h.step)))
       })
-      .catch((err) => alive && setError(err.message))
-      .finally(() => alive && setBusy(false))
+      .catch((err) => {
+        if (err?.name === 'AbortError') setStatusMsg('Investigation stopped by analyst.')
+        else if (!ctrl.signal.aborted) setError(err.message)
+      })
+      .finally(() => {
+        if (abortRef.current === ctrl) abortRef.current = null
+        setBusy(false)
+      })
     return () => {
-      alive = false
+      ctrl.abort()
     }
   }, [task.company_id, task.project_id, start])
 
@@ -386,9 +539,13 @@ export function CopilotPanel({ task, start, label, onClose, onChanged }) {
             Proposed Attack Chain Draft (read-only). Every hop cites verified database rows; nothing is confirmed until you approve.
           </div>
         </div>
-        <button type="button" className="rv-btn" onClick={onClose}>Close</button>
+        <div className="aif-actions">
+          {busy && <button type="button" className="rv-btn" onClick={stop}>Stop</button>}
+          <button type="button" className="rv-btn" onClick={() => { stop(); onClose?.() }}>Close</button>
+        </div>
       </div>
-      {busy && <div className="cell-sub">Running read-only forensic tools...</div>}
+      {busy && <div className="cell-sub" role="status">Running read-only forensic tools... ({elapsed}s)</div>}
+      {!busy && statusMsg && <div className="cell-sub">{statusMsg}</div>}
       {error && <div className="aif-err">{error}</div>}
       {doneMsg && <div className="rv-chain ev-ok">{doneMsg}</div>}
       {data && (
@@ -433,15 +590,16 @@ export function CopilotPanel({ task, start, label, onClose, onChanged }) {
             </div>
           )}
           {(data.proposed_chain || []).length > 0 && (
-            <div className="aif-actions">
+            <div className="aif-actions" title={lockMsg || undefined}>
               <button
                 type="button"
                 className="rv-btn rv-accept"
-                disabled={confirmBusy || !selected.size}
+                disabled={confirmBusy || !selected.size || !mayReview || !!closedReason}
                 onClick={confirmSelected}
               >
                 {confirmBusy ? 'Confirming...' : `Confirm ${selected.size} selected hop(s) as Attack events`}
               </button>
+              {lockMsg && <span className="cell-sub">{lockMsg}</span>}
             </div>
           )}
         </div>
@@ -519,7 +677,7 @@ export function RuleOptimizePanel({ companyId, rid, onClose }) {
 }
 
 /** Wave 3 #1: LLM-Assisted Parser Profile Generator for unrecognized files (1,000-line dry-run gate). */
-export function ParserDraftPanel({ caseId, onApplied }) {
+export function ParserDraftPanel({ caseId, lockedReason = '', onApplied }) {
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
   const [applyBusy, setApplyBusy] = useState(false)
@@ -632,15 +790,16 @@ export function ParserDraftPanel({ caseId, onApplied }) {
               </table>
             </div>
           )}
-          <div className="aif-actions">
+          <div className="aif-actions" title={lockedReason || undefined}>
             <button
               type="button"
               className="rv-btn rv-accept"
-              disabled={applyBusy || dr.parsed_rows === 0}
+              disabled={applyBusy || dr.parsed_rows === 0 || !!lockedReason}
               onClick={apply}
             >
               {applyBusy ? 'Saving...' : 'Save profile & Re-process'}
             </button>
+            {lockedReason && <span className="cell-sub">{lockedReason}</span>}
           </div>
         </div>
       )}
@@ -654,7 +813,7 @@ const CANONICAL_ORDER = [
 ]
 
 /** Universal Ingest: review, confirm, correct, ask-AI, or reject an `inferred` mapping (U8-U15). */
-export function InferredMappingPanel({ caseId, manifest, canEdit, onUpdated }) {
+export function InferredMappingPanel({ caseId, manifest, canEdit, lockedReason = '', onUpdated }) {
   const items = (manifest?.members?.length
     ? manifest.members
         .filter((m) => (m.mapping?.basis || m.mapping?.method) === 'inferred')
@@ -674,6 +833,7 @@ export function InferredMappingPanel({ caseId, manifest, canEdit, onUpdated }) {
           member={member}
           mapping={mapping}
           canEdit={canEdit}
+          lockedReason={lockedReason}
           onUpdated={onUpdated}
         />
       ))}
@@ -681,7 +841,7 @@ export function InferredMappingPanel({ caseId, manifest, canEdit, onUpdated }) {
   )
 }
 
-function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
+function InferredItemCard({ caseId, member, mapping, canEdit, lockedReason = '', onUpdated }) {
   const initFields = mapping.inferred_profile?.field_map || mapping.fields || {}
   const [editedMap, setEditedMap] = useState(() => {
     const out = {}
@@ -692,6 +852,7 @@ function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
     return out
   })
   const [editing, setEditing] = useState(false)
+  const [confirmReject, setConfirmReject] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
@@ -763,6 +924,7 @@ function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
     setBusy('reject'); setError(''); setMsg('')
     try {
       await rejectInferredMapping(caseId, { member, reason: 'Analyst rejected inferred mapping' })
+      setConfirmReject(false)
       setMsg('Inferred mapping rejected; file kept as evidence without findings.')
       onUpdated?.()
     } catch (err) {
@@ -818,7 +980,8 @@ function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
           <span>
             Looks like existing customer profile <strong>{near.name}</strong> ({Math.round((near.similarity || 0) * 100)}% column match).
           </span>
-          <button type="button" className="secondary" disabled={!!busy} onClick={doApplyNear}>
+          <button type="button" className="secondary" disabled={!!busy || !!lockedReason}
+                  title={lockedReason || undefined} onClick={doApplyNear}>
             {busy === 'near' ? 'Applying...' : 'Use this profile'}
           </button>
         </div>
@@ -871,15 +1034,23 @@ function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
         {editing && canCorrect && (
           <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border)', borderRadius: 6 }}>
             <div className="cell-sub" style={{ marginBottom: 6 }}>
-              <strong>Edit column mapping</strong> (comma-separate multiple columns for coalesce order)
-              {header.length > 0 && <> · Available: <span className="mono">{header.slice(0, 25).join(', ')}</span></>}
+              <strong>Edit column mapping</strong> (pick from detected columns or comma-separate multiple columns for coalesce order)
+              {header.length > 0 && <> · Available ({header.length}): <span className="mono">{header.slice(0, 25).join(', ')}{header.length > 25 ? ', …' : ''}</span></>}
             </div>
+            {header.length > 0 && (
+              <datalist id={`inf-cols-${member || 'single'}`}>
+                {header.map((col) => (
+                  <option key={col} value={col} />
+                ))}
+              </datalist>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8 }}>
               {CANONICAL_ORDER.map((k) => (
                 <label key={k} className="cell-sub" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span className="mono">{k}</span>
                   <input
                     type="text"
+                    list={header.length > 0 ? `inf-cols-${member || 'single'}` : undefined}
                     value={editedMap[k] || ''}
                     onChange={(e) => setEditedMap((p) => ({ ...p, [k]: e.target.value }))}
                     placeholder="column name"
@@ -906,18 +1077,19 @@ function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
 
         {canEdit && (
           <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="aif-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="rv-btn rv-accept" disabled={!!busy} onClick={doConfirm}>
+            {lockedReason && <div className="map-note">{lockedReason}</div>}
+            <div className="aif-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} title={lockedReason || undefined}>
+              <button type="button" className="rv-btn rv-accept" disabled={!!busy || !!lockedReason} onClick={doConfirm}>
                 {busy === 'confirm' ? 'Confirming...' : 'Confirm mapping'}
               </button>
               {canCorrect && !editing && (
-                <button type="button" className="secondary" disabled={!!busy} onClick={() => setEditing(true)}>
+                <button type="button" className="secondary" disabled={!!busy || !!lockedReason} onClick={() => setEditing(true)}>
                   Correct columns
                 </button>
               )}
               {editing && (
                 <>
-                  <button type="button" className="rv-btn rv-accept" disabled={!!busy} onClick={doCorrect}>
+                  <button type="button" className="rv-btn rv-accept" disabled={!!busy || !!lockedReason} onClick={doCorrect}>
                     {busy === 'correct' ? 'Saving...' : 'Save correction & Re-process'}
                   </button>
                   <button type="button" className="secondary" disabled={!!busy} onClick={() => setEditing(false)}>
@@ -925,9 +1097,24 @@ function InferredItemCard({ caseId, member, mapping, canEdit, onUpdated }) {
                   </button>
                 </>
               )}
-              <button type="button" className="rv-btn rv-reject" disabled={!!busy} onClick={doReject}>
-                {busy === 'reject' ? 'Rejecting...' : 'Reject (keep as evidence)'}
-              </button>
+              {!confirmReject ? (
+                <button type="button" className="rv-btn rv-reject" disabled={!!busy || !!lockedReason}
+                        onClick={() => setConfirmReject(true)}>
+                  Reject (keep as evidence)
+                </button>
+              ) : (
+                <>
+                  <span className="cell-sub">
+                    Drops inferred findings and keeps this file as evidence only. Re-process to recover.
+                  </span>
+                  <button type="button" className="rv-btn rv-reject" disabled={!!busy || !!lockedReason} onClick={doReject}>
+                    {busy === 'reject' ? 'Rejecting...' : 'Confirm reject'}
+                  </button>
+                  <button type="button" className="secondary" disabled={!!busy} onClick={() => setConfirmReject(false)}>
+                    Cancel
+                  </button>
+                </>
+              )}
             </div>
             {!member && canCorrect && (
               <div className="cell-sub" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

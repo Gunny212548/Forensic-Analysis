@@ -22,6 +22,7 @@ export default function Customers() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState(null) // the company_id whose confirmation is open
+  const [query, setQuery] = useState('')
   const abortRef = useRef(null)
 
   const load = useCallback(async () => {
@@ -50,6 +51,10 @@ export default function Customers() {
   // API field keeps its name `closed`.
   const open = data.customers.reduce((n, c) => n + (c.open || 0), 0)
   const decided = data.customers.reduce((n, c) => n + (c.closed || 0), 0)
+  const needle = query.trim().toLowerCase()
+  const shown = needle
+    ? data.customers.filter((c) => (c.name || '').toLowerCase().includes(needle))
+    : data.customers
 
   return (
     <section className="page ov">
@@ -78,12 +83,32 @@ export default function Customers() {
       </div>
 
       <div className="panel">
-        <h2>
-          Customers{' '}
-          <span className="muted mono cust-count">
-            {data.accounts} accounts, {data.total_cases} evidence items total
-          </span>
-        </h2>
+        <div className="filter-bar" style={{ marginBottom: 12 }}>
+          <h2 style={{ margin: 0 }}>
+            Customers{' '}
+            <span className="muted mono cust-count">
+              {data.accounts} accounts, {data.total_cases} evidence items total
+            </span>
+          </h2>
+          {data.customers.length > 0 && (
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                type="search"
+                className="fd-search"
+                maxLength={200}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search customers..."
+                aria-label="Search customers"
+              />
+              {query && (
+                <button type="button" className="secondary" onClick={() => setQuery('')}>
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         <div className="table-scroll">
           <table className="ov-table cust-table">
             <thead>
@@ -97,14 +122,16 @@ export default function Customers() {
               </tr>
             </thead>
             <tbody>
-              {!data.customers.length && (
+              {!shown.length && (
                 <tr>
                   <td colSpan={6} className="empty">
-                    No customers yet - add one when you start a <a href="#/tasks/new">new task</a>
+                    {data.customers.length
+                      ? 'No customer matches this search'
+                      : <>No customers yet - add one when you start a <a href="#/tasks/new">new task</a></>}
                   </td>
                 </tr>
               )}
-              {data.customers.map((c) => (
+              {shown.map((c) => (
                 <Fragment key={c.company_id || 'none'}>
                   <tr>
                     <td className={c.company_id ? 'cust-name' : 'cust-name muted'}>
@@ -133,12 +160,17 @@ export default function Customers() {
                       {/* The "No customer" row is cases from before a customer was required:
                           no store of its own to delete. */}
                       {c.company_id && (
-                        <button type="button" className="secondary danger-outline" disabled={!can('customer:delete')}
-                                title={why('customer:delete') || `Delete ${c.name} and all its evidence`}
-                                aria-expanded={deleting === c.company_id}
-                                onClick={() => setDeleting(deleting === c.company_id ? null : c.company_id)}>
-                          Delete
-                        </button>
+                        <>
+                          <a className="table-link" href={`#/dashboard/${encodeURIComponent(c.company_id)}`} style={{ marginRight: 10 }}>
+                            Dashboard →
+                          </a>
+                          <button type="button" className="secondary danger-outline" disabled={!can('customer:delete')}
+                                  title={why('customer:delete') || `Delete ${c.name} and all its evidence`}
+                                  aria-expanded={deleting === c.company_id}
+                                  onClick={() => setDeleting(deleting === c.company_id ? null : c.company_id)}>
+                            Delete
+                          </button>
+                        </>
                       )}
                     </td>
                   </tr>

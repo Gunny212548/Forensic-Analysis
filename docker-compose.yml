@@ -21,7 +21,7 @@ services:
       retries: 3
       start_period: 15s
     ports:
-      - "${BIND_HOST:-127.0.0.1}:8091:8000"
+      - "${BIND_HOST:-0.0.0.0}:8091:8000"
     environment:
       # Reverse-proxy trust & rate limiting (config.py, main.py, uvicorn --proxy-headers).
       - TRUSTED_PROXY_IPS=${TRUSTED_PROXY_IPS:-127.0.0.1,::1}

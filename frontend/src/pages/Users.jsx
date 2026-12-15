@@ -4,6 +4,7 @@ import { fmtTime } from '../format.js'
 import { ROLE_NAMES, useAccess } from '../permissions.js'
 import ReportSkeleton from '../components/ReportSkeleton.jsx'
 import IntelStatusPanel from '../components/IntelStatusPanel.jsx'
+import RetentionPolicyPanel from '../components/RetentionPolicyPanel.jsx'
 
 /** Settings - Users (IAI-14, Q59): accounts and their roles, for an
  *  administrator. Every change is checked by the server (the last enabled
@@ -11,9 +12,10 @@ import IntelStatusPanel from '../components/IntelStatusPanel.jsx'
  *  themself) and written to the hash-chained account log shown below
  *  (NIST SP 800-53 AC-2(7), AC-6(9)). */
 const ROLE_DOES = {
-  admin: 'everything a manager may do, and manages accounts',
-  manager: 'all evidence work; creates customers and tasks; assigns; the only role that resolves or reopens',
-  analyst: 'uploads, reviews, works the findings assigned to them; no new customers, no closing',
+  superadmin: 'full access to everything: all customer data, investigation work, closing/reopening/deleting incident tasks and customers, plus accounts, LLM profiles, report templates and system settings',
+  admin: 'accounts, roles, LLM profiles, report templates, offline threat-intel status and threat enrichment settings only; no access to customer data',
+  manager: 'all investigation work; creates/deletes customers; creates, renames, moves, deletes and closes/reopens incident tasks and resolves/reopens findings; cannot manage accounts or system settings',
+  analyst: 'investigation work only: creates tasks under existing customers, uploads evidence into open tasks, reviews suggestions, follows leads and drafts reports; cannot create/delete customers, close/reopen/delete tasks or manage accounts',
 }
 
 export default function Users() {
@@ -39,6 +41,7 @@ export default function Users() {
   }, [])
 
   const isAdmin = can('account:manage')
+  const isSuperadmin = user?.role === 'superadmin'
   useEffect(() => {
     if (isAdmin) load()
   }, [isAdmin, load])
@@ -64,7 +67,7 @@ export default function Users() {
         <div className="top-bar">
           <div>
             <h1>Settings</h1>
-            <div className="subtitle">Accounts, roles and the report skeleton</div>
+            <div className="subtitle">Accounts, roles, offline threat-intel feeds and report skeletons</div>
           </div>
         </div>
         <div className="panel empty">
@@ -88,8 +91,8 @@ export default function Users() {
           {/* The menu says Settings, and the page holds the report skeleton too (UX audit, 2026-11-04). */}
           <h1>Settings</h1>
           <div className="subtitle">
-            {data.users.length} {data.users.length === 1 ? 'account' : 'accounts'} and their roles · the report
-            skeleton
+            {data.users.length} {data.users.length === 1 ? 'account' : 'accounts'} and their roles · data retention
+            policy · offline threat-intel feeds · report skeletons (TH / EN)
           </div>
         </div>
       </div>
@@ -117,6 +120,8 @@ export default function Users() {
             <tbody>
               {data.users.map((u) => {
                 const self = u.email === user.email
+                const protectedSuper = u.role === 'superadmin' && !isSuperadmin
+                const rowRoles = data.roles.filter((r) => isSuperadmin || r !== 'superadmin' || r === u.role)
                 return (
                   <tr key={u.email}>
                     <td>
@@ -128,11 +133,17 @@ export default function Users() {
                       <select
                         value={u.role}
                         aria-label={`Role of ${u.email}`}
-                        disabled={!!busy || self}
-                        title={self ? 'Another administrator changes your role' : ''}
+                        disabled={!!busy || self || protectedSuper}
+                        title={
+                          protectedSuper
+                            ? 'Only a Superadmin can manage a Superadmin account'
+                            : self
+                              ? 'Another administrator changes your role'
+                              : ''
+                        }
                         onChange={(e) => act(u.email, () => updateUser(u.email, { role: e.target.value }))}
                       >
-                        {data.roles.map((r) => (
+                        {rowRoles.map((r) => (
                           <option key={r} value={r}>
                             {ROLE_NAMES[r]}
                           </option>
@@ -149,8 +160,14 @@ export default function Users() {
                         <button
                           type="button"
                           className="secondary"
-                          disabled={!!busy || self}
-                          title={self ? 'Another administrator disables your account' : ''}
+                          disabled={!!busy || self || protectedSuper}
+                          title={
+                            protectedSuper
+                              ? 'Only a Superadmin can manage a Superadmin account'
+                              : self
+                                ? 'Another administrator disables your account'
+                                : ''
+                          }
                           onClick={() => act(u.email, () => updateUser(u.email, { disabled: !u.disabled }))}
                         >
                           {u.disabled ? 'Enable' : 'Disable'}
@@ -158,8 +175,10 @@ export default function Users() {
                         <button
                           type="button"
                           className="secondary"
-                          disabled={!!busy}
+                          disabled={!!busy || protectedSuper}
+                          title={protectedSuper ? 'Only a Superadmin can manage a Superadmin account' : ''}
                           onClick={() => {
+                            setRemoving('')
                             setResetting(resetting === u.email ? '' : u.email)
                             setNewPassword('')
                           }}
@@ -169,9 +188,18 @@ export default function Users() {
                         <button
                           type="button"
                           className="secondary"
-                          disabled={!!busy || self}
-                          title={self ? 'Another administrator removes your account' : ''}
-                          onClick={() => setRemoving(removing === u.email ? '' : u.email)}
+                          disabled={!!busy || self || protectedSuper}
+                          title={
+                            protectedSuper
+                              ? 'Only a Superadmin can manage a Superadmin account'
+                              : self
+                                ? 'Another administrator removes your account'
+                                : ''
+                          }
+                          onClick={() => {
+                            setResetting('')
+                            setRemoving(removing === u.email ? '' : u.email)
+                          }}
                         >
                           Remove
                         </button>
@@ -194,9 +222,19 @@ export default function Users() {
                             value={newPassword}
                             onChange={(e) => setNewPassword(e.target.value)}
                           />
-                          <button className="rv-btn" type="submit" disabled={!!busy || newPassword.length < data.min_password}>
-                            Set password
-                          </button>
+                          <div className="lc-actions">
+                            <button className="rv-btn" type="submit" disabled={!!busy || newPassword.length < data.min_password}>
+                              Set password
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={!!busy}
+                              onClick={() => { setResetting(''); setNewPassword('') }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
                         </form>
                       )}
                       {removing === u.email && (
@@ -206,16 +244,26 @@ export default function Users() {
                             {inGoogleDomain(u.email) &&
                               ' They can still sign in with Google and get a new analyst account - Disable keeps them out.'}
                           </span>
-                          <button
-                            className="rv-btn rv-reject"
-                            type="button"
-                            disabled={!!busy}
-                            onClick={async () => {
-                              if (await act(u.email, () => removeUser(u.email))) setRemoving('')
-                            }}
-                          >
-                            Remove the account
-                          </button>
+                          <div className="lc-actions">
+                            <button
+                              className="rv-btn rv-reject"
+                              type="button"
+                              disabled={!!busy}
+                              onClick={async () => {
+                                if (await act(u.email, () => removeUser(u.email))) setRemoving('')
+                              }}
+                            >
+                              Remove the account
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={!!busy}
+                              onClick={() => setRemoving('')}
+                            >
+                              Cancel
+                            </button>
+                          </div>
                         </div>
                       )}
                     </td>
@@ -251,7 +299,7 @@ export default function Users() {
           <div>
             <label htmlFor="nu-role">Role</label>
             <select id="nu-role" value={draft.role} onChange={(e) => setDraft({ ...draft, role: e.target.value })}>
-              {data.roles.map((r) => (
+              {data.roles.filter((r) => isSuperadmin || r !== 'superadmin').map((r) => (
                 <option key={r} value={r}>
                   {ROLE_NAMES[r]}
                 </option>
@@ -288,6 +336,7 @@ export default function Users() {
         </table>
       </div>
 
+      <RetentionPolicyPanel />
       <IntelStatusPanel />
       <ReportSkeleton />
 

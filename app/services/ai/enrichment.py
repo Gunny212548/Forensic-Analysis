@@ -49,6 +49,12 @@ HTTP_TIMEOUT_SECONDS = 15.0
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB cap on upstream enrichment responses
 
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_DOC_V4 = (
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+)
+_DOC_V6 = ipaddress.ip_network("2001:db8::/32")
 _HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$|^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
 _DOMAIN_RE = re.compile(
     r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$"
@@ -261,6 +267,15 @@ def classify_indicator(raw: str) -> tuple[str, str]:
     except ValueError:
         ip_obj = None
     if ip_obj is not None:
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if (
+            (isinstance(ip_obj, ipaddress.IPv4Address) and any(ip_obj in net for net in _DOC_V4))
+            or (isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _DOC_V6)
+        ):
+            raise Refused(
+                f"Documentation/test IP address '{val}' (RFC 5737/3849) is not a real internet-routable IP and cannot be queried on VirusTotal/AbuseIPDB"
+            )
         if (
             not ip_obj.is_global
             or ip_obj.is_private

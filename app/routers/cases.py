@@ -34,7 +34,7 @@ def _authorize(request: Request, action: str, company_id: str | None = None) -> 
 
 def _case_workers() -> list[dict]:
     """The accounts a finding can be assigned to: those who work cases
-    (IAI-14; an admin too since the user's decision of 2026-10-22)."""
+    (manager and analyst; admin has no customer-data permissions)."""
     return [u for u in sorted(auth.load_users().values(), key=lambda u: u["email"])
             if authz.can(u, authz.REVIEW) and not u.get("disabled")]
 
@@ -46,8 +46,8 @@ def _public_manifest(manifest: dict) -> dict:
 
 @router.get("")
 def list_cases(request: Request, company_id: str | None = None):
+    _authorize(request, authz.READ, company_id)
     if company_id is not None:
-        _authorize(request, authz.READ, company_id)
         if storage.load_company(company_id) is None:
             raise HTTPException(404, "Customer not found")
         return [_public_manifest(m) for m in storage.list_manifests(company_id)]
@@ -58,6 +58,7 @@ def list_cases(request: Request, company_id: str | None = None):
 
 @router.get("/{case_id}")
 def get_case(case_id: str, request: Request):
+    _authorize(request, authz.READ)
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
@@ -244,9 +245,10 @@ async def verify_evidence(case_id: str, request: Request):
 
 @router.delete("/{case_id}")
 async def delete_case(case_id: str, request: Request):
-    """Delete the case and its evidence for good (docs/specs/case_delete.md): admin
-    and manager only; refused while it is processed or analysed. The deletion
+    """Delete the case and its evidence for good (docs/specs/case_delete.md): manager
+    only; refused while it is processed or analysed. The deletion
     is recorded, hash-chained, in the customer's deleted/log.jsonl."""
+    _authorize(request, authz.DELETE_CASE)
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
@@ -370,6 +372,20 @@ def ai_review_again(case_id: str, request: Request):
     return storage.load_manifest(case_id).get("ai_review")
 
 
+@router.post("/{case_id}/ai-review/stop")
+def ai_review_stop(case_id: str, request: Request):
+    """Stop a queued or running background AI review for one evidence file, keeping completed advice."""
+    manifest = storage.load_manifest(case_id)
+    if manifest is None:
+        raise HTTPException(404, "Evidence not found")
+    _authorize(request, authz.REPROCESS, manifest.get("company_id"))
+    if (manifest.get("ai_review") or {}).get("status") not in ("queued", "running"):
+        return manifest.get("ai_review") or {"status": "stopped"}
+    actor = request.state.user["email"]
+    custody.record(case_id, "ai_review_stopped", actor)
+    return triage.cancel(case_id, actor=actor)
+
+
 @router.post("/merge")
 async def merge_cases_route(request: Request, body: dict = Body(...)):
     """Concatenate several already-ingested line-log cases into one new case
@@ -442,6 +458,7 @@ def get_case_events(
     # Both ends inclusive to the precision given - "to 10:15" keeps 10:15:59.
     since: str | None = None,
     until: str | None = None,
+    q: str | None = Query(None, max_length=200),
 ):
     manifest = storage.load_manifest(case_id)
     if manifest is None:
@@ -451,20 +468,22 @@ def get_case_events(
         lo, hi = window.window(since, until)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    q_clean = (q or "").strip() or None
 
-    # Inside a window the counts are the window's (an event with no readable time is in none).
+    # Inside a window or search the counts are the filtered ones (an event with no readable time is in no window).
     # Cached per case file: the table fetches a page per screenful as it scrolls, and these
     # full-table scans gave the same answer every time (code review, 2026-11-03).
-    total_rows, flagged = _cached(case_id, ("counts", lo, hi),
-                                  lambda: db.window_counts(case_id, lo, hi) if lo or hi else db.counts(case_id))
+    total_rows, flagged = _cached(case_id, ("counts", lo, hi, q_clean),
+                                  lambda: db.window_counts(case_id, lo, hi, q_clean)
+                                  if (lo or hi or q_clean) else db.counts(case_id))
     if only_flagged:
         # `total` is the number of rule-match lines (what is paged through);
         # `flagged_count` stays the number of distinct events flagged.
         page = finding_queries.list_findings(case_id, limit, offset, order="time" if order == "time" else "severity",
-                                since=lo, until=hi)
+                                             since=lo, until=hi, q=q_clean)
         events, total = page["rows"], page["total"]
     else:
-        events = event_queries.list_raw(case_id, limit, offset, order=order, since=lo, until=hi)
+        events = event_queries.list_raw(case_id, limit, offset, order=order, since=lo, until=hi, q=q_clean)
         total = total_rows
     first, last = _cached(case_id, ("ts_range",), lambda: db.ts_range(case_id))
 
@@ -481,6 +500,7 @@ def get_case_events(
         "ts_first": first or None,
         "ts_last": last or None,
         "windowed": bool(lo or hi),
+        "q": q_clean or "",
     }
 
 
@@ -698,18 +718,26 @@ BATCH_REVIEW_MAX = 2000
 
 @router.post("/{case_id}/review/batch")
 def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
-    """Accept several suggestions the analyst ticked, in one request (the user, 2026-11-04: on a
-    case of 526 suggestions, one click each was too many). Accept only - a rejection needs its
-    reason, and Modified says something changed. All or nothing: every key is checked before
-    any is recorded. The review log still holds one hash-chained entry per suggestion, each
-    with the signed-in actor, exactly as one at a time would write it."""
+    """Accept or reject several suggestions the analyst ticked, in one request (the user,
+    2026-11-04: on a case of 526 suggestions, one click each was too many). Rejecting in bulk
+    still requires a structured reason_code (FR-4.6). All or nothing: every key is checked
+    before any is recorded. The review log still holds one hash-chained entry per suggestion,
+    each with the signed-in actor, exactly as one at a time would write it."""
     manifest = storage.load_manifest(case_id)
     if manifest is None:
         raise HTTPException(404, "Evidence not found")
     _authorize(request, authz.REVIEW, manifest.get("company_id"))
     raw_action = body.get("action")
-    if not isinstance(raw_action, str) or raw_action.strip() != "accept":
-        raise HTTPException(400, "only 'accept' is taken for several suggestions at once")
+    action = raw_action.strip() if isinstance(raw_action, str) else ""
+    if action not in ("accept", "reject"):
+        raise HTTPException(400, "action must be 'accept' or 'reject' for batch review")
+    reason_code = body.get("reason_code") or ""
+    note = body.get("note") or ""
+    if not isinstance(reason_code, str) or not isinstance(note, str):
+        raise HTTPException(400, "reason_code and note must be text")
+    reason_code = reason_code.strip()
+    if action == "reject" and reason_code not in review.REASON_CODES:
+        raise HTTPException(400, "rejecting a batch requires a valid reason_code")
     keys = body.get("finding_keys")
     if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k.strip() for k in keys):
         raise HTTPException(400, "finding_keys must be a non-empty list of keys")
@@ -738,7 +766,11 @@ def record_review_batch(case_id: str, request: Request, body: dict = Body(...)):
             raise HTTPException(409, f"'{decided[0]}' was decided meanwhile" +
                                 (f" (and {len(decided) - 1} more)" if len(decided) > 1 else "") +
                                 "; nothing was recorded")
-        entries = review.accept_many(case_id, keys, request.state.user["email"], ai)
+        if action == "accept":
+            entries = review.accept_many(case_id, keys, request.state.user["email"], ai)
+        else:
+            entries = review.reject_many(case_id, keys, request.state.user["email"],
+                                         reason_code, note, ai)
     return {"recorded": len(entries), "entries": entries}
 
 
