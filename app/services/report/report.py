@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import report_skeleton, report_summary, report_th
 from ..case import case_flow, case_views, projects
-from ..detection import intel, rule_meta
+from ..detection import confidence, intel, rule_meta
 from ..findings import review
 from ..ingest import products, universal
 from ..store import custody, hashchain, storage
@@ -254,7 +254,9 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
     # Executive Summary + its figures
     # A G reference sums up one rule's many findings (report_summary.FACT_BUDGET): the reader is
     # told which rule and how many, and finds them in section 7 by the rule id.
-    labels = summary.get("labels") or {}
+    # A and S are the summary's own references (all confirmed findings; their whole time span)
+    labels = {"A": "all confirmed findings" if is_en else "ข้อค้นพบที่ยืนยันทั้งหมด",
+              "S": "whole time span" if is_en else "ช่วงเวลาทั้งหมด", **(summary.get("labels") or {})}
     exec_summary = [f"{p['text']} [{', '.join(labels.get(r, r) for r in p['refs'])}]"
                     for p in summary.get("paragraphs") or []]
     for w in summary.get("warnings") or []:
@@ -353,15 +355,35 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
         ]
 
     # Attack timeline, path, findings
+    case_map = {m["case_id"]: m for m in cases}
+
+    def _log_source(hosts: list[str] | None, case_id: str | None, *,
+                    sample_row_id: int | None = None,
+                    fallback: str | None = None) -> str:
+        clean = list(dict.fromkeys(h.strip() for h in (hosts or []) if h and h.strip()))
+        if clean:
+            if len(clean) <= 3:
+                return ", ".join(clean)
+            return f"{', '.join(clean[:3])} (+{len(clean) - 3})"
+        m = case_map.get(case_id or "") or {}
+        if sample_row_id is not None and m.get("members"):
+            mem = confidence._member_of(sample_row_id, m.get("members") or [])
+            if mem and mem.get("name"):
+                return mem["name"]
+        return fallback or m.get("original_filename") or "-"
+
     timeline = []
     confirmed = []
     for n, f in enumerate(groups, 1):
         ref = f"F{n}"
         ta = rule_meta.finding_tactics(f.get("rid"), f.get("mitre"))
+        ls = _log_source(f.get("hostnames"), f.get("case_id"),
+                         sample_row_id=f.get("sample_row_id"), fallback=f.get("case_file"))
         timeline.append({"ref": ref, "time": (f.get("ts_first") or "-")[:19],
                          "tactic": ", ".join(tactic_names.get(x, x) for x in ta) or "-",
                          "finding": f"{f.get('fd') + ' ' if f.get('fd') else ''}{_title(f['rid'], lang)}",
-                         "src": f.get("srcip") or "-", "dst": "-", "account": f.get("username") or "-",
+                         "src": f.get("srcip") or "-", "log_source": ls, "dst": "-",
+                         "account": f.get("username") or "-",
                          "events": f"{f.get('cnt') or 0:,}"})
         rv = f.get("review") or {}
         confirmed.append({"ref": ref, "fd": f.get("fd") or "-", "rule": f"{f['rid']} {_title(f['rid'], lang)}",
@@ -380,9 +402,12 @@ def context(company_id: str, project_id: str, actor: dict, people: dict, version
             if is_en
             else f"{e.get('event') or 'เหตุการณ์'} (ผู้วิเคราะห์ยืนยันจากการไล่ตามรอย)"
         )
+        ls = _log_source([e["host"]] if e.get("host") else None, e.get("case_id"),
+                         sample_row_id=e.get("row_id"), fallback=e.get("case_file"))
         timeline.append({"ref": f"E{n}", "time": (e.get("ts") or "-")[:19], "tactic": "-",
                          "finding": lead_finding,
                          "src": e.get("src") or e.get("host") or "-",
+                         "log_source": ls,
                          "dst": f"{e.get('dst')}{':' + str(e['port']) if e.get('port') else ''}" if e.get("dst") else "-",
                          "account": e.get("account") or "-", "events": "1"})
     timeline.sort(key=lambda r: r["time"])

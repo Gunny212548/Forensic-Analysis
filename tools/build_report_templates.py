@@ -844,6 +844,64 @@ class TemplateBuilder:
         sp = self.doc.add_paragraph()
         _set_para_props(sp, space_before_pt=0, space_after_pt=4)
 
+    def add_placeholder_table(
+        self,
+        headers: list[str],
+        col_widths_cm: list[float],
+        rows: list[list[str]],
+        *,
+        alignments: list[WD_ALIGN_PARAGRAPH] | None = None,
+    ) -> None:
+        """Create a pre-formatted editable placeholder table for the analyst to fill in Word."""
+        assert len(headers) == len(col_widths_cm)
+        total_w = round(sum(col_widths_cm), 2)
+        assert abs(total_w - self.USABLE_WIDTH_CM) <= 0.15, f"col widths {total_w} != {self.USABLE_WIDTH_CM}"
+        ncols = len(headers)
+        tbl = self.doc.add_table(rows=1 + len(rows), cols=ncols)
+        _apply_table_style(tbl, self.table_style_id)
+        _set_table_borders(tbl, HEX_BORDER, outer_hex=HEX_NAVY)
+        _set_table_fixed_width(tbl, self.USABLE_WIDTH_CM, col_widths_cm)
+
+        # Row 0: Navy header row (repeats on page break)
+        hdr_row = tbl.rows[0]
+        _mark_row_header(hdr_row)
+        for idx, (cell, text, w) in enumerate(zip(hdr_row.cells, headers, col_widths_cm)):
+            _set_cell_width_cm(cell, w)
+            _set_cell_shading(cell, HEX_NAVY)
+            _set_cell_margins(cell, top=85, bottom=85, left=80, right=80)
+            cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+            p = cell.paragraphs[0]
+            al = alignments[idx] if alignments else WD_ALIGN_PARAGRAPH.LEFT
+            _set_para_props(p, space_before_pt=0, space_after_pt=0, line_rule_mult=1.08, align=al)
+            r = p.add_run(text)
+            _set_run_props(r, font_name=self.font, size_pt=self.sz_table_hdr, bold=True, color_hex=HEX_WHITE, lang=self.lang)
+
+        for r_idx, row_vals in enumerate(rows, 1):
+            assert len(row_vals) == ncols
+            trow = tbl.rows[r_idx]
+            _mark_row_cant_split(trow)
+            for idx, (cell, val, w) in enumerate(zip(trow.cells, row_vals, col_widths_cm)):
+                _set_cell_width_cm(cell, w)
+                _set_cell_margins(cell, top=65, bottom=65, left=80, right=80)
+                cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+                p = cell.paragraphs[0]
+                al = alignments[idx] if alignments else WD_ALIGN_PARAGRAPH.LEFT
+                _set_para_props(p, space_before_pt=0, space_after_pt=0, line_rule_mult=1.10, align=al)
+                if val:
+                    is_hint = val.startswith("[") and val.endswith("]")
+                    r = p.add_run(val)
+                    _set_run_props(
+                        r,
+                        font_name=self.font,
+                        size_pt=self.sz_table,
+                        italic=is_hint,
+                        color_hex=HEX_MUTED if is_hint else HEX_BODY,
+                        lang=self.lang,
+                    )
+
+        sp = self.doc.add_paragraph()
+        _set_para_props(sp, space_before_pt=0, space_after_pt=4)
+
     def add_ai_callout_loop(self, title: str, notice: str, loop_var: str, collection_expr: str, *, bullet: bool = False) -> None:
         """Warm amber-bordered AI Draft Callout Box containing a {%p for ... %} loop.
         The notice paragraph always remains inside the cell even if the collection is empty,
@@ -1309,17 +1367,30 @@ class TemplateBuilder:
         self.add_body(copy["s5_intro"])
         self.add_loop_table(
             headers=copy["s5_headers"],
-            col_widths_cm=[1.1, 2.5, 2.3, 4.3, 2.1, 2.0, 1.9, 1.2],
+            col_widths_cm=[1.1, 2.4, 2.2, 4.1, 2.0, 2.5, 1.9, 1.2],
             loop_var="s",
             collection_expr="attack_timeline",
             cell_exprs=[
                 "{{ s.ref }}", "{{ s.time }}", "{{ s.tactic }}", "{{ s.finding }}",
-                "{{ s.src }}", "{{ s.dst }}", "{{ s.account }}", "{{ s.events }}",
+                "{{ s.src }}", "{{ s.log_source }}", "{{ s.account }}", "{{ s.events }}",
             ],
             alignments=[
                 WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.LEFT,
                 WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.LEFT,
                 WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.RIGHT,
+            ],
+        )
+
+        # --- Section 5.1: Suspicious / Malicious Commands Placeholder -------
+        self.add_h2(copy["s5_cmds_h2"])
+        self.add_body(copy["s5_cmds_intro"])
+        self.add_placeholder_table(
+            headers=copy["s5_cmds_headers"],
+            col_widths_cm=[1.0, 2.5, 2.3, 2.0, 6.0, 3.6],
+            rows=copy["s5_cmds_rows"],
+            alignments=[
+                WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.LEFT,
+                WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.LEFT,
             ],
         )
 
@@ -1529,7 +1600,19 @@ COPY_TH = {
         "ตารางนี้เรียงลำดับเฉพาะข้อตรวจพบ (F1..Fn) และเหตุการณ์จากการติดตามร่องรอย (E1..En) ที่นักวิเคราะห์ยืนยันแล้ว "
         "เวลาทั้งหมดถูกปรับมาตรฐานเป็นเขตเวลา GMT+7 (+07:00)"
     ),
-    "s5_headers": ["อ้างอิง", "เวลา (GMT+7)", "กลยุทธ์ (Tactic)", "ข้อตรวจพบ / เหตุการณ์ (Finding)", "ต้นทาง (Src)", "ปลายทาง (Dst)", "บัญชี (Account)", "จำนวน"],
+    "s5_headers": ["อ้างอิง", "เวลา (GMT+7)", "กลยุทธ์ (Tactic)", "ข้อตรวจพบ / เหตุการณ์ (Finding)", "ต้นทาง (Src)", "แหล่งข้อมูล (Log source)", "บัญชี (Account)", "จำนวน"],
+    "s5_cmds_h2": "5.1 คำสั่งอันตราย / น่าสงสัยที่ตรวจพบ (Suspicious / Malicious Commands)",
+    "s5_cmds_intro": (
+        "ตารางสำหรับนักวิเคราะห์บันทึกคำสั่งอันตรายหรือคำสั่งที่น่าสงสัยที่ตรวจพบระหว่างการสอบสวน "
+        "(เช่น จากเครื่องมือ Suspicious commands หรือผลถอดรหัส PowerShell / Base64) "
+        "หากไม่พบคำสั่งอันตรายสามารถระบุ 'ไม่พบ' หรือลบหัวข้อย่อยนี้ก่อนส่งมอบรายงาน"
+    ),
+    "s5_cmds_headers": ["ลำดับ", "เวลา (GMT+7)", "เครื่อง (Log source)", "บัญชี (Account)", "คำสั่งที่ตรวจพบ (Command Line)", "วัตถุประสงค์ / หมายเหตุ (Analysis)"],
+    "s5_cmds_rows": [
+        ["C1", "[YYYY-MM-DD HH:MM:SS]", "[ชื่อเครื่อง]", "[ชื่อบัญชี]", "[ระบุคำสั่งอันตราย / ผลถอดรหัสที่ตรวจพบ]", "[ระบุวัตถุประสงค์ / เทคนิค MITRE ATT&CK]"],
+        ["C2", "", "", "", "", ""],
+        ["C3", "", "", "", "", ""],
+    ],
     "s6_title": "6. เส้นทางการโจมตี (Attack Path)",
     "s6_intro": "แผนภาพและตารางความเชื่อมโยงด้านล่างสร้างขึ้นจากข้อตรวจพบที่นักวิเคราะห์ยืนยันแล้วเท่านั้น",
     "s6_caption": "ภาพที่ 1: แผนภาพเส้นทางการโจมตี (Attack Path) จากเหตุการณ์ที่ยืนยันแล้ว",
@@ -1647,7 +1730,19 @@ COPY_EN = {
         "Chronological reconstruction of analyst-confirmed findings (F1..Fn) and tracked lead events (E1..En). "
         "All timestamps are normalized to GMT+7 (+07:00)."
     ),
-    "s5_headers": ["Ref", "Time (GMT+7)", "Tactic", "Confirmed Finding / Event", "Source", "Destination", "Account", "Events"],
+    "s5_headers": ["Ref", "Time (GMT+7)", "Tactic", "Confirmed Finding / Event", "Source", "Log source", "Account", "Events"],
+    "s5_cmds_h2": "5.1 Suspicious / Malicious Commands Observed",
+    "s5_cmds_intro": (
+        "Placeholder table for the analyst to record malicious or suspicious commands observed during the investigation "
+        "(e.g., from the Suspicious commands analyzer or decoded PowerShell/Base64 payloads). "
+        "If none were observed, note 'None observed' or remove this subsection prior to final release."
+    ),
+    "s5_cmds_headers": ["#", "Time (GMT+7)", "Log source", "Account", "Command Line", "Intent / Analyst Note"],
+    "s5_cmds_rows": [
+        ["C1", "[YYYY-MM-DD HH:MM:SS]", "[Hostname]", "[Account]", "[Paste malicious command / decoded payload]", "[Intent / MITRE ATT&CK technique]"],
+        ["C2", "", "", "", "", ""],
+        ["C3", "", "", "", "", ""],
+    ],
     "s6_title": "6. Attack Path",
     "s6_intro": "The diagram and edge summary below represent lateral movement and attack progression built solely from confirmed findings.",
     "s6_caption": "Figure 1: Reconstructed Attack Path derived from confirmed findings.",

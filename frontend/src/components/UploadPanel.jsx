@@ -14,10 +14,15 @@ const SUPPORTED_FORMATS = [
   { group: 'Windows', items: ['Security / Sysmon / System / Application, incl. Defender',
     '.evtx', 'event XML', 'Winlogbeat / NXLog JSON', 'Splunk WinEventLog text'] },
   { group: 'Linux / ESXi', items: ['OpenSSH sshd', 'Linux-PAM', 'VMware ESXi auth.log'] },
-  { group: 'Microsoft cloud', items: ['Entra ID sign-in CSV / JSON', 'Exchange Online message trace CSV'] },
+  { group: 'Cloud & Web', items: ['Entra ID sign-in CSV / JSON', 'Exchange Online message trace CSV',
+    'Supabase HTTP / Storage CSV'] },
+  { group: 'Universal Ingest', items: ['Structured CSV / TSV', 'JSON / NDJSON', 'KV / XML',
+    'ECS / CEF / LEEF', 'Splunk / Wazuh / Elastic / Graylog envelopes', 'Syslog / text (inferred & confirmed)'] },
   // FR-2.3: any of the above, compressed. A multi-file .zip becomes one case.
   { group: 'Compressed', items: ['.gz', '.zip (every file in it -> one evidence item)'] },
 ]
+
+const RETENTION_PRESETS = [7, 14, 30, 60, 90, 180, 365]
 
 let nextId = 1
 
@@ -39,6 +44,8 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
   const [newCompany, setNewCompany] = useState('')
   const [taskNames, setTaskNames] = useState([])
   const [name, setName] = useState('')
+  const [retentionDays, setRetentionDays] = useState('30')
+  const [retentionTouched, setRetentionTouched] = useState(false)
   const [note, setNote] = useState('')
   const [files, setFiles] = useState([]) // {id, file, pct, state: waiting|uploading|done|refused, msg}
   const [limits, setLimits] = useState(null)
@@ -66,7 +73,12 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
     }
     checkUpload(undefined, { signal: ac.signal })
       .then((info) => {
-        if (!ac.signal.aborted) setLimits(info)
+        if (!ac.signal.aborted) {
+          setLimits(info)
+          if (info?.default_retention_days != null && !retentionTouched) {
+            setRetentionDays(String(info.default_retention_days))
+          }
+        }
       })
       .catch(() => {})
     firstRef.current?.focus()
@@ -94,7 +106,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [busy, onClose])
 
-  const mayCreate = can('customer:manage')
+  const mayCreateCustomer = can('customer:manage')
   const mayUpload = can('case:upload')
   const tooBig = (f) => limits && f.size > limits.max_bytes
 
@@ -117,6 +129,12 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
       if (!name.trim()) return 'Give the task a name'
       if (taskNames.includes(name.trim().toLowerCase()))
         return `${companies.find((c) => c.company_id === companyId)?.name || 'This customer'} already has a task named "${name.trim()}" - open it and use Add evidence`
+      if (retentionDays.trim() !== '') {
+        const d = Number.parseInt(retentionDays, 10)
+        if (!Number.isInteger(d) || d < 1 || d > 3650) {
+          return 'Data retention after close must be between 1 and 3,650 days'
+        }
+      }
     }
     const pending = files.filter((f) => f.state !== 'done')
     if (!pending.length) return isNew ? 'Add at least one evidence file - a task starts with its first evidence' : 'Add at least one file'
@@ -156,6 +174,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
           companyName: ids ? '' : companyId === '__new__' ? newCompany.trim() : '',
           projectId: ids ? ids.projectId : '',
           projectName: ids ? '' : name.trim(),
+          retentionDays: !ids && isNew && retentionDays.trim() ? Number.parseInt(retentionDays, 10) : undefined,
           onProgress: (p) => mountedRef.current && update(f.id, { pct: Math.round(p * 100) }),
           signal: ac.signal,
         })
@@ -194,7 +213,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
   const label = isNew
     ? `Create task${files.length ? ` and upload ${files.length} file${files.length > 1 ? 's' : ''}` : ''}`
     : `Upload ${left || ''} file${left === 1 ? '' : 's'}`
-  const blockedWhy = isNew ? why('customer:manage') : why('case:upload')
+  const blockedWhy = isNew ? (why('project:create') || why('case:upload')) : why('case:upload')
 
   return (
     <div className="up-layer">
@@ -225,8 +244,11 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
                   {companies.map((c) => (
                     <option key={c.company_id} value={c.company_id}>{c.name}</option>
                   ))}
-                  <option value="__new__" disabled={!mayCreate}>+ New customer...{mayCreate ? '' : ' (Manager)'}</option>
+                  <option value="__new__" disabled={!mayCreateCustomer}>+ New customer...{mayCreateCustomer ? '' : ' (Manager)'}</option>
                 </select>
+                {!mayCreateCustomer && companies.length === 0 && (
+                  <span className="field-hint">No customers exist yet — ask a manager to add the first customer.</span>
+                )}
                 {companyId === '__new__' && (
                   <input type="text" placeholder="New customer name" aria-label="New customer name" value={newCompany}
                          disabled={busy} onChange={(e) => setNewCompany(e.target.value)} />
@@ -237,6 +259,36 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
                 <input id="up-name" type="text" placeholder="e.g. RDS01 intrusion" value={name} disabled={busy}
                        onChange={(e) => setName(e.target.value)} />
                 <span className="field-hint">How the team will find it in Tasks</span>
+              </div>
+              <div className="up-field">
+                <label htmlFor="up-retention">Data retention after Close Task (days)</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <input
+                    id="up-retention"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    step={1}
+                    value={retentionDays}
+                    disabled={busy}
+                    onChange={(e) => { setRetentionTouched(true); setRetentionDays(e.target.value) }}
+                    style={{ width: 88 }}
+                  />
+                  {RETENTION_PRESETS.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      className="rv-btn"
+                      disabled={busy}
+                      onClick={() => { setRetentionTouched(true); setRetentionDays(String(p)) }}
+                    >
+                      {p}d
+                    </button>
+                  ))}
+                </div>
+                <span className="field-hint">
+                  Agreed with customer — auto-deletes all task data this many days after closing (default {limits?.default_retention_days ?? 30} days; can also be adjusted when closing)
+                </span>
               </div>
             </>
           )}
@@ -293,7 +345,10 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
 
           <details className="up-formats">
             <summary>Supported formats</summary>
-            <p className="muted">A format not listed is kept as evidence but not analysed.</p>
+            <p className="muted">
+              Built-in formats run with product rules; other structured logs enter Universal Ingest (inferred and confirmed
+              before reporting). Binary or unstructured files are kept as evidence without analysis.
+            </p>
             {SUPPORTED_FORMATS.map((g) => (
               <div className="format-group" key={g.group}>
                 <span className="format-group-label">{g.group}</span>

@@ -430,6 +430,139 @@ def main() -> int:
     check("Earlier analyst decisions" not in b1_prompt and "Scheduled nightly backup" not in b1_prompt,
           "Customer B's triage prompt contains zero data from Customer A (gotcha #40)")
 
+    # ── 8. Task-ordered background AI review queue + live preemption by P0/P1 interactive calls ─
+    print("\n8. task-ordered triage queue & interactive preemption")
+    import asyncio as _asyncio
+    import threading as _threading
+    import time as _time
+    from app.services.ai import json_call
+
+    pj_t_old = storage.create_project(co_a, "Old Triage Task", "test@x")
+    pj_t_new = storage.create_project(co_a, "New Triage Task", "test@x")
+    for pj_obj, ts_iso in ((pj_t_old, "2026-01-01T00:00:00+00:00"), (pj_t_new, "2026-01-05T00:00:00+00:00")):
+        pp = storage.project_path(co_a, pj_obj["project_id"])
+        pd = json.loads(pp.read_text(encoding="utf-8"))
+        pd["created_at"] = ts_iso
+        pp.write_text(json.dumps(pd), encoding="utf-8")
+
+    def _make_triage_case(name: str, pj_obj: dict) -> str:
+        c_ = storage.create_case(
+            name, "csv", 10, company_id=co_a, company_name="Customer Alpha",
+            project=pj_obj,
+        )["case_id"]
+        con = db.init(c_)
+        con.execute(
+            "INSERT INTO raw_events (row_id, ts, srcip, dstip, username, verdict, bytes_sent) "
+            "VALUES (0, TIMESTAMP '2026-10-01 03:00:00', '192.168.1.50', '198.51.100.77', 'alice', 'allow', 500)"
+        )
+        con.execute(
+            "INSERT INTO findings (row_id, rid, lvl, descr, mitre) VALUES "
+            "(0, 'R2002', 2, 'Suspicious probe', ['T1046'])"
+        )
+        con.close()
+        storage.update_case(c_, status="ready")
+        return c_
+
+    def _valid_triage_resp(payload: dict) -> dict:
+        ids = list(payload["_schema"]["properties"]["reviews"]["properties"])
+        reviews = {
+            s: {
+                "what_happened": {"text": "probe activity", "facts": [f"{s}.f1"]},
+                "why_it_fired": {"text": "rule R2002 fired", "facts": [f"{s}.f1"]},
+                "points_to_attack": [{"text": "probe target", "facts": [f"{s}.f1"]}],
+                "points_to_ordinary_cause": [],
+                "resembles_false_positive": "none",
+                "not_shown": ["payload"],
+                "check_next": "check logs",
+            }
+            for s in ids
+        }
+        return {
+            "choices": [{"message": {"content": json.dumps({"reviews": reviews})}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+        }
+
+    cid_gate = _make_triage_case("gate.csv", pj_t_old)
+    cid_new_q = _make_triage_case("new_q.csv", pj_t_new)
+    cid_old_q = _make_triage_case("old_q.csv", pj_t_old)
+
+    order_seen: list[str] = []
+    gate_started = _threading.Event()
+    gate_release = _threading.Event()
+    call_counter = {"n": 0}
+
+    async def order_chat(client, payload):
+        call_counter["n"] += 1
+        idx = call_counter["n"]
+        if idx == 1:
+            gate_started.set()
+            while not gate_release.is_set():
+                await _asyncio.sleep(0.02)
+        order_seen.append(payload["messages"][1]["content"])
+        return _valid_triage_resp(payload)
+
+    llm._chat = order_chat
+    # Wait for any prior worker activity to settle, then occupy worker with cid_gate
+    triage.wait_idle(10)
+    triage.enqueue(cid_gate)
+    check(gate_started.wait(10), "gate case entered triage worker")
+    # Enqueue NEWER task first, OLDER task second -> older task must jump ahead of newer task!
+    triage.enqueue(cid_new_q)
+    triage.enqueue(cid_old_q)
+    snap = triage.queue_status()
+    check(snap["queued_cases"] == [cid_old_q, cid_new_q],
+          f"triage queue ordered oldest task first ({snap['queued_cases']})")
+    gate_release.set()
+    check(triage.wait_idle(15), "task-ordered triage queue drained cleanly")
+
+    # Preemption test: an in-flight slow P2 background triage call is cancelled immediately
+    # when an interactive P0/P1 call starts, interactive finishes fast, and triage resumes cleanly.
+    cid_pre = _make_triage_case("preempt.csv", pj_t_old)
+    bg_in_flight = _threading.Event()
+    events_log: list[str] = []
+    bg_attempts = {"n": 0}
+
+    async def preempt_chat(client, payload):
+        prio = payload.get("_priority", llm.PRIORITY_URGENT)
+        if prio == llm.PRIORITY_BACKGROUND:
+            bg_attempts["n"] += 1
+            if bg_attempts["n"] == 1:
+                events_log.append("bg_started")
+                bg_in_flight.set()
+                try:
+                    await _asyncio.sleep(10.0)
+                except _asyncio.CancelledError:
+                    events_log.append("bg_cancelled")
+                    raise
+            events_log.append("bg_resumed_done")
+            return _valid_triage_resp(payload)
+        events_log.append("interactive_ran")
+        await _asyncio.sleep(0.2)
+        return {
+            "choices": [{"message": {"content": json.dumps({"ok": True})}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+        }
+
+    llm._chat = preempt_chat
+    triage.enqueue(cid_pre)
+    check(bg_in_flight.wait(10), "background triage batch started in-flight")
+    t0 = _time.monotonic()
+    with llm.call_priority(llm.PRIORITY_URGENT, "Explain command"):
+        inter_parsed, inter_meta = json_call.call_json("sys", "usr", {"type": "object"}, max_tokens=100)
+    inter_elapsed = _time.monotonic() - t0
+    check(inter_meta.get("status") == "ok" and inter_parsed == {"ok": True},
+          "interactive P0 request succeeded during background triage")
+    check(inter_elapsed < 3.0, f"interactive P0 request was not blocked by 10s background call ({inter_elapsed:.2f}s)")
+    check(triage.wait_idle(15), "preempted background triage auto-resumed and finished")
+    st_pre = storage.load_manifest(cid_pre)["ai_review"]
+    check("bg_cancelled" in events_log and "bg_resumed_done" in events_log,
+          f"in-flight background call was cancelled and resumed ({events_log})")
+    check(st_pre["status"] == "done" and st_pre["failed"] == 0 and st_pre["done"] == 1,
+          f"preemption caused zero failures and produced full review ({st_pre})")
+    q_snap = llm.queue_status()
+    check(q_snap["active"] == [] and q_snap["waiting"] == [] and not q_snap["preempting_background"],
+          "llm.queue_status() is clean after completion")
+
     print("\nTRIAGE OK" if not FAILED else f"\n{len(FAILED)} FAILED")
     return 1 if FAILED else 0
 

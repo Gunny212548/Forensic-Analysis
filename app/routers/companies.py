@@ -1,10 +1,13 @@
 import asyncio
+import json
+import re
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from ..services.access import authz
-from ..services.case import case_flow, customer_delete, overview, projects, task_views, tracking, window
+from ..services.case import case_flow, customer_delete, overview, projects, retention, task_iocs, task_views, tracking, window
 from ..services.store import activity_log, storage
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
@@ -12,7 +15,7 @@ router = APIRouter(prefix="/api/companies", tags=["companies"])
 tasks_router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 
-def _require_read(request: Request, company_id: str) -> None:
+def _require_read(request: Request, company_id: str | None = None) -> None:
     try:
         authz.require(request.state.user, authz.READ, company_id)
     except authz.Forbidden as exc:
@@ -23,6 +26,7 @@ def _require_read(request: Request, company_id: str) -> None:
 def list_all_projects(request: Request):
     """Every customer's projects with what each holds and its customer's name, Open first,
     then the latest activity (projects.summary_all). Sync: it reads case DuckDBs (cached)."""
+    _require_read(request)
     user = request.state.user
     return [r for r in projects.summary_all() if authz.can(user, authz.READ, r.get("company_id"))]
 
@@ -33,6 +37,7 @@ class CompanyIn(BaseModel):
 
 @router.get("")
 def list_companies(request: Request):
+    _require_read(request)
     user = request.state.user
     return [c for c in storage.list_companies() if authz.can(user, authz.READ, c.get("company_id"))]
 
@@ -42,6 +47,7 @@ def list_companies(request: Request):
 # like /api/overview: FastAPI runs a plain `def` in its threadpool.
 @router.get("/summary")
 def company_summary(request: Request):
+    _require_read(request)
     user = request.state.user
     data = overview.customers()
     visible = [c for c in data["customers"] if authz.can(user, authz.READ, c.get("company_id"))]
@@ -141,11 +147,31 @@ async def _project_change(request: Request, action: str, company_id: str, change
         raise HTTPException(400, str(exc))
 
 
-# Close or reopen a project (docs/specs/projects.md P1, Q110 / Q113): manager and admin;
+# Close or reopen a project (docs/specs/projects.md P1, Q110 / Q113): manager / superadmin only;
 # closing is refused while a case of it is not processed or a suggestion not decided.
+# Accepts optional per-task retention settings {retention_days, legal_hold, legal_hold_reason}
+# agreed with the customer so they are applied atomically on close.
 @router.post("/{company_id}/projects/{project_id}/close")
-async def close_project(company_id: str, project_id: str, request: Request):
-    return await _project_change(request, authz.CUSTOMERS, company_id, projects.close, company_id, project_id)
+async def close_project(
+    company_id: str,
+    project_id: str,
+    request: Request,
+    body: dict | None = Body(default=None),
+):
+    payload = body or {}
+    kwargs = {}
+    if "retention_days" in payload:
+        kwargs["retention_days"] = payload["retention_days"]
+    if "legal_hold" in payload:
+        kwargs["legal_hold"] = payload["legal_hold"]
+    if "legal_hold_reason" in payload:
+        kwargs["legal_hold_reason"] = payload["legal_hold_reason"]
+
+    def _do_close(cid: str, pid: str, actor: str) -> dict:
+        proj = projects.close(cid, pid, actor, **kwargs)
+        return {**proj, "retention": retention.schedule_for(proj)}
+
+    return await _project_change(request, authz.CUSTOMERS, company_id, _do_close, company_id, project_id)
 
 
 @router.post("/{company_id}/projects/{project_id}/reopen")
@@ -237,16 +263,20 @@ def task_events(
     offset: int = Query(0, ge=0, le=500_000),
     since: str | None = None,
     until: str | None = None,
+    q: str | None = Query(None, max_length=200),
+    case_id: str | None = Query(None, max_length=128),
 ):
     """The task's Timeline: the events of every case in event time, each naming its case and
-    file (task_views.events). `since` / `until` as on a case's /events, GMT+7."""
+    file (task_views.events). `since` / `until` as on a case's /events, GMT+7; optional `q`
+    and `case_id` filter events across or within evidence files."""
     _require_read(request, company_id)
     try:
         lo, hi = window.window(since, until)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     try:
-        return task_views.events(company_id, project_id, only_flagged, limit, offset, lo, hi)
+        return task_views.events(company_id, project_id, only_flagged, limit, offset, lo, hi,
+                                 q=q, case_id=case_id)
     except LookupError:
         raise HTTPException(404, "Task not found")
 
@@ -315,6 +345,107 @@ def task_graph_edge(
         return task_views.edge_story(company_id, project_id, src, dst)
     except LookupError:
         raise HTTPException(404, "Task not found")
+
+
+@router.get("/{company_id}/projects/{project_id}/iocs")
+def get_task_iocs(
+    company_id: str,
+    project_id: str,
+    request: Request,
+    scope: str = Query("confirmed"),
+):
+    """Deduplicated IOCs extracted directly in SQL from the task's evidence files."""
+    _require_read(request, company_id)
+    try:
+        return task_iocs.extract(company_id, project_id, scope=scope)
+    except LookupError:
+        raise HTTPException(404, "Task not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.get("/{company_id}/projects/{project_id}/iocs/export")
+def export_task_iocs(
+    company_id: str,
+    project_id: str,
+    request: Request,
+    format: str = Query("csv"),
+    scope: str = Query("confirmed"),
+    kind: str | None = Query(None),
+    defang: bool = Query(False),
+):
+    """Download the task's extracted IOCs as CSV, plain/defanged TXT, or OASIS STIX 2.1 Bundle."""
+    _require_read(request, company_id)
+    fmt = format.strip().lower()
+    if fmt not in ("csv", "txt", "stix"):
+        raise HTTPException(400, "format must be csv, txt, or stix")
+    norm_kind = kind.strip().lower() if kind and kind.strip() else None
+    try:
+        data = task_iocs.extract(company_id, project_id, scope=scope)
+        if fmt == "csv":
+            body = task_iocs.export_csv(data, kind=norm_kind, defang_values=defang)
+            media_type = "text/csv; charset=utf-8"
+            ext = "csv"
+        elif fmt == "txt":
+            body = task_iocs.export_txt(data, kind=norm_kind, defang_values=defang)
+            media_type = "text/plain; charset=utf-8"
+            ext = "txt"
+        else:
+            bundle = task_iocs.export_stix(data, kind=norm_kind)
+            body = json.dumps(bundle, indent=2)
+            media_type = "application/stix+json; charset=utf-8"
+            ext = "stix.json"
+    except LookupError:
+        raise HTTPException(404, "Task not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+    activity_log.record(
+        "ioc_exported",
+        request.state.user["email"],
+        company_id=company_id,
+        project_id=project_id,
+        format=fmt,
+        scope=scope,
+        kind=norm_kind or "all",
+        defang=defang,
+    )
+    safe_pj = re.sub(r"[^A-Za-z0-9._-]", "_", project_id)
+    kind_part = f"-{norm_kind}" if norm_kind else ""
+    fname = f"iocs-{safe_pj}-{scope}{kind_part}.{ext}"
+    return Response(
+        content=body,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.put("/{company_id}/projects/{project_id}/retention")
+def put_project_retention(company_id: str, project_id: str, request: Request, body: dict = Body(...)):
+    """Set or clear per-task retention days override and/or Legal Hold (manager & superadmin)."""
+    try:
+        authz.require(request.state.user, authz.CUSTOMERS, company_id)
+    except authz.Forbidden as exc:
+        raise HTTPException(403, str(exc))
+    body = body or {}
+    kwargs = {}
+    if "retention_days" in body:
+        kwargs["retention_days"] = body["retention_days"]
+    if "legal_hold" in body:
+        kwargs["legal_hold"] = body["legal_hold"]
+    if "legal_hold_reason" in body:
+        kwargs["legal_hold_reason"] = body["legal_hold_reason"]
+    if not kwargs:
+        raise HTTPException(400, "provide retention_days, legal_hold, and/or legal_hold_reason")
+    try:
+        return retention.set_task_retention(company_id, project_id, request.state.user["email"], **kwargs)
+    except LookupError:
+        raise HTTPException(404, "Task not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 # What deleting the project would remove, and the cases that block it now (P3).

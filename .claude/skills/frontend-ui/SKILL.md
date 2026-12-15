@@ -20,8 +20,11 @@ tiles, Suggestions by day (stacked by level), Analyst decisions (segmented bar),
 Tasks by stage (bars), ATT&CK tactics, Top rules + Top affected, then the By customer / Tasks table -
 `Overview.jsx` `Charts`, `LevelColumns`, `DecisionBar`, `HBars`; `.ov-*` chart styles at the end of
 styles.css. The task page's folded "Task dashboard" is unchanged. **Never every customer together**
-(the user, 2026-11-24): `#/dashboard` alone is `ChooseCustomer` - a `CustomerCard` per customer, its own figures
-from `by_customer`, never summed; the levels below that describe an all-customers view are history.
+(the user, 2026-11-24) and **never multiple unrelated tasks combined into one chart** (the user,
+2026-12-10, gotcha #106): `#/dashboard` alone is `ChooseCustomer` - a `CustomerCard` per customer,
+its own figures from `by_customer`, never summed; inside a customer, `TaskTabs` (`Open tasks (N)`,
+individual Task tabs, `Closed (K)`) + `TaskCardGrid` (`.ov-cards`, 16 px gap) isolate charts strictly
+to one task at a time; the levels below that describe an all-customers view are history.
 
 **Since 2026-11-23 the Overview has two levels** (`#/dashboard`, `#/dashboard/<co>`; gotcha #88): the
 third, one project's, is on the task page - its summary card above the steps and the rest folded
@@ -84,22 +87,26 @@ frontend/src/
   api.js               barrel re-export over frontend/src/api/{http,auth,cases,findings,reports,ai}.js (#104)
   format.js            fmtBytes/fmtTime/shortTs + the status & severity maps
   theme.js             light / dark, kept per browser in localStorage fa_theme
-  pages/               Overview (#/dashboard[/<co>], two levels; TaskOverview) ·
+  pages/               Overview (#/dashboard[/<co>], two levels; TaskTabs +
+                       TaskCardGrid, single-task charts only; TaskOverview) ·
                        Tasks (#/tasks, every customer's projects - "tasks" on
                        screen - + New task) · TaskPage (#/tasks/<co>/<pj>/<step>
-                       [/<case>]: the only working page, six steps over every
-                       case, gotcha #88) · Reports (#/reports, every project's
+                       [/<case>]: the only working page, seven steps over every
+                       case — incl. Step 6 IOCs via TaskIocsPanel.jsx, gotchas
+                       #88, #106) · Reports (#/reports, every project's
                        report files to download; #/reports/<case> still
-                       redirects) · Findings · FindingDetail · Customers
-                       (Delete per row) · CustomerDetail (the customer's tasks
-                       and files, move a file into another task) ·
+                       redirects) · Findings (#/findings deep link kept;
+                       removed from Sidebar Work menu, #106) · FindingDetail ·
+                       Customers (search + direct Dashboard link + Delete per row) ·
+                       CustomerDetail (the customer's tasks, evidence files, move
+                       file, and Saved parser profiles revoke, #106) ·
                        [CaseFlow and Cases went on 2026-11-23: #/case/<id>[/<step>]
                        and #/cases redirect, App.jsx caseAddress]
                        EvidencePanel (components/: one file of a task in a side
                        sheet - how it was read, custody, period, method and
                        Re-process, events in file order, exports, Delete) ·
-                       Users (the Settings menu item, admin: accounts,
-                       IntelStatusPanel and ReportSkeleton) · Llm (#/llm, Manage > LLM, admin: model
+                       Users (the Settings menu item, admin/superadmin: accounts,
+                       RetentionPolicyPanel, IntelStatusPanel and ReportSkeleton, #107) · Llm (#/llm, Manage > LLM, admin/superadmin: model
                        profiles as cards + a side-sheet editor, gotcha #89) · Password
                        (#/password, the account's own password, 2026-11-30; the
                        sidebar shows a menu item only to a role with its `need`) · Login ·
@@ -108,12 +115,21 @@ frontend/src/
                        cards.jsx (summary card, area card, stat tile, folding
                        section) · icons.jsx (stroke icons, inline SVG)
                        FollowPanel (following the attacker: leads, facts, Attack
-                       event / Not related, gotcha #95) ·
-                       EventsTable · ReviewPanel (Attack events, by area and
-                       rule) · AiReview · FindingEvents · RuleCard (Sigma/ADS)
+                       event / Not related, wrapped raw log table `.fl-events-wrap` /
+                       `.fl-raw-text`, gotchas #95, #106) ·
+                       EventsTable (Timeline with 2-row toolbar & From-anchored time-range stepper
+                       `.tw-stepper`, #106, #107) · ReviewPanel (Attack events, by area and rule,
+                       unified Filter + prominent `INVESTIGATION TOOLS` bar, compact decided cards
+                       with `Details ▾`, SQL-only instant Suspicious & encoded commands, #106, #107) ·
+                       AiReview (2-column scannable attack/ordinary comparison + `More details ▾`, #107) ·
+                       RetentionPolicyPanel (Settings global 30d retention policy + sweep, #107) · FindingEvents · RuleCard (Sigma/ADS) ·
                        Evidence (custody) · Mapping (how each file was read) ·
                        Period · Reprocess · ProfilePanel · Veris ·
                        DeleteCase · DeleteCustomer · AttackGraph ·
+                       AttackGraphExplore (filter bar + external `<SidePanel>` in
+                       `.agx-stage` outside `.agx-wrap`, #106) · TaskIocsPanel
+                       (click-to-copy IOCs + inline VT/AbuseIPDB check, #106) ·
+                       EnrichmentPanel (VT/AbuseIPDB key config & Test key status) ·
                        AttackTimelineView (a case's and a project's) · RiskTables
                        (the risk ranking; analysis.jsx's narrative parts went
                        with it on 2026-11-23, gotcha #86) · common.jsx (severity
@@ -130,9 +146,7 @@ Upload page's "My recent uploads" were the cases whose `evidence.recorded_by`
 is the signed-in account, from `GET /api/cases`; the Upload page and that list went on 2026-11-23 -
 the upload is `components/UploadPanel.jsx`, opened from Tasks and from a task's page).
 
-**The upload panel (2026-11-23).** `UploadPanel.jsx` slides in from the right: mode `new` (customer or a
-new one, task name, files, note - a manager's) or `add` (files and a note into one task -
-an analyst's too). Each file is one case, sent one after another; the first makes the customer and the
+**The upload panel (2026-11-23; updated 2026-12-10, #106; 2026-12-15, #107).** `UploadPanel.jsx` slides in from the right: mode `new` (existing customer + task name + customer-agreed retention days defaulting to global policy `30d` + files + note — Analyst and up via `project:create`; creating a new customer remains Manager/Superadmin via `customer:manage`) or `add` (files and a note into one task - an analyst's too). Each file is one case, sent one after another; the first makes the customer and the
 task. No question since 2026-11-24 (the user; `Question.jsx` deleted, gotcha #88). A new task's name may not be one the
 customer has (the upload finds a task by name and would file into it silently). **Copy a `FileList`
 before clearing its input**: it is live, and clearing `input.value` before React ran the state update

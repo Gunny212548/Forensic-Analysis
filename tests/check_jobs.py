@@ -72,7 +72,7 @@ def main() -> int:
 
     lock = threading.Lock()
     st = {"now": 0, "max": 0, "runs": {}, "seen_status": {}, "boom": set(), "running": set(),
-          "block": {}, "suspects": set(), "violations": []}
+          "block": {}, "suspects": set(), "violations": [], "started": [], "finished": []}
 
     def runner(case_id, path, kind):
         with lock:
@@ -80,6 +80,7 @@ def main() -> int:
             st["max"] = max(st["max"], st["now"])
             st["runs"][case_id] = st["runs"].get(case_id, 0) + 1
             st["seen_status"][case_id] = storage.load_manifest(case_id)["status"]
+            st["started"].append(case_id)
             others = st["running"] - {case_id}
             if others and (case_id in st["suspects"] or others & st["suspects"]):
                 st["violations"].append(case_id)
@@ -98,6 +99,7 @@ def main() -> int:
             with lock:
                 st["now"] -= 1
                 st["running"].discard(case_id)
+                st["finished"].append(case_id)
 
     def wait_running(case_id: str) -> bool:
         end = time.monotonic() + 10
@@ -232,6 +234,70 @@ def main() -> int:
     check(storage.load_manifest(bad)["status"] == "failed", "the raising job's case is failed")
     check("simulated crash" in (storage.load_manifest(bad).get("error") or ""), "with the error text")
     check(storage.load_manifest(good)["status"] == "ready", "the next job still ran")
+    check(jobs.pending() == [], "no job file left behind")
+
+    print("older task finishes before newer task starts, same task still runs in parallel")
+    pj_old = storage.create_project(company["company_id"], "Older Task", "test@x")
+    pj_new = storage.create_project(company["company_id"], "Newer Task", "test@x")
+    # Pin deterministic created_at timestamps so pj_old is strictly older than pj_new.
+    p_old_path = storage.project_path(company["company_id"], pj_old["project_id"])
+    p_new_path = storage.project_path(company["company_id"], pj_new["project_id"])
+    import json
+    p_old_data = json.loads(p_old_path.read_text(encoding="utf-8"))
+    p_old_data["created_at"] = "2026-01-01T00:00:00+00:00"
+    p_old_path.write_text(json.dumps(p_old_data), encoding="utf-8")
+    p_new_data = json.loads(p_new_path.read_text(encoding="utf-8"))
+    p_new_data["created_at"] = "2026-01-02T00:00:00+00:00"
+    p_new_path.write_text(json.dumps(p_new_data), encoding="utf-8")
+
+    old1 = storage.create_case("old1.csv", "csv", 1, company_id=company["company_id"],
+                               company_name=company["name"], project=pj_old)["case_id"]
+    old2 = storage.create_case("old2.csv", "csv", 1, company_id=company["company_id"],
+                               company_name=company["name"], project=pj_old)["case_id"]
+    new1 = storage.create_case("new1.csv", "csv", 1, company_id=company["company_id"],
+                               company_name=company["name"], project=pj_new)["case_id"]
+    st["started"].clear()
+    st["finished"].clear()
+    st["block"][old1] = threading.Event()
+    st["block"][old2] = threading.Event()
+    jobs.submit(old1, scratch / "x.csv", "csv")
+    check(wait_running(old1), "old1 started")
+    # Submit newer task BEFORE the second file of the older task
+    jobs.submit(new1, scratch / "x.csv", "csv")
+    time.sleep(0.1)
+    with lock:
+        new1_blocked_while_old_runs = (new1 not in st["running"] and new1 not in st["started"])
+    check(new1_blocked_while_old_runs, "newer task waits while older task is still running")
+    jobs.submit(old2, scratch / "x.csv", "csv")
+    check(wait_running(old2), "second file of the SAME older task runs in parallel")
+    with lock:
+        still_waiting = new1 not in st["started"]
+    check(still_waiting, "newer task still waits while both older-task files run")
+    st["block"][old1].set()
+    st["block"][old2].set()
+    check(jobs.wait_idle(30), "all three task-ordered jobs finished")
+    check(st["started"].index(old2) < st["started"].index(new1), "older task files started before newer task")
+    check(max(st["finished"].index(old1), st["finished"].index(old2)) < len(st["finished"]), "all recorded")
+    check(jobs.pending() == [], "no job file left behind")
+
+    print("recover() orders oldest task first across different customers")
+    jobs.stop()
+    co_early_alpha = storage.create_company("AAA Alphabetically Earlier")
+    pj_alpha_new = storage.create_project(co_early_alpha["company_id"], "Alpha Newer Task", "test@x")
+    p_an_path = storage.project_path(co_early_alpha["company_id"], pj_alpha_new["project_id"])
+    p_an_data = json.loads(p_an_path.read_text(encoding="utf-8"))
+    p_an_data["created_at"] = "2026-01-05T00:00:00+00:00"
+    p_an_path.write_text(json.dumps(p_an_data), encoding="utf-8")
+    rec_new = storage.create_case("rn.csv", "csv", 1, company_id=co_early_alpha["company_id"],
+                                  company_name=co_early_alpha["name"], project=pj_alpha_new)["case_id"]
+    rec_old = storage.create_case("ro.csv", "csv", 1, company_id=company["company_id"],
+                                  company_name=company["name"], project=pj_old)["case_id"]
+    job_file(rec_new, running=False, attempts=0, enqueued_at="2026-01-05T00:00:01+00:00")
+    job_file(rec_old, running=False, attempts=0, enqueued_at="2026-01-01T00:00:01+00:00")
+    out = jobs.recover()
+    check(out["requeued"] == [rec_old, rec_new], "recover() requeued older task before alphabetically-earlier newer task")
+    jobs.start(workers=2)
+    check(jobs.wait_idle(30), "recovered task-ordered jobs finished")
     check(jobs.pending() == [], "no job file left behind")
 
     print("FAILED: " + "; ".join(FAILED) if FAILED else "ALL OK")

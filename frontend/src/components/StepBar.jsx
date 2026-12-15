@@ -18,17 +18,17 @@ export function taskStepHref(companyId, projectId, id) {
   return `#/tasks/${encodeURIComponent(companyId)}/${encodeURIComponent(projectId)}/${id}`
 }
 
-export default function StepBar({ hrefOf, flow, current }) {
+export default function StepBar({ hrefOf, flow, current, hideNext = false }) {
   const steps = flow?.steps || []
   const i = steps.findIndex((s) => s.id === current)
-  const next = i >= 0 && i < steps.length - 1 ? steps[i + 1] : null
+  const next = !hideNext && i >= 0 && i < steps.length - 1 ? steps[i + 1] : null
   return (
     <nav className="stepbar" aria-label="Task steps">
       <ol>
         {steps.map((s, n) => (
           <li key={s.id} className={`step step-${s.state}${s.id === current ? ' current' : ''}`}>
             <a href={hrefOf(s.id)} aria-current={s.id === current ? 'step' : undefined}
-               title={s.reason}>
+               title={`${s.title} — ${STATE_LABEL[s.state] || s.state}${s.reason ? `: ${s.reason}` : ''}`}>
               <span className="step-n">{s.state === 'done' ? '✓' : n + 1}</span>
               <span className="step-text">
                 <span className="step-title">
@@ -36,8 +36,7 @@ export default function StepBar({ hrefOf, flow, current }) {
                   {flow.recommended === s.id && s.id !== current && <span className="step-rec"> · next</span>}
                 </span>
                 <span className="step-state">
-                  {STATE_LABEL[s.state] || s.state}
-                  {s.remaining ? ` · ${s.remaining} left` : ''}
+                  {s.remaining ? `${s.remaining} left` : (STATE_LABEL[s.state] || s.state)}
                 </span>
               </span>
             </a>

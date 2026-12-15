@@ -21,6 +21,14 @@ vi.mock('./pages/TaskPage.jsx', () => ({
   ),
 }))
 
+vi.mock('./pages/Users.jsx', () => ({
+  default: () => <div data-testid="mock-users-page">Settings</div>,
+}))
+
+vi.mock('./pages/Llm.jsx', () => ({
+  default: () => <div data-testid="mock-llm-page">LLM</div>,
+}))
+
 import { AUTH_REQUIRED, getLoginConfig, getMe, getOverview, listFindings, logout } from './api.js'
 
 const ANALYST_USER = {
@@ -29,6 +37,22 @@ const ANALYST_USER = {
   role: 'analyst',
   has_password: true,
   permissions: ['data:read'],
+}
+
+const ADMIN_USER = {
+  email: 'admin@company.com',
+  name: 'System Admin',
+  role: 'admin',
+  has_password: true,
+  permissions: ['account:manage'],
+}
+
+const SUPERADMIN_USER = {
+  email: 'superadmin@gmail.com',
+  name: 'Superadmin',
+  role: 'superadmin',
+  has_password: true,
+  permissions: ['data:read', 'account:manage', 'customer:manage'],
 }
 
 describe('App session and routing safety', () => {
@@ -85,13 +109,13 @@ describe('App session and routing safety', () => {
     expect(logout).toHaveBeenCalledTimes(1)
   })
 
-  it('transitions to #/login on AUTH_REQUIRED and clears the previous open findings badge', async () => {
+  it('transitions to #/login on AUTH_REQUIRED and hides Findings from main Work menu', async () => {
     getMe.mockResolvedValueOnce(ANALYST_USER)
-    listFindings.mockResolvedValueOnce({ undecided_count: 7 })
 
     render(<App />)
 
-    expect(await screen.findByText('7')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Findings' })).not.toBeInTheDocument()
 
     await act(async () => {
       window.dispatchEvent(new Event(AUTH_REQUIRED))
@@ -118,5 +142,49 @@ describe('App session and routing safety', () => {
 
     expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to Dashboard' })).toHaveAttribute('href', '#/dashboard')
+  })
+
+  it('redirects Admin away from #/dashboard to #/settings and hides all customer navigation links', async () => {
+    window.location.hash = '#/dashboard'
+    getMe.mockResolvedValueOnce(ADMIN_USER)
+
+    render(<App />)
+
+    await waitFor(() => expect(window.location.hash).toBe('#/settings'))
+    expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'LLM' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Dashboard' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Incident Tasks' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Reports' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Customers' })).not.toBeInTheDocument()
+    expect(getOverview).not.toHaveBeenCalled()
+    expect(listFindings).not.toHaveBeenCalled()
+  })
+
+  it('blocks Admin from opening direct customer URLs without calling customer APIs', async () => {
+    window.location.hash = '#/customers'
+    getMe.mockResolvedValueOnce(ADMIN_USER)
+
+    render(<App />)
+
+    expect(await screen.findByRole('heading', { name: 'Customer data restricted' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to Settings' })).toHaveAttribute('href', '#/settings')
+    expect(getOverview).not.toHaveBeenCalled()
+    expect(listFindings).not.toHaveBeenCalled()
+  })
+
+  it('gives Superadmin access to both customer work and admin settings navigation', async () => {
+    window.location.hash = '#/dashboard'
+    getMe.mockResolvedValueOnce(SUPERADMIN_USER)
+
+    render(<App />)
+
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Incident Tasks' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Reports' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Customers' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'LLM' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument()
   })
 })

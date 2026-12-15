@@ -603,7 +603,7 @@ def confirmed_events(case_id: str, manifest: dict) -> list[dict]:
     con = db.connect(case_id, read_only=True)
     try:
         found = con.execute(f"""
-            SELECT row_id, ts, srcip, dstip, dstport, username, hostname, action, substr(raw, 1, {_RAW_CHARS})
+            SELECT row_id, ts, srcip, dstip, dstport, username, hostname, action, product, substr(raw, 1, {_RAW_CHARS})
             FROM raw_events WHERE row_id IN (SELECT unnest(from_json(?, '["BIGINT"]')))
             ORDER BY ts NULLS LAST, row_id""", [json.dumps(rows)]).fetchall()
     finally:
@@ -613,9 +613,9 @@ def confirmed_events(case_id: str, manifest: dict) -> list[dict]:
     return [{"case_id": case_id, "case_file": manifest.get("original_filename"), "row_id": int(r),
              "drawn": src is not None and (dst is not None or host is not None),
              "ts": _fmt_ts(ts) or None, "src": src, "dst": dst, "port": port, "account": user, "host": host,
-             "event": EVENT_TYPES.get(action, action) if action else None, "raw": raw,
+             "event": EVENT_TYPES.get(action, action) if action else None, "product": prod, "raw": raw,
              "actor": state[int(r)]["actor"], "marked_at": state[int(r)]["ts"], "origin": state[int(r)]["origin"]}
-            for r, ts, src, dst, port, user, host, action, raw in found]
+            for r, ts, src, dst, port, user, host, action, prod, raw in found]
 
 
 def describe_events(company_id: str, project_id: str, refs: list[dict]) -> list[dict]:

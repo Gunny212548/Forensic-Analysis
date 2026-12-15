@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 
 from .. import config
 from ..services.access import authz
+from ..services.case import retention
 from ..services.ingest import archive
 from ..services.store import activity_log, custody, jobs, storage
 
@@ -47,9 +48,10 @@ def capacity_problem(size: int) -> tuple[int, str] | None:
 
 
 @router.get("/upload/check")
-def upload_check(size: int = Query(0, ge=0)):
+def upload_check(request: Request, size: int = Query(0, ge=0)):
     """Pre-flight for the upload page: limits, and whether `size` would be
     accepted - so a refusal arrives before the file is sent, not after."""
+    _authorize(request.state.user, authz.UPLOAD)
     if size:
         problem = capacity_problem(size)
         if problem:
@@ -58,6 +60,7 @@ def upload_check(size: int = Query(0, ge=0)):
         "max_bytes": config.MAX_UPLOAD_BYTES,
         "free_bytes": shutil.disk_usage(config.DATA_DIR).free,
         "disk_factor": config.UPLOAD_DISK_FACTOR,
+        "default_retention_days": retention.load_policy()["default_days"],
     }
 
 
@@ -74,9 +77,16 @@ def upload_log(
     company_name: str = Form(""),
     project_id: str = Form(""),
     project_name: str = Form(""),
+    retention_days: str = Form(""),
 ):
     user = request.state.user
     _authorize(user, authz.UPLOAD)
+    parsed_retention_days: int | None = None
+    if retention_days and retention_days.strip():
+        try:
+            parsed_retention_days = retention._validate_days(int(retention_days.strip()))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
     filename = file.filename or "upload"
     # FR-2.3: "fw.csv.gz" is a gzip'd CSV, a .zip is a bundle of logs.
     kind, compression = archive.detect(filename)
@@ -125,8 +135,16 @@ def upload_log(
         with storage.CREATE_LOCK:
             project = storage.find_project_by_name(company["company_id"], project_name)
             if project is None:
-                _authorize(user, authz.CUSTOMERS, company["company_id"])  # so is a new project
+                _authorize(user, authz.CREATE_PROJECT, company["company_id"])  # analyst, manager, superadmin
                 project = storage.create_project(company["company_id"], project_name, user["email"])
+                if parsed_retention_days is not None:
+                    retention.set_task_retention(
+                        company["company_id"],
+                        project["project_id"],
+                        user["email"],
+                        retention_days=parsed_retention_days,
+                    )
+                    project = storage.load_project(company["company_id"], project["project_id"])
                 activity_log.record(
                     "project_created",
                     user["email"],

@@ -12,8 +12,11 @@ retired on 2026-11-23 (gotcha #86). Nothing here knows what a finding is.
 """
 
 import asyncio
+import contextlib
+import heapq
 import json
 import re
+import threading
 import time
 
 import httpx
@@ -49,6 +52,150 @@ class AnalysisRateLimited(Exception):
 # inside the HTTP request; anything longer goes back to the analyst as a 429
 # telling them when to try again.
 AUTO_RETRY_MAX_WAIT = 25.0
+
+# Priority tiers for the centralized LLM scheduler (lower number = higher priority):
+# P0: single/fast on-demand analyst requests (Explain command, Copilot, Report summary, Parser)
+# P1: on-demand batch tools (Suspicious commands, Cluster triage, Peer review, Rule optimizer)
+# P2: automatic background AI review of suggestions (triage.py)
+PRIORITY_URGENT = 0
+PRIORITY_INTERACTIVE = 1
+PRIORITY_BACKGROUND = 2
+
+# Track analyst-initiated interactive LLM calls AND serialize/prioritize all LLM requests
+# across FastAPI request threads and the background triage worker thread.
+_INTERACTIVE_LOCK = threading.Lock()
+_INTERACTIVE_COUNT = 0
+_CALL_CTX = threading.local()
+
+_QUEUE_LOCK = threading.Lock()
+_QUEUE_SEQ = 0
+_QUEUE_WAITERS: list[tuple[int, int, dict]] = []  # heapq of (priority, seq, waiter_dict)
+_QUEUE_ACTIVE: dict[int, dict] = {}               # seq -> {priority, label, started_at}
+
+
+def _queue_limit(kind: str | None) -> int:
+    """Single-GPU Ollama strictly runs 1 LLM call at a time; cloud endpoints allow 2."""
+    return 1 if kind == "ollama" else 2
+
+
+def _queue_dispatch_locked(limit: int) -> None:
+    """Wake highest-priority non-cancelled waiters while active slots < limit (caller holds _QUEUE_LOCK)."""
+    while _QUEUE_WAITERS and len(_QUEUE_ACTIVE) < limit:
+        prio, seq, w = heapq.heappop(_QUEUE_WAITERS)
+        if w["cancelled"]:
+            continue
+        w["granted"] = True
+        _QUEUE_ACTIVE[seq] = {
+            "priority": prio,
+            "label": w["label"],
+            "started_at": time.monotonic(),
+        }
+        w["event"].set()
+
+
+@contextlib.asynccontextmanager
+async def _llm_slot(priority: int, label: str, limit: int):
+    """Acquire a priority-ordered LLM execution slot, cleanly cancellable via asyncio."""
+    global _QUEUE_SEQ
+    waiter = {
+        "event": threading.Event(),
+        "cancelled": False,
+        "granted": False,
+        "priority": int(priority),
+        "label": str(label or "llm"),
+        "enqueued_at": time.monotonic(),
+    }
+    with _QUEUE_LOCK:
+        _QUEUE_SEQ += 1
+        seq = _QUEUE_SEQ
+        waiter["seq"] = seq
+        heapq.heappush(_QUEUE_WAITERS, (int(priority), seq, waiter))
+        _queue_dispatch_locked(limit)
+
+    try:
+        while not waiter["event"].is_set():
+            await asyncio.sleep(0.03)
+        yield
+    except BaseException:
+        with _QUEUE_LOCK:
+            waiter["cancelled"] = True
+            if waiter["granted"] and seq in _QUEUE_ACTIVE:
+                _QUEUE_ACTIVE.pop(seq, None)
+                _queue_dispatch_locked(limit)
+        raise
+    else:
+        with _QUEUE_LOCK:
+            _QUEUE_ACTIVE.pop(seq, None)
+            _queue_dispatch_locked(limit)
+
+
+@contextlib.contextmanager
+def call_priority(priority: int, label: str = "interactive"):
+    """Bind a default priority & label for LLM calls made inside this thread/block."""
+    prev = getattr(_CALL_CTX, "current", None)
+    _CALL_CTX.current = (int(priority), str(label or "interactive"))
+    try:
+        yield
+    finally:
+        _CALL_CTX.current = prev
+
+
+def current_priority(default_priority: int = PRIORITY_URGENT, default_label: str = "llm") -> tuple[int, str]:
+    """Return the active thread-local (priority, label) or the supplied fallback."""
+    cur = getattr(_CALL_CTX, "current", None)
+    if cur is not None:
+        return cur
+    return int(default_priority), str(default_label)
+
+
+@contextlib.contextmanager
+def interactive_call():
+    """Mark an interactive (on-demand) LLM request as active so background triage yields."""
+    global _INTERACTIVE_COUNT
+    with _INTERACTIVE_LOCK:
+        _INTERACTIVE_COUNT += 1
+    try:
+        yield
+    finally:
+        with _INTERACTIVE_LOCK:
+            _INTERACTIVE_COUNT = max(0, _INTERACTIVE_COUNT - 1)
+
+
+def interactive_active() -> bool:
+    """True while any interactive (P0/P1) request is waiting for or running on the model."""
+    with _INTERACTIVE_LOCK:
+        if _INTERACTIVE_COUNT > 0:
+            return True
+    with _QUEUE_LOCK:
+        if any(a["priority"] < PRIORITY_BACKGROUND for a in _QUEUE_ACTIVE.values()):
+            return True
+        return any(not w["cancelled"] and prio < PRIORITY_BACKGROUND for prio, _s, w in _QUEUE_WAITERS)
+
+
+def queue_status() -> dict:
+    """Snapshot of active and queued LLM calls across priority tiers for UI/diagnostics."""
+    now = time.monotonic()
+    with _QUEUE_LOCK:
+        active = [
+            {"priority": a["priority"], "label": a["label"], "elapsed_s": round(now - a["started_at"], 1)}
+            for _seq, a in sorted(_QUEUE_ACTIVE.items())
+        ]
+        waiting = [
+            {"priority": prio, "label": w["label"], "wait_s": round(now - w["enqueued_at"], 1)}
+            for prio, _seq, w in sorted(_QUEUE_WAITERS, key=lambda x: (x[0], x[1]))
+            if not w["cancelled"]
+        ]
+    all_items = active + waiting
+    return {
+        "active": active,
+        "waiting": waiting,
+        "counts": {
+            "urgent": sum(1 for x in all_items if x["priority"] == PRIORITY_URGENT),
+            "interactive": sum(1 for x in all_items if x["priority"] == PRIORITY_INTERACTIVE),
+            "background": sum(1 for x in all_items if x["priority"] == PRIORITY_BACKGROUND),
+        },
+        "preempting_background": interactive_active(),
+    }
 
 
 
@@ -155,21 +302,34 @@ def _from_ollama(body: dict, s: dict | None = None) -> dict:
     }
 
 
-async def _chat(client, payload: dict, auto_retry_max_wait: float = AUTO_RETRY_MAX_WAIT) -> dict:
-    """One chat completion to the model in use (llm_settings.active()), and the outcome kept as
-    that profile's health on the LLM page - a working call clears a failure. A per-minute limit
-    is not a failure of the endpoint, so it leaves the health alone."""
+async def _chat(
+    client,
+    payload: dict,
+    auto_retry_max_wait: float = AUTO_RETRY_MAX_WAIT,
+    *,
+    priority: int | None = None,
+    label: str = "",
+) -> dict:
+    """One chat completion to the model in use (llm_settings.active()), priority-scheduled
+    across all callers (P0 urgent > P1 batch interactive > P2 background triage), with the
+    outcome kept as that profile's health on the LLM page."""
     s = _in_use()
-    started = time.monotonic()
-    try:
-        body = await _send(client, payload, s, auto_retry_max_wait)
-    except AnalysisRateLimited:
-        raise
-    except Exception as exc:
-        llm_settings.record(s.get("id"), False, f"{type(exc).__name__}: {exc}", round(time.monotonic() - started, 2))
-        raise
-    llm_settings.record(s.get("id"), True, seconds=round(time.monotonic() - started, 2))
-    return body
+    prio = priority if priority is not None else int(payload.get("_priority", PRIORITY_INTERACTIVE))
+    lbl = label or str(payload.get("_label") or "llm")
+    limit = _queue_limit(s.get("kind"))
+    async with _llm_slot(prio, lbl, limit):
+        started = time.monotonic()
+        try:
+            body = await _send(client, payload, s, auto_retry_max_wait)
+        except asyncio.CancelledError:
+            raise
+        except AnalysisRateLimited:
+            raise
+        except Exception as exc:
+            llm_settings.record(s.get("id"), False, f"{type(exc).__name__}: {exc}", round(time.monotonic() - started, 2))
+            raise
+        llm_settings.record(s.get("id"), True, seconds=round(time.monotonic() - started, 2))
+        return body
 
 
 async def _post_limited(client, url: str, *, headers: dict, json_body: dict) -> tuple[int, dict, bytes]:

@@ -38,7 +38,7 @@ SCRATCH_REPO = ["arch_scale", "auth", "case_flow", "checkpoint_le", "customer_is
 REPO_SCRATCH = ["ai_forensic_suite", "attack_path_benchmark", "authz", "google_login", "llm_settings", "projects",
                 "report", "threat_enrichment", "tracking", "universal_detection_v2", "universal_ingest"]           # [repo] --scratch DIR
 REPO_ONLY = ["breadth", "firewall_rules", "logic_hardening", "profiles", "signin_rules", "windows_host4"]            # --repo DIR
-SCRATCH_ONLY = ["jobs", "manifest_atomic", "tools_ops"]                               # <scratch>
+SCRATCH_ONLY = ["jobs", "manifest_atomic", "retention", "tools_ops"]                     # <scratch>
 BARE = ["identify", "rule_meta"]
 # The AI review's own check needs it on (a stand-in model, no Ollama); every other check off.
 TRIAGE_ON = {"triage"}

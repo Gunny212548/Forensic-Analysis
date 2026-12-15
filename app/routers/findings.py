@@ -29,11 +29,10 @@ async def list_findings(
     across cases, newest activity first within a severity. `undecided_count` is
     what the Findings menu badge shows (FR-0.2) since the page filters by the
     analyst's decision rather than the status workflow (2026-10-27)."""
-    if company_id is not None:
-        try:
-            authz.require(request.state.user, authz.READ, company_id)
-        except authz.Forbidden as exc:
-            raise HTTPException(403, str(exc))
+    try:
+        authz.require(request.state.user, authz.READ, company_id)
+    except authz.Forbidden as exc:
+        raise HTTPException(403, str(exc))
     if company_id is not None and storage.load_company(company_id) is None:
         raise HTTPException(404, "Customer not found")
     # One investigation (docs/specs/projects.md P2): a project is a customer's.

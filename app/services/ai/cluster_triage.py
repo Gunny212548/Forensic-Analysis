@@ -19,7 +19,7 @@ from ..case import case_views, projects
 from ..detection import rule_meta, rules
 from ..findings import review
 from ..store import db, storage
-from . import json_call
+from . import json_call, llm
 
 
 def _customer_rule_history(company_id: str, exclude_case_ids: set[str]) -> dict[str, dict]:
@@ -266,13 +266,14 @@ def triage_clusters(company_id: str, project_id: str, use_llm: bool = True) -> d
             }
             for c in chunk
         ]
-        parsed, meta = json_call.call_json(
-            _CLUSTER_SYSTEM,
-            "Explain each cluster of undecided suggestions and return JSON:\n"
-            + json.dumps(payload, ensure_ascii=False),
-            _CLUSTER_SCHEMA,
-            max_tokens=1800,
-        )
+        with llm.call_priority(llm.PRIORITY_INTERACTIVE, "Cluster triage"):
+            parsed, meta = json_call.call_json(
+                _CLUSTER_SYSTEM,
+                "Explain each cluster of undecided suggestions and return JSON:\n"
+                + json.dumps(payload, ensure_ascii=False),
+                _CLUSTER_SCHEMA,
+                max_tokens=1800,
+            )
         last_meta = meta
         if parsed is None:
             break

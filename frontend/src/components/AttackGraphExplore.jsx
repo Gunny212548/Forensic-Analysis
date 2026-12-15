@@ -9,7 +9,7 @@
 // runtime); the layered layout is our own and deterministic, so the same graph always opens
 // the same way.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -24,6 +24,7 @@ import {
   ReactFlowProvider,
   useInternalNode,
   useNodesState,
+  useReactFlow,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { ICONS, LEVELS, ROLE, callout, levelOf } from './AttackGraph.jsx'
@@ -605,9 +606,13 @@ function SidePanel({ sel, graph, loadEdge, findings, onSelect, onClose }) {
 }
 
 function Explore({ graph, loadEdge, loadFindings }) {
+  const { fitView } = useReactFlow()
+  const fitViewRef = useRef(fitView)
+  fitViewRef.current = fitView
   const [nodes, setNodes, onNodesChange] = useNodesState([])
   const [hover, setHover] = useState(null)
   const [sel, setSel] = useState(null)
+  const [moved, setMoved] = useState(false)
   // Reconcile selection when the graph updates so a removed node/edge never breaks SidePanel.
   useEffect(() => {
     setSel((prev) => {
@@ -652,20 +657,30 @@ function Explore({ graph, loadEdge, loadFindings }) {
   // Positions are laid out once per graph; a node the analyst dragged stays where they put it.
   const lay = useMemo(() => layout(graph.ids, graph.edges), [graph])
   useEffect(() => {
+    setMoved(false)
     const { pos } = lay
     setNodes((prev) => {
       const had = new Map(prev.map((n) => [n.id, n.position]))
+      const sameIds = prev.length === graph.ids.length && prev.every((n) => graph.role.has(n.id))
       return graph.ids.map((id) => {
         const fact = graph.facts[id] || {}
         return {
           id,
           type: 'ag',
-          position: had.get(id) || pos.get(id),
+          position: (sameIds ? had.get(id) : null) || pos.get(id),
           data: { id, fact, kind: kindOf(id, fact), role: graph.role.get(id) },
         }
       })
     })
+    requestAnimationFrame(() => fitViewRef.current?.({ padding: 0.15, duration: 200 }))
   }, [graph, lay, setNodes])
+
+  const resetLayout = useCallback(() => {
+    const { pos } = lay
+    setNodes((prev) => prev.map((n) => ({ ...n, position: pos.get(n.id) || n.position })))
+    setMoved(false)
+    requestAnimationFrame(() => fitViewRef.current?.({ padding: 0.15, duration: 200 }))
+  }, [lay, setNodes])
 
   useEffect(() => {
     setNodes((prev) =>
@@ -709,74 +724,89 @@ function Explore({ graph, loadEdge, loadFindings }) {
   const close = useCallback(() => setSel(null), [])
 
   return (
-    <>
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        onNodesChange={onNodesChange}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        onNodeClick={(_, n) => setSel({ type: 'node', id: n.id })}
-        onEdgeClick={(_, e) => setSel({ type: 'edge', index: e.data.index })}
-        onNodeMouseEnter={(_, n) => setHover(n.id)}
-        onNodeMouseLeave={() => setHover(null)}
-        onPaneClick={close}
-        nodesConnectable={false}
-        edgesFocusable
-        fitView
-        fitViewOptions={{ padding: 0.15 }}
-        minZoom={0.1}
-        maxZoom={2}
-        proOptions={{ hideAttribution: true }}
-        className="agx-flow"
-      >
-        <Background variant={BackgroundVariant.Dots} gap={18} size={1} className="agx-bg" />
-        <Controls showInteractive={false} className="agx-controls" />
-        <MiniMap
-          pannable
-          zoomable
-          className="agx-minimap"
-          nodeColor={(n) => ROLE_COLOR[n.data?.role] || 'var(--muted)'}
-          nodeStrokeWidth={0}
-          nodeBorderRadius={6}
-        />
-        <Panel position="top-left">
-          <div className="agx-legend">
-            <div className="agx-legend-row">
-              {ROLE.map((r) => (
-                <span key={r} className="agx-legend-item">
-                  <span className="agx-legend-dot" style={{ background: ROLE_COLOR[r] }} />
-                  {ROLE_EN[r]}
-                </span>
-              ))}
-            </div>
-            <div className="agx-legend-row">
-              {LEVELS.map((lv) => (
-                <span key={lv} className="agx-legend-item">
-                  <span className="agx-legend-line" style={{ background: LEVEL_COLOR[lv] }} />
-                  {LEVEL_EN[lv]}
-                </span>
-              ))}
-            </div>
-            {graph.gaps?.length > 0 && (
-              <div className="agx-legend-row agx-gap-banner"
-                   title={graph.gaps.map((g) => g.reason).join('\n')}>
-                Evidence gaps on {new Set(graph.gaps.map((g) => g.node)).size} internal node(s) (click node for details)
+    <div className={`agx-stage${sel ? ' has-panel' : ''}`}>
+      <div className="agx-wrap">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={onNodesChange}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          onNodeClick={(_, n) => setSel({ type: 'node', id: n.id })}
+          onEdgeClick={(_, e) => setSel({ type: 'edge', index: e.data.index })}
+          onNodeMouseEnter={(_, n) => setHover(n.id)}
+          onNodeMouseLeave={() => setHover(null)}
+          onNodeDragStop={() => setMoved(true)}
+          onPaneClick={close}
+          nodesConnectable={false}
+          edgesFocusable
+          fitView
+          fitViewOptions={{ padding: 0.15 }}
+          minZoom={0.1}
+          maxZoom={2}
+          proOptions={{ hideAttribution: true }}
+          className="agx-flow"
+        >
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1} className="agx-bg" />
+          <Controls showInteractive={false} className="agx-controls" />
+          <MiniMap
+            pannable
+            zoomable
+            className="agx-minimap"
+            nodeColor={(n) => ROLE_COLOR[n.data?.role] || 'var(--muted)'}
+            nodeStrokeWidth={0}
+            nodeBorderRadius={6}
+          />
+          <Panel position="top-left">
+            <div className="agx-legend">
+              <div className="agx-legend-row">
+                {ROLE.map((r) => (
+                  <span key={r} className="agx-legend-item">
+                    <span className="agx-legend-dot" style={{ background: ROLE_COLOR[r] }} />
+                    {ROLE_EN[r]}
+                  </span>
+                ))}
               </div>
-            )}
-          </div>
-        </Panel>
-      </ReactFlow>
+              <div className="agx-legend-row">
+                {LEVELS.map((lv) => (
+                  <span key={lv} className="agx-legend-item">
+                    <span className="agx-legend-line" style={{ background: LEVEL_COLOR[lv] }} />
+                    {LEVEL_EN[lv]}
+                  </span>
+                ))}
+              </div>
+              {graph.gaps?.length > 0 && (
+                <div className="agx-legend-row agx-gap-banner"
+                     title={graph.gaps.map((g) => g.reason).join('\n')}>
+                  Evidence gaps on {new Set(graph.gaps.map((g) => g.node)).size} internal node(s) (click node for details)
+                </div>
+              )}
+            </div>
+          </Panel>
+          {moved && (
+            <Panel position="top-right">
+              <button type="button" className="secondary" onClick={resetLayout}>
+                Reset layout
+              </button>
+            </Panel>
+          )}
+        </ReactFlow>
+      </div>
       {sel && (
         <SidePanel sel={sel} graph={graph} loadEdge={loadEdge} findings={findings} onSelect={setSel} onClose={close} />
       )}
-    </>
+    </div>
   )
 }
 
 /** `loadEdge(from, to)` answers what happened on an edge (a task's GET .../graph/edge) and
  *  `loadFindings()` the findings its groups are (each with `case_id`); both optional. */
 export default function AttackGraphExplore({ graph, loadEdge = null, loadFindings = null }) {
+  const [query, setQuery] = useState('')
+  const [levelFilter, setLevelFilter] = useState('')
+  const [roleFilter, setRoleFilter] = useState('')
+  const [externalOnly, setExternalOnly] = useState(false)
+
   // Nodes in the order the edges name them (build_graph sorts edges worst first), each with the
   // role the SVG gives it: no edge in - source, no edge out - sink, both - pivot.
   const prepared = useMemo(() => {
@@ -810,12 +840,160 @@ export default function AttackGraphExplore({ graph, loadEdge = null, loadFinding
     return { ids, edges, role, facts, gaps: (graph && graph.gaps) || [] }
   }, [graph])
 
+  const levelCounts = useMemo(() => {
+    const counts = { critical: 0, high: 0, medium: 0, low: 0 }
+    for (const e of prepared.edges) {
+      const lv = levelOf(e)
+      counts[lv] = (counts[lv] || 0) + 1
+    }
+    return counts
+  }, [prepared.edges])
+
+  const hasFilter = !!(query.trim() || levelFilter || roleFilter || externalOnly)
+
+  const filtered = useMemo(() => {
+    if (!hasFilter) return prepared
+    const needle = query.trim().toLowerCase()
+    const nodeMatches = (id) => {
+      const f = prepared.facts[id] || {}
+      if (roleFilter && prepared.role.get(id) !== roleFilter) return false
+      if (externalOnly && !f.external) return false
+      if (!needle) return true
+      const hay = [
+        id,
+        f.kind,
+        f.about,
+        f.listed_by,
+        ...(f.addresses || []),
+        ...(f.actions || []).map((a) => `${a.rid || ''} ${a.descr || ''} ${a.mitre?.join(' ') || ''}`),
+      ].filter(Boolean).join(' ').toLowerCase()
+      return hay.includes(needle)
+    }
+    const edgeMatchesText = (e) => {
+      if (!needle) return true
+      const hay = [
+        e.from,
+        e.to,
+        e.label,
+        ...(e.rules || []),
+        ...(e.mitre || []),
+        ...(e.accounts || []),
+      ].filter(Boolean).join(' ').toLowerCase()
+      return hay.includes(needle)
+    }
+
+    const edges = prepared.edges.filter((e) => {
+      if (levelFilter && levelOf(e) !== levelFilter) return false
+      const fFrom = prepared.facts[e.from] || {}
+      const fTo = prepared.facts[e.to] || {}
+      if (roleFilter && prepared.role.get(e.from) !== roleFilter && prepared.role.get(e.to) !== roleFilter) {
+        return false
+      }
+      if (externalOnly && !fFrom.external && !fTo.external) return false
+      if (needle && !edgeMatchesText(e) && !nodeMatches(e.from) && !nodeMatches(e.to)) {
+        return false
+      }
+      return true
+    })
+
+    const keep = new Set()
+    for (const e of edges) {
+      keep.add(e.from)
+      keep.add(e.to)
+    }
+    // Include standalone host-action nodes that match when no severity edge filter hides them.
+    if (!levelFilter) {
+      for (const id of prepared.ids) {
+        if (prepared.role.get(id) === 'host' && nodeMatches(id)) keep.add(id)
+      }
+    }
+    const ids = prepared.ids.filter((id) => keep.has(id))
+    const gaps = prepared.gaps.filter((g) => keep.has(g.node))
+    return { ids, edges, role: prepared.role, facts: prepared.facts, gaps }
+  }, [prepared, hasFilter, query, levelFilter, roleFilter, externalOnly])
+
+  const clearFilters = () => {
+    setQuery('')
+    setLevelFilter('')
+    setRoleFilter('')
+    setExternalOnly(false)
+  }
+
   if (!prepared.ids.length) return null
   return (
-    <div className="agx-wrap">
-      <ReactFlowProvider>
-        <Explore graph={prepared} loadEdge={loadEdge} loadFindings={loadFindings} />
-      </ReactFlowProvider>
+    <div className="agx-container">
+      <div className="agx-filters" role="region" aria-label="Filter attack path">
+        <div className="agx-filter-chips" role="group" aria-label="Filter by severity">
+          <button
+            type="button"
+            className={`ioc-kind-chip${!levelFilter ? ' is-active' : ''}`}
+            aria-pressed={!levelFilter}
+            onClick={() => setLevelFilter('')}
+          >
+            <span>All</span>
+            <span className="mono ioc-kind-n">{fmtNum(prepared.edges.length)}</span>
+          </button>
+          {LEVELS.filter((lv) => levelCounts[lv] > 0).map((lv) => (
+            <button
+              key={lv}
+              type="button"
+              className={`ioc-kind-chip${levelFilter === lv ? ' is-active' : ''}`}
+              aria-pressed={levelFilter === lv}
+              onClick={() => setLevelFilter(levelFilter === lv ? '' : lv)}
+            >
+              <span>{LEVEL_EN[lv]}</span>
+              <span className="mono ioc-kind-n">{fmtNum(levelCounts[lv])}</span>
+            </button>
+          ))}
+        </div>
+
+        <select
+          className="agx-role-select"
+          aria-label="Filter by node role"
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+        >
+          <option value="">All roles</option>
+          {ROLE.map((r) => (
+            <option key={r} value={r}>{ROLE_EN[r]}</option>
+          ))}
+        </select>
+
+        <label className="ioc-defang">
+          <input type="checkbox" checked={externalOnly} onChange={(e) => setExternalOnly(e.target.checked)} />
+          <span>External only</span>
+        </label>
+
+        <input
+          type="search"
+          className="agx-search"
+          placeholder="Filter IP, host, account, MITRE, rule..."
+          aria-label="Search attack path"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+
+        {hasFilter && (
+          <button type="button" className="rv-btn" onClick={clearFilters}>
+            Clear
+          </button>
+        )}
+
+        <span className="cell-sub agx-filter-count">
+          Showing {fmtNum(filtered.ids.length)} of {fmtNum(prepared.ids.length)} nodes · {fmtNum(filtered.edges.length)} of {fmtNum(prepared.edges.length)} links
+        </span>
+      </div>
+
+      {filtered.ids.length === 0 ? (
+        <div className="agx-empty">
+          No nodes or links match the current filter.{' '}
+          <button type="button" className="link-button" onClick={clearFilters}>Clear filters</button>
+        </div>
+      ) : (
+        <ReactFlowProvider>
+          <Explore graph={filtered} loadEdge={loadEdge} loadFindings={loadFindings} />
+        </ReactFlowProvider>
+      )}
     </div>
   )
 }

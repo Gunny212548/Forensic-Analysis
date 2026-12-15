@@ -20,7 +20,9 @@ export function isPublicIpv4(value) {
   if (a === 0 || a === 10 || a === 127 || a >= 224) return false
   if (a === 169 && b === 254) return false
   if (a === 172 && b >= 16 && b <= 31) return false
-  if (a === 192 && b === 168) return false
+  if (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) return false
+  if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return false
+  if (a === 203 && b === 0 && c === 113) return false
   if (a === 100 && b >= 64 && b <= 127) return false
   return true
 }
@@ -123,8 +125,8 @@ export function EnrichmentResultCard({ result, onRefresh = null, refreshing = fa
 }
 
 /** Quick on-demand lookup bar (IP / MD5 / SHA1 / SHA256 / external domain) for Attack Events. */
-export function QuickEnrichBar({ caseId = null, companyId = null }) {
-  const [open, setOpen] = useState(false)
+export function QuickEnrichBar({ caseId = null, companyId = null, defaultOpen = false, onClose = null }) {
+  const [open, setOpen] = useState(defaultOpen)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -162,7 +164,7 @@ export function QuickEnrichBar({ caseId = null, companyId = null }) {
             Checks bare public IPs, file hashes (MD5/SHA1/SHA256), or external domains only. Private IPs and internal hostnames are blocked.
           </div>
         </div>
-        <button type="button" className="rv-btn" onClick={() => setOpen(false)}>Close</button>
+        <button type="button" className="rv-btn" onClick={() => { setOpen(false); onClose?.() }}>Close</button>
       </div>
       <form
         className="aif-actions"
@@ -280,8 +282,10 @@ export function EnrichmentSettingsSection() {
   async function runTest(pid) {
     setBusy(`test:${pid}`)
     setError('')
+    setTestOut((prev) => ({ ...prev, [pid]: { pending: true } }))
     try {
-      const key = formRef.current?.elements?.[pid === 'virustotal' ? 'vt_key' : 'ab_key']?.value?.trim() || null
+      const inputEl = formRef.current?.querySelector(`input[name="${pid === 'virustotal' ? 'vt_key' : 'ab_key'}"]`)
+      const key = inputEl?.value?.trim() || null
       const res = await testEnrichmentProvider(pid, key)
       setTestOut((prev) => ({ ...prev, [pid]: res }))
     } catch (err) {
@@ -387,10 +391,16 @@ export function EnrichmentSettingsSection() {
             </button>
           </div>
           {testOut.virustotal && (
-            <div className="cell-sub" style={{ marginTop: '6px' }}>
-              {testOut.virustotal.ok
-                ? `OK (${testOut.virustotal.seconds}s): ${testOut.virustotal.sample}`
-                : `Failed: ${testOut.virustotal.error || testOut.virustotal.status}`}
+            <div
+              className={`status-line ${testOut.virustotal.pending ? 'muted' : testOut.virustotal.ok ? 'ok' : 'err'}`}
+              role={testOut.virustotal.ok === false ? 'alert' : 'status'}
+              style={{ marginTop: '6px' }}
+            >
+              {testOut.virustotal.pending
+                ? 'Testing connection to VirusTotal...'
+                : testOut.virustotal.ok
+                  ? `✓ OK (${testOut.virustotal.seconds}s): ${testOut.virustotal.sample}`
+                  : `✗ Failed: ${testOut.virustotal.error || testOut.virustotal.status}`}
             </div>
           )}
         </div>
@@ -433,10 +443,16 @@ export function EnrichmentSettingsSection() {
             </button>
           </div>
           {testOut.abuseipdb && (
-            <div className="cell-sub" style={{ marginTop: '6px' }}>
-              {testOut.abuseipdb.ok
-                ? `OK (${testOut.abuseipdb.seconds}s): ${testOut.abuseipdb.sample}`
-                : `Failed: ${testOut.abuseipdb.error || testOut.abuseipdb.status}`}
+            <div
+              className={`status-line ${testOut.abuseipdb.pending ? 'muted' : testOut.abuseipdb.ok ? 'ok' : 'err'}`}
+              role={testOut.abuseipdb.ok === false ? 'alert' : 'status'}
+              style={{ marginTop: '6px' }}
+            >
+              {testOut.abuseipdb.pending
+                ? 'Testing connection to AbuseIPDB...'
+                : testOut.abuseipdb.ok
+                  ? `✓ OK (${testOut.abuseipdb.seconds}s): ${testOut.abuseipdb.sample}`
+                  : `✗ Failed: ${testOut.abuseipdb.error || testOut.abuseipdb.status}`}
             </div>
           )}
         </div>

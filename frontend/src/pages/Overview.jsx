@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getOverview } from '../api.js'
-import { LEVEL_EN, SEV_LABEL, ago, fmtNum, shortTs } from '../format.js'
+import { LEVEL_EN, SEV_LABEL, ago, fmtNum } from '../format.js'
 import {
-  AreaCard, Badge, BigTotal, IconTile, Section, StatTile, SummaryCard, TotalRow,
+  AreaCard, Badge, IconTile, Section,
 } from '../components/cards.jsx'
 import { RuleOptimizePanel } from '../components/AiForensicPanels.jsx'
 import { useAccess } from '../permissions.js'
@@ -50,9 +50,23 @@ export default function Overview({ companyId }) {
  *  ลูกค้ามารวมกัน"): no figure here adds one customer's to another's. Then (the same day) "บอก
  *  รายละเอียดมากขึ้น" - more about each. Nothing is chosen for the analyst: a card opens that
  *  customer's Dashboard. Worst not decided first, as the Customers page orders them. */
+function NewTaskAction() {
+  const { can, why } = useAccess()
+  if (can('project:create')) {
+    return <a className="btn-primary" href="#/tasks/new">+ New task</a>
+  }
+  return (
+    <button type="button" className="btn-primary" disabled title={why('project:create') || undefined}>
+      + New task
+    </button>
+  )
+}
+
 function ChooseCustomer() {
+  const { can } = useAccess()
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
   const abortRef = useRef(null)
   useEffect(() => {
     const load = () => {
@@ -79,43 +93,65 @@ function ChooseCustomer() {
     }
   }, [])
   const rows = (data?.by_customer || []).filter((r) => r.company_id)
-  const coverage = data?.coverage || []
+  const needle = query.trim().toLowerCase()
+  const shown = needle ? rows.filter((r) => (r.name || '').toLowerCase().includes(needle)) : rows
   const stageName = Object.fromEntries((data?.task_stages || []).map((x) => [x.id, x.name]))
-  const areaName = Object.fromEntries((data?.areas || []).map((a) => [a.id, a.name]))
   return (
     <section className="page ov">
       <div className="top-bar">
         <div>
           <h1>Dashboard</h1>
-          <div className="subtitle">One customer at a time - open a customer for its charts and figures</div>
+          <div className="subtitle">One customer at a time - open a customer for its investigations and threat overview</div>
         </div>
         <div className="actions">
-          <a className="btn-primary" href="#/tasks/new">+ New task</a>
+          {rows.length > 4 && (
+            <input
+              type="search"
+              className="ev-search"
+              maxLength={120}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter customers..."
+              aria-label="Filter customers"
+            />
+          )}
+          <NewTaskAction />
         </div>
       </div>
       {error && !data && <div className="panel empty">Could not load the customers: {error}</div>}
       {error && data && <div className="status-line err" role="alert">Could not refresh: {error}</div>}
       {!error && !data && <div className="empty">Loading...</div>}
       {data && !rows.length && (
-        <div className="panel empty">No customer yet - start one with <a href="#/tasks/new">+ New task</a></div>
+        <div className="panel empty">
+          No customer yet{can('customer:manage') ? <> - start one with <a href="#/tasks/new">+ New task</a></> : ' - ask a manager to start the first task'}
+        </div>
+      )}
+      {data && rows.length > 0 && !shown.length && (
+        <div className="panel empty">No customer matches &quot;{query.trim()}&quot;.</div>
       )}
       <div className="ov-cards">
-        {rows.map((r) => (
-          <CustomerCard key={r.company_id} r={r} stageName={stageName} areaName={areaName}
-                        sources={coverage.filter((c) => c.company_id === r.company_id && c.product !== null)} />
+        {shown.map((r) => (
+          <CustomerCard key={r.company_id} r={r} stageName={stageName} />
         ))}
       </div>
     </section>
   )
 }
 
-/** One customer's card: its own figures only. */
-function CustomerCard({ r, sources, stageName, areaName }) {
+/** One customer's card: its own figures only, focused on urgency, progress and blockers. */
+function CustomerCard({ r, stageName }) {
   const decided = r.reviewable - r.unreviewed
   const share = r.reviewable ? Math.round((decided / r.reviewable) * 100) : 0
   const stages = Object.entries(r.task_stages || {})
+  const blockers = [
+    r.inferred_files > 0 && `${fmtNum(r.inferred_files)} ${r.inferred_files === 1 ? 'mapping' : 'mappings'} to confirm`,
+    r.failed_cases > 0 && `${fmtNum(r.failed_cases)} ${r.failed_cases === 1 ? 'file' : 'files'} failed`,
+    r.attention_count > 0 && `${fmtNum(r.attention_count)} evidence ${r.attention_count === 1 ? 'problem' : 'problems'}`,
+  ].filter(Boolean)
+  const severeBlocker = r.failed_cases > 0 || r.attention_count > 0
+  const accentTone = r.highest || (r.reviewable ? 'ok' : 'muted')
   return (
-    <a className="ov-card" href={`#/dashboard/${encodeURIComponent(r.company_id)}`}>
+    <a className={`ov-card ov-card-sev-${accentTone}`} href={`#/dashboard/${encodeURIComponent(r.company_id)}`}>
       <div className="ov-card-head">
         <IconTile icon="customers" tone={r.highest ? SEV_TONE[r.highest] || 'muted' : 'ok'} />
         <div className="ov-card-title">
@@ -135,7 +171,7 @@ function CustomerCard({ r, sources, stageName, areaName }) {
         <div className={r.unreviewed ? `tone-${SEV_TONE[r.highest] || 'muted'}` : ''}>
           <strong>{fmtNum(r.unreviewed)}</strong><span>To review</span>
         </div>
-        <div><strong>{fmtNum(r.confirmed)}</strong><span>Confirmed attack events</span></div>
+        <div><strong>{fmtNum(r.confirmed)}</strong><span>Confirmed attacks</span></div>
       </div>
       {r.reviewable > 0 && (
         <div className="ov-card-line">
@@ -145,50 +181,57 @@ function CustomerCard({ r, sources, stageName, areaName }) {
           </div>
         </div>
       )}
-      <dl className="ov-card-facts">
-        <dt>Tasks</dt>
-        <dd>{stages.length ? stages.map(([id, n]) => `${stageName[id] || id} ${fmtNum(n)}`).join(' · ') : 'No task yet'}</dd>
-        <dt>Areas</dt>
-        <dd>{Object.keys(r.areas || {}).length
-          ? Object.entries(r.areas).map(([id, n]) => `${areaName[id] || id} ${fmtNum(n)}`).join(' · ')
-          : <span className="muted">Nothing suggested</span>}</dd>
-        <dt>Evidence</dt>
-        <dd>
-          {sources.length ? sources.map((c) => (
-            <div key={c.product}>
-              {c.product_name} <span className="mono muted ov-nowrap">{coveragePeriod(c)}</span>
-              {c.gap_days > 0 && <span className="tone-warn"> · {fmtNum(c.gap_days)} {c.gap_days === 1 ? 'day' : 'days'} without events</span>}
-            </div>
-          )) : <span className="muted">Nothing read yet</span>}
-        </dd>
-      </dl>
+      <div className="ov-stage-pills">
+        {stages.length ? stages.map(([id, n]) => (
+          <span key={id} className="ov-stage-pill">
+            {stageName[id] || id} <strong className="mono">{fmtNum(n)}</strong>
+          </span>
+        )) : <span className="cell-sub">No task yet</span>}
+      </div>
+      {blockers.length > 0 && (
+        <div className={`ov-card-blocker${severeBlocker ? ' is-bad' : ''}`}>
+          {blockers.join(' · ')}
+        </div>
+      )}
       <div className="ov-card-more">Open dashboard →</div>
     </a>
   )
 }
 
-/** One customer's Dashboard. */
+/** One customer's Dashboard — never mixes unrelated tasks into combined charts:
+ *  - Multi-task tabs ("Open tasks (N)" / "Closed (K)") show separate per-task cards only.
+ *  - Single-task tabs show that one task's isolated Hero, daily chart, Top affected, areas, ATT&CK and Top rules. */
 function CustomerDashboard({ companyId }) {
+  // 'auto' -> server defaults to 'open' when open tasks exist (else 'all');
+  // 'open' | 'closed' | 'task:<project_id>' reflects an explicit 1-click tab choice (reset on customer change / reload).
+  const [tabChoice, setTabChoice] = useState('auto')
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const abortRef = useRef(null)
+
+  useEffect(() => {
+    setTabChoice('auto')
+    setData(null)
+  }, [companyId])
+
+  const selectedProjectId = tabChoice.startsWith('task:') ? tabChoice.slice(5) : undefined
+  const requestedScope = selectedProjectId ? undefined : (tabChoice === 'closed' ? 'all' : tabChoice)
 
   const load = useCallback(async () => {
     abortRef.current?.abort()
     const ac = new AbortController()
     abortRef.current = ac
     try {
-      const next = await getOverview(companyId, undefined, { signal: ac.signal })
+      const next = await getOverview(companyId, selectedProjectId, { scope: requestedScope, signal: ac.signal })
       if (ac.signal.aborted) return
       setData(next)
       setError('')
     } catch (err) {
       if (err?.name !== 'AbortError') setError(err.message)
     }
-  }, [companyId])
+  }, [companyId, selectedProjectId, requestedScope])
 
   useEffect(() => {
-    setData(null)
     setError('')
     load()
     const t = setInterval(() => {
@@ -205,45 +248,94 @@ function CustomerDashboard({ companyId }) {
 
   const t = data.totals
   const scoped = (data.customer_options || []).find((c) => c.company_id === data.company_id)
+  const customerName = scoped ? scoped.name : companyId
+  const projectOptions = data.project_options || []
+  const openTasks = projectOptions.filter((p) => p.status !== 'closed')
+  const closedTasks = projectOptions.filter((p) => p.status === 'closed')
+  const selectedProject = selectedProjectId
+    ? projectOptions.find((p) => p.project_id === selectedProjectId) || { project_id: selectedProjectId, name: selectedProjectId, status: 'open' }
+    : null
+
+  // Determine the active view mode:
+  // - Single task ('task'): when user clicked a task tab, OR when only 1 open task exists on initial load,
+  //   OR when 0 open tasks and only 1 closed task exists. Charts are ALWAYS isolated to that 1 task.
+  // - Open tasks list ('open'): when 2+ open tasks exist and no single task is selected (separate cards only, NO combined charts).
+  // - Closed tasks list ('closed'): when user clicked Closed tab or 0 open tasks & 2+ closed tasks (separate cards only).
+  let activeTask = selectedProject
+  let activeView = 'task'
+  if (!activeTask) {
+    if (tabChoice === 'closed') {
+      activeView = 'closed'
+    } else if (openTasks.length === 1) {
+      activeTask = openTasks[0]
+      activeView = 'task'
+    } else if (openTasks.length > 1) {
+      activeView = 'open'
+    } else if (closedTasks.length === 1) {
+      activeTask = closedTasks[0]
+      activeView = 'task'
+    } else if (closedTasks.length > 1) {
+      activeView = 'closed'
+    } else {
+      activeView = 'empty'
+    }
+  }
+
+  const listRows = activeView === 'open'
+    ? (data.by_project || []).filter((p) => p.status !== 'closed')
+    : activeView === 'closed'
+      ? (data.by_project || []).filter((p) => p.status === 'closed')
+      : []
+
   const sevTotals = Object.fromEntries(
     SEVS.map((s) => [s, data.areas.reduce((n, a) => n + (a.total[s] || 0), 0)]),
   )
-  // Drill-downs keep the customer this page is scoped to.
-  const scope = data.company_id ? `&company_id=${encodeURIComponent(data.company_id)}` : ''
   const caseHref = caseLinker(data.cases)
+  const attentionFiles = data.attention_files || []
+  const inferredFiles = attentionFiles.filter((a) => a.inferred)
+  const otherFileWarnings = attentionFiles.filter((a) => !a.inferred)
+  const criticalHref = activeTask
+    ? `#/tasks/${encodeURIComponent(data.company_id)}/${encodeURIComponent(activeTask.project_id)}/attack-events`
+    : (data.review_case ? caseHref(data.review_case, 'attack-events') : '#/tasks')
   const todo = [
-    { n: t.critical_undecided, label: 'critical findings not decided',
-      href: `#/findings/severity=critical&decision=Unreviewed${scope}` },
+    { n: t.critical_undecided, label: 'critical findings not decided', href: criticalHref },
+    { n: inferredFiles.length,
+      label: inferredFiles.length === 1 ? 'inferred mapping to confirm' : 'inferred mappings to confirm',
+      href: inferredFiles.length ? caseHref(inferredFiles[0].case_id) : '#/tasks' },
     { n: t.failed_cases, label: 'evidence failed', href: data.failed_case ? caseHref(data.failed_case) : '#/tasks' },
     { n: data.attention.length, label: 'evidence problems',
       href: data.attention.length ? caseHref(data.attention[0].case_id) : '#/tasks' },
+    { n: otherFileWarnings.length,
+      label: otherFileWarnings.length === 1 ? 'file reading warning' : 'file reading warnings',
+      href: otherFileWarnings.length ? caseHref(otherFileWarnings[0].case_id) : '#/tasks' },
   ].filter((x) => x.n > 0)
-  // Red when it is a critical finding nobody has decided, a failed case or tampered evidence.
   const bad = t.critical_undecided > 0 || t.failed_cases > 0 || data.attention.length > 0
-  // Counted as the case page counts (the user, 2026-10-27: the Overview must match
-  // what a case shows): every suggestion, and the ones the analyst has not decided.
-  // The high / critical findings (FD ids) are listed on their own below, most urgent first.
   const highest = SEVS.find((s) => sevTotals[s] > 0)
+  const fileAlerts = [
+    ...(data.attention || []).map((a) => ({ ...a, bad: true })),
+    ...inferredFiles.map((a) => ({ ...a, bad: false })),
+  ]
+  const hasAttention = todo.length > 0 || fileAlerts.length > 0
+  const sevBadge = t.unreviewed ? (
+    <Badge tone={SEV_TONE[highest] || 'muted'}>Highest: {SEV_EN[highest] || '—'}</Badge>
+  ) : (
+    <Badge tone="ok">{t.reviewable ? 'All decided' : 'Nothing suggested'}</Badge>
+  )
+
   return (
     <section className="page ov">
       <div className="top-bar">
         <div>
-          {/* "Dashboard" on screen (the user, 2026-11-24: "Overview ในความหมายของผมคือ Dashboard");
-              the code, the route #/dashboard and /api/overview keep their names. */}
-          <h1>Dashboard</h1>
+          <div className="back-link">
+            <a href="#/dashboard">Dashboard</a> › {customerName}
+          </div>
+          <h1>{customerName}</h1>
           <div className="subtitle">
             <span className="live-dot" />{' '}
-            {t.last_upload ? `Last upload ${ago(t.last_upload)}` : 'No upload yet'} · {t.ready} of {t.cases}{' '}
-            {t.cases === 1 ? 'file' : 'files'} processed · updated {ago(data.generated_at)}
-          </div>
-          {/* Whose data every figure below is - named, never just counted. */}
-          <div className="ov-scope">
-            Customer: <strong>{scoped ? scoped.name : companyId}</strong>
+            {t.last_upload ? `Last upload ${ago(t.last_upload)}` : 'No upload yet'} · updated {ago(data.generated_at)}
           </div>
         </div>
         <div className="actions">
-          {/* Each customer's cases live in that customer's own store
-              (storage.py); this picks which store the page reads. */}
           <select
             className="ov-customer"
             aria-label="Customer"
@@ -261,105 +353,137 @@ function CustomerDashboard({ companyId }) {
           <button type="button" className="secondary" onClick={load}>
             Refresh
           </button>
-          <a className="btn-primary" href="#/tasks/new">
-            + New task
-          </a>
+          <NewTaskAction />
         </div>
       </div>
 
       {error && <div className="status-line err" role="alert">Could not refresh the overview: {error}</div>}
 
-      {/* The overview levels - every customer, or one customer's projects: the three figures
-          the user asked to see first (2026-10-28) - cases open, suggestions to review, and the
-          customers, or this customer's open projects. One project's Overview has the summary
-          card instead. */}
-      {/* The Dashboard's figures (the user, 2026-11-24: "อยากให้เป็น dashboard มีกราฟและตัวเลข
-          ภาพรวม"): tasks open (a task is the unit of work since gotcha #88, so it replaced
-          "open cases"), suggestions to review and the ones the analyst confirmed - of this one
-          customer (no Dashboard adds customers together, 2026-11-24). Each figure is said once. */}
-      <div className="ui-stat-grid ov-stats">
-        <StatTile icon="tasks" tone={t.open_tasks ? 'info' : 'ok'} value={fmtNum(t.open_tasks)}
-                  label={`Open tasks of ${fmtNum(t.tasks)}`}
-                  title="Investigations of this customer not closed yet" />
-        <StatTile icon="shield-alert" tone={t.unreviewed ? SEV_TONE[highest] || 'muted' : 'ok'}
-                  value={fmtNum(t.unreviewed)} label="To review"
-                  title="Suggestions the analyst has not decided yet, in all the evidence" />
-        <StatTile icon="findings" tone={t.confirmed ? 'danger' : 'muted'} value={fmtNum(t.confirmed)}
-                  label="Confirmed attack events"
-                  title="Suggestions the analyst accepted (or accepted with a change) as part of an attack" />
-      </div>
+      {/* 1-click Task Tabs: open tasks list (separate cards) or any individual task (isolated charts) */}
+      {projectOptions.length > 0 && (
+        <TaskTabs
+          companyId={data.company_id}
+          openTasks={openTasks}
+          closedTasks={closedTasks}
+          activeView={activeView}
+          activeTask={activeTask}
+          onSelect={setTabChoice}
+        />
+      )}
 
-      {/* Only when something is waiting: a thin banner of links, and nothing at all
-          when there is nothing to do. */}
-      {todo.length > 0 && (
-        <div className={`attn-banner${bad ? ' attn-bad' : ''}`}>
-          {todo.map((x) => (
-            <a key={x.label} href={x.href}>
-              <strong>{fmtNum(x.n)}</strong> {x.label}
-            </a>
-          ))}
+      {activeView === 'empty' && (
+        <div className="panel empty">
+          No task yet for {customerName}. Start an investigation with + New task above.
         </div>
       )}
-      {data.attention.length > 0 && (
-        <ul className="attn-alert" role="alert">
-          {data.attention.slice(0, 5).map((a) => (
-            <li key={`${a.case_id}|${a.reason}`}>
-              <a href={caseHref(a.case_id)}>{a.file}</a> - {a.reason}
-            </li>
-          ))}
-        </ul>
+
+      {(activeView === 'open' || activeView === 'closed') && (
+        <TaskCardGrid
+          companyId={data.company_id}
+          kind={activeView}
+          rows={listRows}
+          areas={data.areas}
+          unfiled={activeView === 'open' ? (data.unfiled_cases || 0) : 0}
+          onInspect={(pid) => setTabChoice(`task:${pid}`)}
+        />
       )}
 
-      <Charts data={data} caseHref={caseHref} />
+      {activeView === 'task' && activeTask && (
+        <>
+          {/* Unified Hero Status Card — strictly for this single task */}
+          <div className="panel ov-hero">
+            <div className="ov-hero-top">
+              <div className="ov-hero-main">
+                <div className="ov-hero-lead">
+                  <IconTile icon="shield-alert" tone={t.unreviewed ? SEV_TONE[highest] || 'muted' : 'ok'} />
+                  <div>
+                    <div className="ui-kicker">To review</div>
+                    <div className="ov-hero-num-row">
+                      <strong className={`ov-hero-num${t.unreviewed ? ` tone-${SEV_TONE[highest] || 'muted'}` : ''}`}>
+                        {fmtNum(t.unreviewed)}
+                      </strong>
+                      {sevBadge}
+                    </div>
+                  </div>
+                </div>
+                <DecisionBar d={data.decisions} total={t.reviewable} compact />
+              </div>
 
-      <ByProject companyId={data.company_id} rows={data.by_project || []} unfiled={data.unfiled_cases || 0}
-                 areas={data.areas} />
+              <div className="ov-hero-stats">
+                <div className="ov-hero-stat" title="Status of the selected task">
+                  <div className="ov-hero-stat-label">Task status</div>
+                  <div className="ov-hero-stat-val">
+                    <Badge tone={activeTask.status === 'closed' ? 'ok' : 'info'}>
+                      {activeTask.status === 'closed' ? 'Closed' : 'Open'}
+                    </Badge>
+                  </div>
+                </div>
+                <div className="ov-hero-stat" title="Suggestions accepted (or accepted with a change) as part of an attack">
+                  <div className="ov-hero-stat-label">Confirmed attacks</div>
+                  <div className={`ov-hero-stat-val mono${t.confirmed ? ' tone-danger' : ''}`}>
+                    {fmtNum(t.confirmed)}
+                  </div>
+                </div>
+                <div className="ov-hero-stat" title="Evidence files processed and ready for analysis">
+                  <div className="ov-hero-stat-label">Files processed</div>
+                  <div className="ov-hero-stat-val mono">
+                    {fmtNum(t.ready)} <span className="muted">/ {fmtNum(t.cases)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
 
+            {hasAttention && (
+              <div className={`ov-hero-attn${bad ? ' is-bad' : ''}`} role={bad ? 'alert' : 'status'}>
+                {todo.length > 0 && (
+                  <div className="ov-hero-attn-links">
+                    {todo.map((x) => (
+                      <a key={x.label} href={x.href}>
+                        <strong>{fmtNum(x.n)}</strong> {x.label}
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {fileAlerts.length > 0 && (
+                  <ul className="ov-hero-attn-files">
+                    {fileAlerts.slice(0, 5).map((a) => (
+                      <li key={`${a.case_id}|${a.file}|${a.reason}`} className={a.bad ? 'is-bad' : ''}>
+                        <a href={caseHref(a.case_id)}>{a.file}</a> — {a.reason}
+                      </li>
+                    ))}
+                    {fileAlerts.length > 5 && <li className="muted">and {fmtNum(fileAlerts.length - 5)} more</li>}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Threat Overview — strictly for this single task */}
+          <ChartPanel icon="clock" tone="info" title="Suggestions by day"
+                      sub="By the day their first event happened, split by Sigma level">
+            <LevelColumns days={data.trend_days} levels={data.trend_levels || {}} />
+          </ChartPanel>
+
+          <div className="ov-row ov-row-even">
+            <TopAffected entities={data.top_entities} />
+            <ChartPanel icon="findings" tone="info" title="Detection areas"
+                        sub="Suggestions per area — click an area to open Attack events">
+              <HBars rows={data.areas.map((a) => {
+                const n = SEVS.reduce((k, s) => k + (a.total[s] || 0), 0)
+                return { id: a.id, name: a.name, value: n, title: a.about,
+                         href: a.case_id ? caseHref(a.case_id, 'attack-events') : undefined,
+                         sub: n && a.undecided ? `${fmtNum(a.undecided)} not decided` : '' }
+              })} empty="Nothing suggested yet" />
+            </ChartPanel>
+          </div>
+
+          <TacticsCompact tactics={data.tactics || []} />
+
+          {/* Tuning: folded at the bottom so it stays out of daily triage */}
+          <TopRules rules={data.top_rules || []} caseHref={caseHref} companyId={data.company_id} />
+        </>
+      )}
     </section>
-  )
-}
-
-/** The Dashboard's charts (2026-11-24, the user: a dashboard with charts and overall figures),
- *  every one from GET /api/overview for what the page is scoped to: suggestions per day of
- *  their first event split by level, the analyst's decisions as one whole, each detection
- *  area, where each task stands, the ATT&CK tactics reached, the top rules and the top
- *  affected. Plain SVG / CSS, nothing fetched (as the attack graph); colours are tokens. */
-function Charts({ data, caseHref }) {
-  const total = data.totals.reviewable
-  return (
-    <>
-      <div className="ov-row">
-        <ChartPanel icon="clock" tone="info" title="Suggestions by day"
-                    sub="By the day their first event happened, split by Sigma level">
-          <LevelColumns days={data.trend_days} levels={data.trend_levels || {}} />
-        </ChartPanel>
-        <div className="ov-stack">
-          <ChartPanel icon="shield-alert" tone={data.decisions?.undecided ? 'warn' : 'ok'} title="Analyst decisions"
-                      sub="Every suggestion, as the analyst decided it">
-            <DecisionBar d={data.decisions} total={total} />
-          </ChartPanel>
-          <ChartPanel icon="tasks" tone="info" title="Tasks by stage"
-                      sub="Where each investigation stands, in the order the work goes">
-            <HBars rows={(data.task_stages || []).map((s) => ({ id: s.id, name: s.name, value: s.tasks }))}
-                   empty="No task yet" />
-          </ChartPanel>
-        </div>
-      </div>
-      <div className="ov-row ov-row-even">
-        <ChartPanel icon="findings" tone="info" title="Detection areas"
-                    sub="Suggestions per area - an area opens the task holding most of them">
-          <HBars rows={data.areas.map((a) => {
-            const n = SEVS.reduce((k, s) => k + (a.total[s] || 0), 0)
-            return { id: a.id, name: a.name, value: n, title: a.about,
-                     href: a.case_id ? caseHref(a.case_id, 'attack-events') : undefined,
-                     sub: n && a.undecided ? `${fmtNum(a.undecided)} not decided` : '' }
-          })} empty="Nothing suggested yet" />
-        </ChartPanel>
-        <TopAffected entities={data.top_entities} />
-      </div>
-      <Tactics tactics={data.tactics || []} />
-      <TopRules rules={data.top_rules || []} caseHref={caseHref} companyId={data.company_id} />
-    </>
   )
 }
 
@@ -390,11 +514,13 @@ function LevelColumns({ days, levels }) {
   const peak = Math.max(1, ...sums)
   const tick = niceTick(peak)
   const top = Math.ceil(peak / tick) * tick
-  const W = 640
-  const H = 230
-  const L = 34 // room for the y ticks
+  const L = 36 // room for the y ticks
+  const MIN_SLOT = 18 // keeps each day visually distinct even over multi-month ranges
+  const W = Math.max(900, L + days.length * MIN_SLOT)
+  const scrollable = W > 900
+  const H = 200
   const slot = (W - L) / days.length
-  const bw = Math.max(1, Math.min(24, slot - 2))
+  const bw = Math.max(4, Math.min(26, Math.floor(slot * 0.54)))
   const y = (v) => H - (v / top) * (H - 8)
   const at = sums.indexOf(Math.max(...sums))
   return (
@@ -404,47 +530,52 @@ function LevelColumns({ days, levels }) {
           <span key={s}><i className={`fill-${s}`} />{SEV_EN[s]} {fmtNum((levels[s] || []).reduce((a, b) => a + b, 0))}</span>
         ))}
       </div>
-      <div className="ov-chart-plot">
-        <svg viewBox={`0 0 ${W} ${H + 2}`} role="img" className="ov-columns"
-             aria-label={`Suggestions per day from ${days[0]} to ${days[days.length - 1]}, most on ${days[at]} (${sums[at]})`}>
-          {Array.from({ length: top / tick + 1 }, (_, k) => k * tick).map((v) => (
-            <g key={v}>
-              <line className="ov-grid" x1={L} x2={W} y1={y(v)} y2={y(v)} />
-              <text className="ov-tick" x={L - 6} y={y(v) + 4} textAnchor="end">{fmtNum(v)}</text>
-            </g>
-          ))}
-          {per.map((vals, i) => {
-            const x = L + i * slot + (slot - bw) / 2
-            let base = H
-            const segs = []
-            vals.forEach((v, k) => {
-              if (!v) return
-              const h = (v / top) * (H - 8)
-              const gap = segs.length ? 2 : 0
-              segs.push(<rect key={k} className={`ov-col-${SEVS[k]}`} x={x} width={bw}
-                              y={base - h + gap} height={Math.max(0.5, h - gap)} />)
-              base -= h
-            })
-            return (
-              <g key={days[i]} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
-                <rect className="ov-hit" x={L + i * slot} width={slot} y={0} height={H} />
-                <rect className={`ov-band${hover === i ? ' ov-band-on' : ''}`} x={x - 6} width={bw + 12} y={0} height={H} rx={4} />
-                {segs}
+      <div className={scrollable ? 'ov-chart-scroll' : undefined}>
+        <div className="ov-chart-plot" style={scrollable ? { width: `${W}px` } : undefined}>
+          <svg viewBox={`0 0 ${W} ${H + 2}`} role="img" className="ov-columns"
+               aria-label={`Suggestions per day from ${days[0]} to ${days[days.length - 1]}, most on ${days[at]} (${sums[at]})`}>
+            {Array.from({ length: top / tick + 1 }, (_, k) => k * tick).map((v) => (
+              <g key={v}>
+                <line className="ov-grid" x1={L} x2={W} y1={y(v)} y2={y(v)} />
+                <text className="ov-tick" x={L - 6} y={y(v) + 4} textAnchor="end">{fmtNum(v)}</text>
               </g>
-            )
-          })}
-        </svg>
-        {hover !== null && (
-          <div className="ov-tip" style={{ left: `${((L + (hover + 0.5) * slot) / W) * 100}%` }}>
-            <div className="mono">{days[hover]}</div>
-            {SEVS.filter((s, k) => per[hover][k]).map((s) => (
-              <div key={s}><i className={`fill-${s}`} />{SEV_EN[s]} {fmtNum(per[hover][SEVS.indexOf(s)])}</div>
             ))}
-            {!sums[hover] && <div className="muted">nothing</div>}
-          </div>
-        )}
+            {per.map((vals, i) => {
+              const slotX = L + i * slot
+              const x = slotX + (slot - bw) / 2
+              const bandPad = Math.min(4, Math.max(1, (slot - bw) / 3))
+              let base = H
+              const segs = []
+              vals.forEach((v, k) => {
+                if (!v) return
+                const h = (v / top) * (H - 8)
+                const gap = segs.length ? 2 : 0
+                segs.push(<rect key={k} className={`ov-col-${SEVS[k]}`} x={x} width={bw}
+                                y={base - h + gap} height={Math.max(1, h - gap)} rx={1.5} />)
+                base -= h
+              })
+              return (
+                <g key={days[i]} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
+                  <rect className="ov-hit" x={slotX} width={slot} y={0} height={H} />
+                  <rect className={`ov-band${hover === i ? ' ov-band-on' : ''}`}
+                        x={x - bandPad} width={bw + bandPad * 2} y={0} height={H} rx={4} />
+                  {segs}
+                </g>
+              )
+            })}
+          </svg>
+          {hover !== null && (
+            <div className="ov-tip" style={{ left: `${((L + (hover + 0.5) * slot) / W) * 100}%` }}>
+              <div className="mono">{days[hover]}</div>
+              {SEVS.filter((s, k) => per[hover][k]).map((s) => (
+                <div key={s}><i className={`fill-${s}`} />{SEV_EN[s]} {fmtNum(per[hover][SEVS.indexOf(s)])}</div>
+              ))}
+              {!sums[hover] && <div className="muted">nothing</div>}
+            </div>
+          )}
+        </div>
       </div>
-      <div className="case-firstseen-axis mono">
+      <div className="case-firstseen-axis ov-col-axis mono">
         <span>{days[0]}</span>
         {days.length > 2 && <span>{days[Math.floor(days.length / 2)]}</span>}
         {days.length > 1 && <span>{days[days.length - 1]}</span>}
@@ -465,29 +596,33 @@ function niceTick(peak) {
 /** Every suggestion as one whole (a tall segmented bar): confirmed (accepted, or accepted with
  *  a change), rejected, not decided - each part's share printed in it when it fits, its count
  *  on hover; the headline says how many are decided. Counts stay on the tiles (said once). */
-function DecisionBar({ d, total }) {
-  if (!d || !total) return <div className="empty">Nothing suggested yet</div>
+function DecisionBar({ d, total, compact = false }) {
+  if (!d || !total) return <div className="cell-sub">No suggestions yet</div>
   const parts = [
-    { id: 'confirmed', name: 'Confirmed attack', n: d.accepted + d.modified },
+    { id: 'confirmed', name: 'Confirmed', n: d.accepted + d.modified },
     { id: 'rejected', name: 'Rejected', n: d.rejected },
     { id: 'undecided', name: 'Not decided', n: d.undecided },
   ]
   const pct = (n) => Math.round((n / total) * 100)
+  const decided = total - d.undecided
   return (
-    <div className="ov-chart">
-      <div className="ui-headline">
-        <strong>{fmtNum(total - d.undecided)}</strong> of {fmtNum(total)} decided
+    <div className={`ov-chart${compact ? ' ov-dec-compact' : ''}`}>
+      <div className="ov-dec-head">
+        <span>
+          <strong>{fmtNum(decided)}</strong> of {fmtNum(total)} decided
+        </span>
+        <span className="mono muted">{pct(decided)}%</span>
       </div>
       <div className="ov-seg" role="img"
            aria-label={parts.map((p) => `${p.name} ${p.n} (${pct(p.n)}%)`).join(', ')}>
         {parts.filter((p) => p.n).map((p) => (
           <span key={p.id} className={`ov-seg-${p.id}`} style={{ flexGrow: p.n }}
                 title={`${p.name}: ${fmtNum(p.n)} (${pct(p.n)}%)`}>
-            {pct(p.n) >= 12 ? `${pct(p.n)}%` : ''}
+            {!compact && pct(p.n) >= 12 ? `${pct(p.n)}%` : ''}
           </span>
         ))}
       </div>
-      <div className="ov-seg-rows">
+      <div className={compact ? 'ov-dec-legend' : 'ov-seg-rows'}>
         {parts.map((p) => (
           <div key={p.id} className={p.n ? '' : 'muted'} title={`${fmtNum(p.n)} suggestions`}>
             <span><i className={`ov-seg-${p.id}`} />{p.name}</span>
@@ -530,92 +665,224 @@ function HBars({ rows, empty, more }) {
   )
 }
 
-/** The customer's projects - each one investigation - Open first, as By customer lists
- *  customers one level up: status with its dates, suggestions not decided of all, the
- *  worst not decided, cases, every suggestion per area, and the evidence each rests on.
- *  A row opens the project's own Overview, where the details are. Cases from before a
- *  project was required are counted on a last line, as "No project". */
-function ByProject({ companyId, rows, unfiled, areas }) {
+/** 1-click Task Tab bar at the top of CustomerDashboard:
+ *  - Shows "Open tasks (N)" when 2+ open tasks exist (renders separate per-task cards, never combined charts).
+ *  - Shows every open task directly for 1-click isolated dashboard view.
+ *  - Shows "Closed (K)" tab (or direct closed task tab if only 1 closed task) without ever mixing tasks together. */
+function TaskTabs({
+  companyId,
+  openTasks,
+  closedTasks,
+  activeView,
+  activeTask,
+  onSelect,
+}) {
+  const renderTaskTab = (p) => {
+    const active = activeView === 'task' && activeTask?.project_id === p.project_id
+    const closed = p.status === 'closed'
+    return (
+      <button
+        key={p.project_id}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        className={`ov-tab${active ? ' is-active' : ''}${closed ? ' is-closed' : ''}`}
+        title={closed ? `${p.name} (Closed)` : p.unreviewed ? `${p.name} — ${fmtNum(p.unreviewed)} not decided` : p.name}
+        onClick={() => onSelect(`task:${p.project_id}`)}
+      >
+        {!closed && p.highest && <i className={`ov-tab-dot fill-${p.highest}`} aria-hidden="true" />}
+        <span className="ov-tab-name">{p.name}</span>
+        {!closed && p.unreviewed > 0 && <span className="ov-tab-count mono">{fmtNum(p.unreviewed)}</span>}
+        {closed && <span className="ov-tab-tag">Closed</span>}
+      </button>
+    )
+  }
+
+  return (
+    <div className="ov-task-tabs-wrap">
+      <div className="ov-task-tabs" role="tablist" aria-label="Customer tasks">
+        {openTasks.length > 1 && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'open'}
+            className={`ov-tab${activeView === 'open' ? ' is-active' : ''}`}
+            onClick={() => onSelect('open')}
+          >
+            <span className="ov-tab-name">Open tasks</span>
+            <span className="ov-tab-count mono">{fmtNum(openTasks.length)}</span>
+          </button>
+        )}
+        {openTasks.map(renderTaskTab)}
+        {closedTasks.length === 1 && renderTaskTab(closedTasks[0])}
+        {closedTasks.length > 1 && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'closed'}
+            className={`ov-tab is-closed${activeView === 'closed' ? ' is-active' : ''}`}
+            onClick={() => onSelect('closed')}
+          >
+            <span className="ov-tab-name">Closed</span>
+            <span className="ov-tab-count mono">{fmtNum(closedTasks.length)}</span>
+          </button>
+        )}
+      </div>
+      {activeView === 'task' && activeTask && (
+        <a
+          className="btn-primary ov-tab-open"
+          href={`#/tasks/${encodeURIComponent(companyId)}/${encodeURIComponent(activeTask.project_id)}`}
+        >
+          Open workspace →
+        </a>
+      )}
+    </div>
+  )
+}
+
+/** Separate per-task cards shown on "Open tasks" and "Closed" tabs — each task keeps its own
+ *  counts, severity, evidence period and blockers so unrelated investigations are never combined. */
+function TaskCardGrid({ companyId, kind, rows, areas, unfiled, onInspect }) {
   const areaName = Object.fromEntries(areas.map((a) => [a.id, a.name]))
   return (
-    <Section icon="tasks" tone="info" title="Tasks"
-             sub="Each investigation of this customer - open one to work it">
-      {!rows.length && !unfiled ? (
-        <div className="empty">No task yet - start one with <a href="#/tasks/new">+ New task</a></div>
+    <div className="ov-task-grid-wrap">
+      <div className="cell-sub ov-task-grid-note">
+        {kind === 'open'
+          ? 'Each task is a separate investigation — select a task to view its dashboard or open its workspace.'
+          : 'Closed investigations — select one to view its summary or reopen in its workspace.'}
+      </div>
+      {!rows.length ? (
+        <div className="panel empty">No {kind === 'open' ? 'open' : 'closed'} tasks.</div>
       ) : (
-        <div className="table-scroll">
-          <table className="ui-rows">
-            <thead>
-              <tr><th>#</th><th>Task</th><th>Status</th><th>Not decided</th><th>Highest not decided</th>
-                <th>Evidence</th><th>Log sources</th></tr>
-            </thead>
-            <tbody>
-              {rows.map((p, i) => {
-                const parts = Object.entries(p.areas || {}).map(([id, n]) => `${areaName[id] || id} ${fmtNum(n)}`)
-                return (
-                  <tr key={p.project_id}>
-                    <td className="ui-n">{i + 1}</td>
-                    <td>
-                      <div className="ui-main">
-                        <a className="table-link" href={`#/tasks/${companyId}/${p.project_id}`}>{p.name}</a>
-                      </div>
-                      <div className="ui-sub">
-                        {parts.length ? parts.join(' · ') : p.cases ? 'Nothing suggested' : 'No evidence uploaded'}
-                      </div>
-                    </td>
-                    <td>
-                      <Badge tone={p.status === 'closed' ? 'ok' : 'info'}>{p.status === 'closed' ? 'Closed' : 'Open'}</Badge>
-                      <div className="ui-sub mono ov-dates">
-                        {(p.created_at || '').slice(0, 10)}
-                        {p.closed_at ? ` → ${p.closed_at.slice(0, 10)}` : ''}
-                      </div>
-                    </td>
-                    <td className="ui-count"><strong>{fmtNum(p.unreviewed)}</strong> / {fmtNum(p.reviewable)}</td>
-                    <td>
-                      {p.highest ? (
-                        <span className={`sev-tag sev-tag-${p.highest}`}>{SEV_EN[p.highest] || p.highest}</span>
-                      ) : (
-                        <span className="muted">{p.reviewable ? 'All decided' : '—'}</span>
-                      )}
-                    </td>
-                    <td className="ui-count">{fmtNum(p.cases)}</td>
-                    <td>
-                      {(p.coverage || []).length ? (
-                        p.coverage.map((c) => (
-                          <div key={c.product} className="ov-evidence">
-                            <div>{c.product_name}</div>
-                            <div className="ui-sub mono">{coveragePeriod(c)}</div>
-                            {c.gap_days > 0 && (
-                              <div className="ui-sub tone-warn ov-gap">
-                                {fmtNum(c.gap_days)} {c.gap_days === 1 ? 'day' : 'days'} without events
-                              </div>
-                            )}
-                          </div>
-                        ))
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-              {unfiled > 0 && (
-                <tr>
-                  <td className="ui-n" />
-                  <td>
-                    <div className="muted">No task</div>
-                    <div className="ui-sub">uploaded before a task was required - move them into one</div>
-                  </td>
-                  <td colSpan={3} />
-                  <td className="ui-count">{fmtNum(unfiled)}</td>
-                  <td />
-                </tr>
-              )}
-            </tbody>
-          </table>
+        <div className="ov-cards">
+          {rows.map((p) => {
+            const decided = (p.reviewable || 0) - (p.unreviewed || 0)
+            const share = p.reviewable ? Math.round((decided / p.reviewable) * 100) : 0
+            const cov = p.coverage || []
+            const areaParts = Object.entries(p.areas || {}).map(([id, n]) => `${areaName[id] || id} ${fmtNum(n)}`)
+            const accentTone = p.highest || (p.reviewable ? 'ok' : 'muted')
+            const taskHref = `#/tasks/${encodeURIComponent(companyId)}/${encodeURIComponent(p.project_id)}`
+            return (
+              <div key={p.project_id} className={`ov-card ov-task-card ov-card-sev-${accentTone}`}>
+                <div className="ov-card-head">
+                  <IconTile icon="tasks" tone={p.highest ? SEV_TONE[p.highest] || 'muted' : (p.status === 'closed' ? 'ok' : 'info')} />
+                  <div className="ov-card-title">
+                    <div className="ov-card-name">{p.name}</div>
+                    <div className="ov-card-sub mono">
+                      {(p.created_at || '').slice(0, 10)}
+                      {p.closed_at ? ` → ${p.closed_at.slice(0, 10)}` : ''}
+                    </div>
+                  </div>
+                  {p.highest ? (
+                    <span className={`sev-tag sev-tag-${p.highest}`} title="Worst suggestion not decided">
+                      {SEV_EN[p.highest] || p.highest}
+                    </span>
+                  ) : (
+                    <Badge tone={p.status === 'closed' || p.reviewable ? 'ok' : 'muted'}>
+                      {p.status === 'closed' ? 'Closed' : p.reviewable ? 'All decided' : 'None'}
+                    </Badge>
+                  )}
+                </div>
+
+                <div className="ov-card-figs">
+                  <div className={p.unreviewed ? `tone-${SEV_TONE[p.highest] || 'muted'}` : ''}>
+                    <strong>{fmtNum(p.unreviewed)}</strong>
+                    <span>To review</span>
+                  </div>
+                  <div>
+                    <strong>{fmtNum(p.reviewable)}</strong>
+                    <span>Suggestions</span>
+                  </div>
+                  <div>
+                    <strong>{fmtNum(p.cases)}</strong>
+                    <span>{p.cases === 1 ? 'File' : 'Files'}</span>
+                  </div>
+                </div>
+
+                {p.reviewable > 0 && (
+                  <div className="ov-card-line">
+                    <div className="ov-card-label">Decided <span className="mono">{share}%</span></div>
+                    <div className="ov-card-meter" role="img" aria-label={`${decided} of ${p.reviewable} decided`}>
+                      <span style={{ width: `${share}%` }} />
+                    </div>
+                  </div>
+                )}
+
+                {(cov.length > 0 || areaParts.length > 0) && (
+                  <div className="ov-task-meta">
+                    {cov.length > 0 ? cov.map((c) => (
+                      <span key={c.product} className="ov-task-src">
+                        {c.product_name} <span className="mono">{coveragePeriod(c)}</span>
+                        {c.gap_days > 0 && <span className="tone-warn"> ({fmtNum(c.gap_days)}d gap)</span>}
+                      </span>
+                    )) : <span>{areaParts.join(' · ')}</span>}
+                  </div>
+                )}
+
+                {(p.inferred_count > 0 || (p.cases > 0 && (p.ready || 0) < p.cases)) && (
+                  <div className="ov-card-blocker">
+                    {[
+                      p.inferred_count > 0 && `${fmtNum(p.inferred_count)} inferred ${p.inferred_count === 1 ? 'mapping' : 'mappings'} to confirm`,
+                      p.cases > 0 && (p.ready || 0) < p.cases && `${fmtNum(p.cases - (p.ready || 0))} ${p.cases - (p.ready || 0) === 1 ? 'file' : 'files'} not ready`,
+                    ].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+
+                <div className="ov-task-card-actions">
+                  <button type="button" className="secondary" onClick={() => onInspect(p.project_id)}>
+                    View dashboard
+                  </button>
+                  <a className="btn-primary" href={taskHref}>
+                    Open workspace →
+                  </a>
+                </div>
+              </div>
+            )
+          })}
         </div>
       )}
-    </Section>
+      {unfiled > 0 && (
+        <div className="ov-task-unfiled">
+          <span className="muted">No task ({fmtNum(unfiled)} {unfiled === 1 ? 'file' : 'files'})</span>
+          <span className="cell-sub"> — uploaded before a task was required; move them in Customers</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Compact ATT&CK tactics reached panel: highlights reached tactics in ATT&CK order and
+ *  tucks unreached tactics behind a one-click summary so it balances cleanly beside Detection areas. */
+function TacticsCompact({ tactics }) {
+  const reached = tactics.filter((t) => t.suggestions > 0)
+  const unreached = tactics.filter((t) => !t.suggestions)
+  return (
+    <ChartPanel icon="lateral-movement" tone={reached.length ? 'danger' : 'muted'} title="ATT&CK tactics reached"
+                sub="Confirmed and suggested ATT&CK Enterprise tactics in kill-chain order">
+      {!reached.length ? (
+        <div className="empty">No ATT&amp;CK tactic reached yet</div>
+      ) : (
+        <div className="ov-tactics-compact" role="list">
+          {reached.map((t) => (
+            <div key={t.id} role="listitem" className="ov-tactic-chip" title={`${t.name} (${t.ta})`}>
+              <span className="ov-tactic-chip-name">{t.name}</span>
+              <span className="ov-tactic-chip-ta mono">{t.ta}</span>
+              <strong className="ov-tactic-chip-n mono">{fmtNum(t.suggestions)}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      {unreached.length > 0 && (
+        <details className="ov-tactics-more">
+          <summary>{fmtNum(unreached.length)} {unreached.length === 1 ? 'tactic' : 'tactics'} not reached</summary>
+          <div className="ov-tactics-muted">
+            {unreached.map((t) => (
+              <span key={t.id} title={`${t.name} (${t.ta})`}>{t.name}</span>
+            ))}
+          </div>
+        </details>
+      )}
+    </ChartPanel>
   )
 }
 
@@ -695,38 +962,17 @@ function Coverage({ rows, attention, caseHref }) {
   )
 }
 
-/** Every ATT&CK Enterprise tactic in ATT&CK's order, as chevrons: the suggestions
- *  whose techniques reach it and the customers they are in, grey where nothing did -
- *  how far the attacks got at a glance. Order is ATT&CK's, not the order things
- *  happened (that is each case's Attack timeline). */
-function Tactics({ tactics }) {
-  const reached = tactics.filter((t) => t.suggestions).length
-  return (
-    <Section icon="lateral-movement" tone={reached ? 'danger' : 'muted'} title="ATT&CK tactics reached"
-             sub="Suggestions per tactic, all evidence in scope - one suggestion can reach more than one">
-      <div className="ov-tactics" role="list">
-        {tactics.map((t) => (
-          <div key={t.id} role="listitem" className={`ov-tactic${t.suggestions ? ' ov-tactic-on' : ''}`}
-               title={`${t.name} (${t.ta})${t.suggestions ? '' : ' - not reached'}`}>
-            <span className="ov-tactic-name">{t.name}</span>
-            <span className="ov-tactic-n">{t.suggestions ? fmtNum(t.suggestions) : '·'}</span>
-          </div>
-        ))}
-      </div>
-    </Section>
-  )
-}
-
 /** The rules that suggested most, with what the analysts decided of their
  *  suggestions - a rule whose suggestions are mostly rejected is one to re-tune.
  *  A rule opens the case holding most of its suggestions, on Attack events. */
-function TopRules({ rules, caseHref, companyId }) {
+function TopRules({ rules, caseHref, companyId, defaultOpen = false }) {
   const { can } = useAccess()
   const mayTune = !!companyId && can('customer:manage')
   const [optRid, setOptRid] = useState('')
   return (
-    <Section icon="findings" tone="info" title="Top rules"
-             sub="The rules that suggested most, with precision split between Benign TP (authorised activity) and False Positive (rule error)">
+    <Section icon="findings" tone="info" title="Top rules" defaultOpen={defaultOpen}
+             sub="Rule tuning & precision (Benign TP vs False Positive) — expand to inspect or suggest filters"
+             stats={rules.length ? [{ label: 'Rules', value: fmtNum(rules.length) }] : undefined}>
       {!rules.length ? (
         <div className="empty">Nothing suggested yet</div>
       ) : (
@@ -968,13 +1214,13 @@ function SeverityBreakdown({ counts, total }) {
 }
 
 
-/** One task's figures (the Overview's third level until 2026-11-23, folded into the task page,
- *  docs/specs/task_flow.md Q-T1): the summary card, then - folded - the evidence coverage,
- *  detection areas, tactics, severity, top affected, top rules, urgent findings and activity,
- *  counted as GET /api/overview counts them for the task. */
+/** One task's compact status strip + collapsible analytics drawer on the Task page:
+ *  keeps key counts on one slim bar (~56px) so the active step starts immediately above
+ *  the fold; clicking "Task analytics" opens the daily chart, coverage, areas and ATT&CK. */
 export function TaskOverview({ companyId, projectId, version = 0 }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
+  const [showAnalytics, setShowAnalytics] = useState(false)
   useEffect(() => {
     let alive = true
     getOverview(companyId, projectId)
@@ -984,18 +1230,19 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
       alive = false
     }
   }, [companyId, projectId, version])
-  if (error && !data) return <div className="panel empty">Could not load the task's figures: {error}</div>
+  if (error && !data) return <div className="panel empty">Could not load the task&apos;s figures: {error}</div>
   if (!data) return null
   const t = data.totals
   const sevTotals = Object.fromEntries(
     SEVS.map((s) => [s, data.areas.reduce((n, a) => n + (a.total[s] || 0), 0)]),
   )
-  const scope = `&company_id=${encodeURIComponent(companyId)}&project_id=${encodeURIComponent(projectId)}`
   const caseHref = caseLinker(data.cases)
   const sevAll = SEVS.reduce((n, s) => n + sevTotals[s], 0)
   const highest = SEVS.find((s) => sevTotals[s] > 0)
   const firstSeen = data.trend_days.map((d, i) => data.areas.reduce((n, a) => n + (a.trend[i] || 0), 0))
   const decided = t.reviewable - t.unreviewed
+  const share = t.reviewable ? Math.round((decided / t.reviewable) * 100) : 0
+  const inferredCount = (data.attention_files || []).filter((a) => a.inferred).length
   const sevBadge = t.unreviewed ? (
     <Badge tone={SEV_TONE[highest] || 'muted'}>Highest: {SEV_EN[highest] || '—'}</Badge>
   ) : (
@@ -1003,36 +1250,55 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
   )
   return (
     <>
-      <SummaryCard
-        label="Summary"
-        side={
-          <BigTotal
-            icon="shield-alert"
-            tone={t.unreviewed ? SEV_TONE[highest] || 'muted' : 'ok'}
-            label="Suggestions not decided"
-            value={fmtNum(t.unreviewed)}
-            badge={sevBadge}
-          >
-            <TotalRow label="Analyst decided">
-              {fmtNum(decided)} / {fmtNum(t.reviewable)}
-            </TotalRow>
-            {/* No mean time to contain since 2026-10-27: nothing on screen contains a
-                finding any more (the Respond step went, gotcha #54). A case is open while a
-                suggestion in it is not decided. */}
-            <TotalRow label="Evidence to review" title="evidence items with a suggestion not decided yet">{fmtNum(t.open_cases)}</TotalRow>
-            <TotalRow label="Files processed">{fmtNum(t.ready)} / {fmtNum(t.cases)}</TotalRow>
-          </BigTotal>
-        }
-      >
-        {/* No fact tiles (the user, 2026-10-28): the last upload and the files processed
-            are on the line under the title, and the area cards say which areas hold
-            suggestions. */}
-        <FirstSeen days={data.trend_days} values={firstSeen} />
-      </SummaryCard>
+      <div className="panel ov-task-strip">
+        <div className="ov-task-strip-item">
+          <span className="ov-task-strip-label">To review</span>
+          <strong className={`mono ov-task-strip-val${t.unreviewed ? ` tone-${SEV_TONE[highest] || 'muted'}` : ''}`}>
+            {fmtNum(t.unreviewed)}
+          </strong>
+          {sevBadge}
+        </div>
+        <div className="ov-task-strip-sep" aria-hidden="true" />
+        <div className="ov-task-strip-item ov-task-strip-prog">
+          <span className="ov-task-strip-label">Decided</span>
+          <span className="mono">{fmtNum(decided)} / {fmtNum(t.reviewable)}</span>
+          {t.reviewable > 0 && (
+            <>
+              <span className="ov-strip-meter" role="img" aria-label={`${share}% decided`}>
+                <span style={{ width: `${share}%` }} />
+              </span>
+              <span className="mono muted">{share}%</span>
+            </>
+          )}
+        </div>
+        <div className="ov-task-strip-sep" aria-hidden="true" />
+        <div className="ov-task-strip-item">
+          <span className="ov-task-strip-label">Evidence</span>
+          <span className="mono">{fmtNum(t.ready)} / {fmtNum(t.cases)} ready</span>
+          {inferredCount > 0 && (
+            <Badge tone="warn">
+              {fmtNum(inferredCount)} inferred
+            </Badge>
+          )}
+        </div>
+        <button
+          type="button"
+          className="secondary ov-task-strip-toggle"
+          aria-expanded={showAnalytics}
+          onClick={() => setShowAnalytics((v) => !v)}
+        >
+          {showAnalytics ? 'Hide analytics ▴' : 'Task analytics ▾'}
+        </button>
+      </div>
 
-      <Section icon="dashboard" tone="muted" title="Task dashboard" defaultOpen={false}
-               sub="Evidence coverage, detection areas, ATT&CK tactics, severity, top affected, top rules, urgent findings, activity">
-        <div className="ov ov-folded">
+      {showAnalytics && (
+        <div className="ov ov-folded ov-task-analytics">
+          {data.trend_days.length > 0 && (
+            <div className="panel ov-panel">
+              <FirstSeen days={data.trend_days} values={firstSeen} />
+            </div>
+          )}
+
           <Coverage rows={data.coverage || []} attention={data.attention_files || []} caseHref={caseHref} />
 
           <section aria-label="Detection areas">
@@ -1047,91 +1313,18 @@ export function TaskOverview({ companyId, projectId, version = 0 }) {
             </div>
           </section>
 
-          <Tactics tactics={data.tactics || []} />
-
-          <div className="ov-row">
-            <div className="panel ov-panel">
-              <h2>Severity breakdown</h2>
-              <div className="ui-section-sub">{fmtNum(sevAll)} findings by Sigma level, all evidence in scope</div>
-              <SeverityBreakdown counts={sevTotals} total={sevAll} />
-            </div>
+          <div className="ov-row ov-row-even">
+            <TacticsCompact tactics={data.tactics || []} />
             <TopAffected entities={data.top_entities} />
           </div>
 
-          <TopRules rules={data.top_rules || []} caseHref={caseHref} companyId={companyId} />
-
-          <Section
-            icon="alert"
-            tone={t.awaiting_review ? 'danger' : 'ok'}
-            title="Most urgent findings"
-            sub="High and critical findings not decided yet - worst first, then the one waiting longest"
-            stats={[
-              { label: 'Not decided', value: fmtNum(t.awaiting_review), tone: t.awaiting_review ? 'danger' : 'text' },
-              { label: 'Critical not decided', value: fmtNum(t.critical_undecided),
-                tone: t.critical_undecided ? 'danger' : 'text' },
-            ]}
-          >
-            {!data.urgent.length ? (
-              <div className="empty">Every high and critical finding is decided</div>
-            ) : (
-              <div className="table-scroll">
-                <table className="ui-rows">
-                  <thead>
-                    <tr><th>#</th><th>Finding</th><th>Severity</th><th>First event</th></tr>
-                  </thead>
-                  <tbody>
-                    {data.urgent.map((r, i) => (
-                      <tr key={`${r.case_id}|${r.key}`}>
-                        <td className="ui-n">{i + 1}</td>
-                        <td>
-                          <div className="ui-main">
-                            <a className="table-link mono" href={`#/finding/${r.case_id}/${encodeURIComponent(r.key)}`}>
-                              {r.fd}
-                            </a>{' '}
-                            · {r.name}
-                          </div>
-                          <div className="ui-sub">
-                            <span className="mono">{r.host}</span> · {r.company_name} · {r.log_type}
-                          </div>
-                        </td>
-                        <td><span className={`sev-tag sev-tag-${r.level}`}>{SEV_EN[r.level]}</span></td>
-                        <td className="mono muted">{shortTs(r.detected)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            <div className="ui-section-more">
-              <a href={`#/findings/decision=Unreviewed${scope}`} className="table-link">
-                All findings not decided →
-              </a>
-            </div>
-          </Section>
-
-          <Section
-            icon="clock"
-            tone="info"
-            title="Recent activity"
-            sub="Uploads, processing and analyst decisions"
-            stats={[{ label: 'Latest', value: data.recent.length ? ago(data.recent[0].ts) : '—' }]}
-          >
-            {!data.recent.length ? (
-              <div className="empty">Nothing yet</div>
-            ) : (
-              <ul className="activity ov-activity-list">
-                {data.recent.slice(0, 5).map((r, i) => (
-                  <li key={i} className={`act-${r.level || 'muted'}`}>
-                    <a href={caseHref(r.case_id, r.kind === 'upload' ? undefined : 'attack-events')}>{r.text}</a>
-                    {r.customer && <span className="cust-tag cust-tag-after">{r.customer}</span>}
-                    <div className="mono muted">{ago(r.ts)}</div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
+          <div className="panel ov-panel">
+            <h2>Severity breakdown</h2>
+            <div className="ui-section-sub">{fmtNum(sevAll)} findings by Sigma level, all evidence in scope</div>
+            <SeverityBreakdown counts={sevTotals} total={sevAll} />
+          </div>
         </div>
-      </Section>
+      )}
     </>
   )
 }

@@ -43,6 +43,7 @@ export default function IntelStatusPanel() {
             <strong className="mono">{fmtNum(counts.url || 0)}</strong> · Hash:{' '}
             <strong className="mono">{fmtNum(counts.hash || 0)}</strong>
             {' · '}Refresh offline feeds with <code className="mono">python tools/refresh_intel.py</code>
+            {' · '}Optional live IOC lookups (VirusTotal / AbuseIPDB): <a href="#/llm">configure on LLM page →</a>
           </div>
           {files.length > 0 && (
             <div className="table-scroll">

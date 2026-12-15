@@ -71,8 +71,9 @@ def main() -> int:
         from app.services.report import report_skeleton, veris
         from app.services.store import activity_log, custody, hashchain, jobs, storage
 
-        # Seed accounts: admin, analyst, and a no-role ("viewer") account
+        # Seed accounts: admin, manager, analyst, and a no-role ("viewer") account
         auth.create_account("seed", "admin@prod.test", "Admin", "admin", "prod-admin-pass-123")
+        auth.create_account("seed", "manager@prod.test", "Manager", "manager", "prod-manager-pass-123")
         auth.create_account("seed", "analyst@prod.test", "Analyst", "analyst", "prod-analyst-pass-123")
         users = auth.load_users()
         users["viewer@prod.test"] = {
@@ -90,6 +91,7 @@ def main() -> int:
             return c
 
         admin = login_as("admin@prod.test", "prod-admin-pass-123")
+        manager = login_as("manager@prod.test", "prod-manager-pass-123")
         analyst = login_as("analyst@prod.test", "prod-analyst-pass-123")
         viewer = login_as("viewer@prod.test", "prod-viewer-pass-123")
 
@@ -169,7 +171,7 @@ def main() -> int:
         )
         check(r_stream.status_code == 413, f"/api/auth/login chunked > 5MB refused with 413 ({r_stream.status_code})")
 
-        r_authed_big = admin.post(
+        r_authed_big = manager.post(
             "/api/companies",
             content=_chunked_big(),
             headers={"Content-Type": "application/json"},
@@ -179,28 +181,28 @@ def main() -> int:
 
         # --------------------------------------------------------------- 3. CSRF Origin / Referer
         print("3. CSRF Origin / Referer protection on cookie-authenticated mutations")
-        r_evil_origin = admin.post(
+        r_evil_origin = manager.post(
             "/api/companies",
             json={"name": "Evil CSRF Co"},
             headers={"Origin": "https://evil.example"},
         )
         check(r_evil_origin.status_code == 403, f"mismatched Origin rejected with 403 ({r_evil_origin.status_code})")
 
-        r_null_origin = admin.post(
+        r_null_origin = manager.post(
             "/api/companies",
             json={"name": "Null CSRF Co"},
             headers={"Origin": "null"},
         )
         check(r_null_origin.status_code == 403, f"Origin: null rejected with 403 ({r_null_origin.status_code})")
 
-        r_evil_ref = admin.post(
+        r_evil_ref = manager.post(
             "/api/companies",
             json={"name": "Evil Referer Co"},
             headers={"Referer": "https://evil.example/csrf.html"},
         )
         check(r_evil_ref.status_code == 403, f"mismatched Referer rejected with 403 ({r_evil_ref.status_code})")
 
-        r_same_origin = admin.post(
+        r_same_origin = manager.post(
             "/api/companies",
             json={"name": "Legit Same Origin Co"},
             headers={"Origin": "http://testserver", "X-Requested-With": "fetch"},
@@ -692,15 +694,15 @@ def main() -> int:
               f"MCP Server rejects non-dict params with -32602 ({r_badp})")
 
         # 17e. CSRF malformed Origin port/path -> 403 (not 500) & chunked 413 keeps X-Request-ID and does not bump 5xx
-        r_bad_port = admin.post("/api/companies", json={"name": "BadPort"},
-                                headers={"Origin": "https://testserver:99999"})
-        r_bad_path = admin.post("/api/companies", json={"name": "BadPath"},
-                                headers={"Origin": "http://testserver/evil"})
+        r_bad_port = manager.post("/api/companies", json={"name": "BadPort"},
+                                  headers={"Origin": "https://testserver:99999"})
+        r_bad_path = manager.post("/api/companies", json={"name": "BadPath"},
+                                  headers={"Origin": "http://testserver/evil"})
         check(r_bad_port.status_code == 403 and r_bad_path.status_code == 403,
               f"malformed Origin port/path rejected 403 without 500 ({r_bad_port.status_code}/{r_bad_path.status_code})")
 
         five_xx_before = admin.get("/api/metrics").json()["http_requests"]["5xx"]
-        r_chunk413 = admin.post(
+        r_chunk413 = manager.post(
             "/api/companies",
             content=_chunked_big(),
             headers={"Content-Type": "application/json", "X-Request-ID": "req-chunk-413"},

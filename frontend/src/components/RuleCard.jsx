@@ -22,6 +22,8 @@ export default function RuleCard({ rid }) {
 
   useEffect(() => {
     let alive = true
+    setRule(null)
+    setError('')
     getRule(rid)
       .then((r) => alive && setRule(r))
       .catch((err) => alive && setError(err.message))

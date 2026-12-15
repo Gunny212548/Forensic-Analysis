@@ -21,6 +21,16 @@ const ACTION_EN = {
   provenance: 'Provenance recorded',
   question: 'Question recorded',
   reprocess_requested: 'Re-process requested',
+  mapping_confirmed: 'Mapping confirmed',
+  mapping_corrected: 'Mapping corrected',
+  mapping_rejected: 'Inferred mapping rejected',
+  custom_parser_applied: 'Custom parser profile applied',
+  ai_review_requested: 'AI review requested',
+  ai_review_stopped: 'AI review stopped',
+  moved: 'Moved between tasks',
+  upload_interrupted: 'Upload interrupted',
+  abandoned: 'Processing abandoned',
+  requeued: 'Re-queued after restart',
 }
 
 function detail(e) {
@@ -42,6 +52,26 @@ function detail(e) {
     return e.item ? `${e.item} - ${changes}` : changes
   }
   if (e.action === 'reprocess_requested') return e.reason || ''
+  if (e.action === 'mapping_confirmed') {
+    return [e.member, e.profile_name, e.fields?.length && `${e.fields.length} fields`].filter(Boolean).join(' · ')
+  }
+  if (e.action === 'mapping_corrected' || e.action === 'custom_parser_applied') {
+    return [e.member, e.profile_name, e.kind].filter(Boolean).join(' · ')
+  }
+  if (e.action === 'mapping_rejected') {
+    return [e.member, e.reason].filter(Boolean).join(' · ')
+  }
+  if (e.action === 'moved') {
+    return `${e.from_name || e.from_project || 'no task'} → ${e.to_name || e.to_project || ''}`
+  }
+  if (e.action === 'upload_interrupted') return e.reason || ''
+  if (e.action === 'abandoned') {
+    return [e.attempts != null && `${e.attempts} attempts`, e.reason].filter(Boolean).join(' · ')
+  }
+  if (e.action === 'requeued') {
+    return [e.attempts != null && `attempt ${e.attempts}`, e.reason].filter(Boolean).join(' · ')
+  }
+  if (e.action === 'ai_review_requested') return e.reason || ''
   return e.purpose || e.note || ''
 }
 

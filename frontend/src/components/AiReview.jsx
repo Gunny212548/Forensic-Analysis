@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 const ASSESSMENT_CLASS = {
   'likely attack': 'ai-attack',
   'likely benign': 'ai-benign',
@@ -83,52 +85,94 @@ function OldAdvice({ r }) {
  *  given (hover a fact id to read it) - what the facts do not show and where to look next.
  *  It never says accept or reject: the analyst decides. */
 export default function AiReview({ r, state = null, error = null }) {
+  const [moreOpen, setMoreOpen] = useState(false)
+
   if (!r) {
     if (state === 'pending')
       return (
         <div className="ai-review ai-pending">
-          <span className="ai-label">AI explanation</span> <span className="muted">pending - every suggestion is explained; this one has not had its turn yet</span>
+          <span className="ai-label">AI explanation</span> <span className="muted">pending in queue...</span>
+        </div>
+      )
+    if (state === 'stopped')
+      return (
+        <div className="ai-review ai-pending">
+          <span className="ai-label">AI explanation</span> <span className="muted">stopped — use Review again above to continue</span>
         </div>
       )
     if (state === 'failed')
       return (
         <div className="ai-review ai-pending">
-          <span className="ai-label">AI explanation</span> <span className="muted">not written{error ? `: ${error}` : ''} - use Review again above</span>
+          <span className="ai-label">AI explanation</span> <span className="muted">unavailable{error ? `: ${error}` : ''} — use Review again above</span>
         </div>
       )
     return null
   }
   if (!r.what_happened || typeof r.what_happened !== 'object') return <OldAdvice r={r} />
   const facts = r.facts || {}
+  const hasFp = !!(r.resembles_false_positive && r.resembles_false_positive !== 'none')
+  const hasNotShown = (r.not_shown || []).length > 0
+  const hasMore = !!(r.why_it_fired || hasFp || hasNotShown)
+
   return (
     <div className="ai-review">
       <div className="ai-head">
-        <span className="ai-label">AI explanation</span>
-        <span className="muted">from the facts the system computed · it does not decide, you do</span>
+        <span
+          className="ai-label"
+          title="Generated strictly from computed forensic facts — the AI explains both sides and never decides for you."
+        >
+          AI summary
+        </span>
+        <span className="ai-what">
+          {r.what_happened.text} <FactIds ids={r.what_happened.facts} facts={facts} />
+        </span>
+        {hasMore && (
+          <button
+            type="button"
+            className="ai-more-btn"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((v) => !v)}
+          >
+            {moreOpen ? 'Less ▴' : 'More details ▾'}
+          </button>
+        )}
       </div>
-      <div><b>What happened:</b> {r.what_happened.text} <FactIds ids={r.what_happened.facts} facts={facts} /></div>
-      {r.why_it_fired && (
-        <div><b>Why the rule fired:</b> {r.why_it_fired.text} <FactIds ids={r.why_it_fired.facts} facts={facts} /></div>
-      )}
       <div className="ai-sides">
-        <div><b>Fits an attack:</b> <Claims items={r.points_to_attack} facts={facts} /></div>
-        <div><b>Fits an ordinary cause:</b> <Claims items={r.points_to_ordinary_cause} facts={facts} /></div>
+        <div className="ai-side ai-side-attack">
+          <div className="ai-side-title">Fits an attack</div>
+          <Claims items={r.points_to_attack} facts={facts} />
+        </div>
+        <div className="ai-side ai-side-ordinary">
+          <div className="ai-side-title">Fits an ordinary cause</div>
+          <Claims items={r.points_to_ordinary_cause} facts={facts} />
+        </div>
       </div>
-      {r.resembles_false_positive && r.resembles_false_positive !== 'none' && (
-        <div>
-          <b>Resembles a documented false positive:</b> {r.resembles_false_positive}
-          {r.fp_elsewhere && (
-            <span className="ai-warn"> - documented for another rule reviewed with this one, not for this rule</span>
+      {r.check_next && (
+        <div className="ai-next">
+          <b>Check next:</b> {r.check_next}
+        </div>
+      )}
+      {moreOpen && hasMore && (
+        <div className="ai-extra">
+          {r.why_it_fired && (
+            <div><b>Why the rule fired:</b> {r.why_it_fired.text} <FactIds ids={r.why_it_fired.facts} facts={facts} /></div>
+          )}
+          {hasFp && (
+            <div>
+              <b>Resembles a documented false positive:</b> {r.resembles_false_positive}
+              {r.fp_elsewhere && (
+                <span className="ai-warn"> — documented for another rule reviewed with this one, not for this rule</span>
+              )}
+            </div>
+          )}
+          {hasNotShown && (
+            <div>
+              <b>Not shown by the facts:</b>
+              <ul className="ai-reasons">{r.not_shown.map((x, i) => <li key={i}>{x}</li>)}</ul>
+            </div>
           )}
         </div>
       )}
-      {(r.not_shown || []).length > 0 && (
-        <div>
-          <b>Not shown by the facts:</b>
-          <ul className="ai-reasons">{r.not_shown.map((x, i) => <li key={i}>{x}</li>)}</ul>
-        </div>
-      )}
-      {r.check_next && <div><b>Check next:</b> {r.check_next}</div>}
       <Warnings r={r} />
     </div>
   )

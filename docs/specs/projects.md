@@ -104,4 +104,17 @@ case is in a project.
 - Q110 (a): a project closes only when every suggestion in its cases is decided.
 - Q111 (a): uploading into a Closed project is refused - reopen it first.
 - Q112 (a): cases in no project stay "No project", listed on the customer page, movable (P3).
-- Q113 (a): close / reopen / rename / move / delete - manager and admin.
+- Q113 (a): close / reopen / rename / move / delete - manager and admin (updated 2026-12-15: **manager and superadmin** only; `admin` has zero customer-data access, gotcha #107).
+
+## P5 - Post-close data retention policy & automatic disposal (2026-12-15, gotcha #107)
+
+Approved by the user on 2026-12-15 (`app/services/case/retention.py`, `tests/check_retention.py`):
+
+- **Default policy:** Closed tasks are automatically deleted **30 days** after `closed_at` (configurable globally in **Settings → Data retention policy** by `admin` / `superadmin`, `1..3650` days, stored in `AUTH_DIR/retention/policy.json` with hash-chained `AUTH_DIR/retention/log.jsonl`).
+- **Per-task agreed retention & Legal Hold:** Each task may carry its own customer-agreed `retention_days` (`1..3650`) and/or `legal_hold` (with optional `legal_hold_reason`), settable:
+  1. When creating a new task (`POST /api/upload` `retention_days`, `UploadPanel.jsx`),
+  2. When closing a task (`POST /api/companies/{co}/projects/{pj}/close` optional JSON body, inline `ProjectClose` bar in `TaskPage.jsx`), or
+  3. Anytime via `PUT /api/companies/{co}/projects/{pj}/retention` (`Manage ▾ → Retention & legal hold...`, `manager` / `superadmin`).
+- **Precedence:** `legal_hold` (never auto-deletes) > Global `enabled=false` master kill-switch (pauses auto-deletion for all tasks) > Task's own `retention_days` (never overwritten by changing global `default_days`) > Global `default_days` (30 days).
+- **Reopen cancels countdown:** Reopening a Closed task clears `closed_at`, automatically cancelling any pending deletion schedule until the task is closed again.
+- **Complete disposal with Chain of Custody:** When due, the background scheduler (or `superadmin` manual sweep `POST /api/settings/retention/sweep`) calls `projects.delete(..., actor="system:retention-policy", reason="retention_policy")`, removing all cases (raw evidence, DuckDB, AI reviews, review/custody logs), draft/final reports (`reports/<pj-id>/`), copilot audit log, and project files, while leaving only the tamper-evident hash-chained disposal record in `customers/<co>/deleted/log.jsonl` (including `reports_removed` and retention metadata). Busy tasks are skipped and retried on the next sweep.

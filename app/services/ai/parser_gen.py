@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..ingest import custom_profiles, parsers
 from ..store import storage
-from . import json_call
+from . import json_call, llm
 
 SAMPLE_HEAD_LINES = 30
 
@@ -166,13 +166,14 @@ def draft_for_case(case_id: str, raw_file: Path, use_llm: bool = True) -> dict:
     source = "deterministic"
 
     if use_llm:
-        parsed, ai_meta = json_call.call_json(
-            _SYSTEM,
-            "Draft a declarative parser profile for these sample log lines:\n"
-            + json.dumps(samples, ensure_ascii=False),
-            _SCHEMA,
-            max_tokens=1200,
-        )
+        with llm.call_priority(llm.PRIORITY_URGENT, "Parser draft"):
+            parsed, ai_meta = json_call.call_json(
+                _SYSTEM,
+                "Draft a declarative parser profile for these sample log lines:\n"
+                + json.dumps(samples, ensure_ascii=False),
+                _SCHEMA,
+                max_tokens=1200,
+            )
         if parsed is not None:
             try:
                 draft = custom_profiles.validate_profile(parsed)
@@ -269,12 +270,13 @@ def disambiguate_ambiguous(case_id: str, raw_file: Path, mapping: dict, *, max_s
         "already_mapped": current_map,
         "ambiguous_columns": candidate_samples,
     }
-    parsed, ai_meta = json_call.call_json(
-        _DISAMBIGUATE_SYSTEM,
-        "Disambiguate only the unmapped/ambiguous columns:\n" + json.dumps(prompt_payload, ensure_ascii=False),
-        _DISAMBIGUATE_SCHEMA,
-        max_tokens=600,
-    )
+    with llm.call_priority(llm.PRIORITY_URGENT, "Parser disambiguation"):
+        parsed, ai_meta = json_call.call_json(
+            _DISAMBIGUATE_SYSTEM,
+            "Disambiguate only the unmapped/ambiguous columns:\n" + json.dumps(prompt_payload, ensure_ascii=False),
+            _DISAMBIGUATE_SCHEMA,
+            max_tokens=600,
+        )
     if parsed is None:
         return {
             "case_id": case_id,

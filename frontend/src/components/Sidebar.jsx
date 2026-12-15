@@ -16,18 +16,17 @@ export const NAV_GROUPS = [
     label: 'Work',
     tone: 'accent',
     items: [
-      { route: 'dashboard', label: 'Dashboard' },
+      { route: 'dashboard', label: 'Dashboard', need: 'data:read' },
       // A task is a project of a customer; uploading happens in its panel (2026-11-23).
-      { route: 'tasks', label: 'Tasks' },
-      { route: 'findings', label: 'Findings' },
-      { route: 'reports', label: 'Reports' },
+      { route: 'tasks', label: 'Incident Tasks', need: 'data:read' },
+      { route: 'reports', label: 'Reports', need: 'data:read' },
     ],
   },
   {
     label: 'Manage',
     tone: 'info',
     items: [
-      { route: 'customers', label: 'Customers' },
+      { route: 'customers', label: 'Customers', need: 'data:read' },
       // The AI's model profiles, admin (the user, 2026-11-24: a manager like ARTEX's).
       // `need`: shown only to a role that may use the page (the user, 2026-11-30 - an
       // analyst used to open both and find only "needs Admin").
@@ -63,25 +62,29 @@ export default function Sidebar({ active, counts = {}, user, onLogout }) {
       </div>
 
       <nav className="sidebar-nav">
-        {NAV_GROUPS.map((g) => (
-          <div className="sidebar-group" key={g.label}>
-            <div className={`sidebar-group-label tone-${g.tone}`}>{g.label}</div>
-            {g.items.filter((it) => !it.need || (user.permissions || []).includes(it.need)).map((it) => (
-              <a
-                key={it.route}
-                href={`#/${it.route}`}
-                className={it.route === active ? 'active' : undefined}
-                aria-current={it.route === active ? 'page' : undefined}
-              >
-                <Icon name={it.route} />
-                <span className="sidebar-label">{it.label}</span>
-                {counts[it.route] != null && (
-                  <span className="sidebar-count">{counts[it.route]}</span>
-                )}
-              </a>
-            ))}
-          </div>
-        ))}
+        {NAV_GROUPS.map((g) => {
+          const visible = g.items.filter((it) => !it.need || (user.permissions || []).includes(it.need))
+          if (!visible.length) return null
+          return (
+            <div className="sidebar-group" key={g.label}>
+              <div className={`sidebar-group-label tone-${g.tone}`}>{g.label}</div>
+              {visible.map((it) => (
+                <a
+                  key={it.route}
+                  href={`#/${it.route}`}
+                  className={it.route === active ? 'active' : undefined}
+                  aria-current={it.route === active ? 'page' : undefined}
+                >
+                  <Icon name={it.route} />
+                  <span className="sidebar-label">{it.label}</span>
+                  {counts[it.route] != null && (
+                    <span className="sidebar-count">{counts[it.route]}</span>
+                  )}
+                </a>
+              ))}
+            </div>
+          )
+        })}
       </nav>
 
       {/* FR-0.3. The role decides what the account may do (IAI-14,

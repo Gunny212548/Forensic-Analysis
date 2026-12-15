@@ -20,7 +20,9 @@ and the attack graph and risk ranking of its cases joined - a host or an account
 the same node in every case of one customer (one network).
 """
 
-from . import case_delete, case_views, overview
+import shutil
+
+from . import case_delete, case_views, overview, retention
 from ..detection import rule_meta
 from ..findings import review
 from ..ingest import universal
@@ -67,6 +69,7 @@ def _facts(manifests: list[dict]) -> dict:
 
 def summary(company_id: str) -> list[dict]:
     """The customer's projects with what each holds, Open first, then the newest."""
+    policy = retention.load_policy()
     rows = []
     for p in storage.list_projects(company_id):
         manifests = cases_of(company_id, p["project_id"])
@@ -78,6 +81,7 @@ def summary(company_id: str) -> list[dict]:
                      "unreviewed": f["unreviewed"], "inferred_count": len(f.get("inferred") or []),
                      "highest": level_of(f["open_max_lvl"]),
                      "can_close": _close_blocker(f) is None, "close_blocker": _close_blocker(f),
+                     "retention": retention.schedule_for(p, policy),
                      # The Tasks page's columns (2026-11-23): what the investigation asks, and when
                      # anything last happened to it - its newest upload, or its own creation.
                      "question": ((p.get("question") or {}).get("question")) or None,
@@ -116,7 +120,16 @@ def _close_blocker(f: dict) -> str | None:
     return None
 
 
-def _change(company_id: str, project_id: str, actor: str, to: str) -> dict:
+def _change(
+    company_id: str,
+    project_id: str,
+    actor: str,
+    to: str,
+    *,
+    retention_days=retention._UNSET,
+    legal_hold=retention._UNSET,
+    legal_hold_reason=retention._UNSET,
+) -> dict:
     with storage.PROJECT_LOCK:
         project = storage.load_project(company_id, project_id)
         if project is None:
@@ -127,12 +140,58 @@ def _change(company_id: str, project_id: str, actor: str, to: str) -> dict:
             blocker = _close_blocker(_facts(cases_of(company_id, project_id)))
             if blocker:
                 raise Refused(f"the task cannot close: {blocker}")
-        entry = hashchain.append(storage.project_log_path(company_id, project_id),
-                                 {"action": "closed" if to == storage.PROJECT_CLOSED else "reopened",
-                                  "actor": actor})
+            # Validate optional per-task retention settings BEFORE writing to the hash chain.
+            validated_days = (
+                retention._validate_days(retention_days, allow_none=True)
+                if retention_days is not retention._UNSET
+                else retention._UNSET
+            )
+            if legal_hold is not retention._UNSET and not isinstance(legal_hold, bool):
+                raise ValueError("legal_hold must be a boolean")
+            cleaned_reason = retention._UNSET
+            if legal_hold_reason is not retention._UNSET:
+                if legal_hold_reason is None:
+                    cleaned_reason = None
+                elif isinstance(legal_hold_reason, str):
+                    cleaned_reason = legal_hold_reason.strip() or None
+                    if cleaned_reason and len(cleaned_reason) > retention.MAX_HOLD_REASON:
+                        raise ValueError(f"legal_hold_reason is at most {retention.MAX_HOLD_REASON} characters")
+                else:
+                    raise ValueError("legal_hold_reason must be a string or null")
+            if validated_days is not retention._UNSET:
+                if validated_days is None:
+                    project.pop("retention_days", None)
+                else:
+                    project["retention_days"] = validated_days
+            if legal_hold is not retention._UNSET:
+                if legal_hold:
+                    project["legal_hold"] = True
+                    project["legal_hold_by"] = actor
+                else:
+                    project.pop("legal_hold", None)
+                    project.pop("legal_hold_by", None)
+                    project.pop("legal_hold_at", None)
+                    project.pop("legal_hold_reason", None)
+            if cleaned_reason is not retention._UNSET:
+                if cleaned_reason and bool(project.get("legal_hold")):
+                    project["legal_hold_reason"] = cleaned_reason
+                else:
+                    project.pop("legal_hold_reason", None)
+
+        log_payload = {"action": "closed" if to == storage.PROJECT_CLOSED else "reopened", "actor": actor}
+        if to == storage.PROJECT_CLOSED:
+            if project.get("retention_days") is not None:
+                log_payload["retention_days"] = project["retention_days"]
+            if project.get("legal_hold"):
+                log_payload["legal_hold"] = True
+                if project.get("legal_hold_reason"):
+                    log_payload["legal_hold_reason"] = project["legal_hold_reason"]
+        entry = hashchain.append(storage.project_log_path(company_id, project_id), log_payload)
         project["status"] = to
         if to == storage.PROJECT_CLOSED:
             project.update(closed_at=entry["ts"], closed_by=actor)
+            if project.get("legal_hold") and not project.get("legal_hold_at"):
+                project["legal_hold_at"] = entry["ts"]
         else:
             project.pop("closed_at", None)
             project.pop("closed_by", None)
@@ -140,8 +199,24 @@ def _change(company_id: str, project_id: str, actor: str, to: str) -> dict:
         return project
 
 
-def close(company_id: str, project_id: str, actor: str) -> dict:
-    return _change(company_id, project_id, actor, storage.PROJECT_CLOSED)
+def close(
+    company_id: str,
+    project_id: str,
+    actor: str,
+    *,
+    retention_days=retention._UNSET,
+    legal_hold=retention._UNSET,
+    legal_hold_reason=retention._UNSET,
+) -> dict:
+    return _change(
+        company_id,
+        project_id,
+        actor,
+        storage.PROJECT_CLOSED,
+        retention_days=retention_days,
+        legal_hold=legal_hold,
+        legal_hold_reason=legal_hold_reason,
+    )
 
 
 def reopen(company_id: str, project_id: str, actor: str) -> dict:
@@ -154,7 +229,7 @@ def history(company_id: str, project_id: str) -> list[dict]:
     if not path.exists():
         return []
     return [e for e in hashchain.entries(path)
-            if e.get("action") in ("closed", "reopened", "renamed", "case_moved_in", "case_moved_out")]
+            if e.get("action") in ("closed", "reopened", "renamed", "case_moved_in", "case_moved_out", "retention_updated")]
 
 
 def _open_project(company_id: str, project_id: str, what: str) -> dict:
@@ -246,10 +321,18 @@ def preview_delete(company_id: str, project_id: str) -> dict:
             "decisions": f["reviewable"] - f["unreviewed"], "busy": case_delete.busy(manifests)}
 
 
-def delete(company_id: str, project_id: str, actor: str) -> dict:
-    """Delete the project with every case in it. Each case goes as a deleted case does
-    (case_delete.py, a line each in the customer's deleted/log.jsonl), then the project
-    and its log, recorded on one more line there that carries the project's log."""
+def delete(
+    company_id: str,
+    project_id: str,
+    actor: str,
+    *,
+    reason: str = "manual",
+    retention_meta: dict | None = None,
+) -> dict:
+    """Delete the project with every case, report, and task artifact in it. Each case goes as a
+    deleted case does (case_delete.py, a line each in the customer's deleted/log.jsonl), then the
+    project, its reports/copilot log, and its own log, recorded on one more line there that
+    carries the project's log (leaving only the tamper-evident disposal record)."""
     with storage.PROJECT_LOCK:
         project = storage.load_project(company_id, project_id)
         if project is None:
@@ -263,16 +346,41 @@ def delete(company_id: str, project_id: str, actor: str) -> dict:
             cases = [case_delete.delete(m["case_id"], actor)["case_id"] for m in manifests]
         except case_delete.Busy as exc:
             raise Refused(str(exc)) from exc
+        store = storage.customer_dir(company_id)
+        reports_dir = store / "reports" / project_id
+        reports_removed: list[str] = []
+        if reports_dir.exists() and reports_dir.is_dir():
+            reports_removed = sorted(
+                p.relative_to(reports_dir).as_posix()
+                for p in reports_dir.rglob("*")
+                if p.is_file()
+            )
+        copilot_log = store / "analysis" / f"{project_id}.copilot.log.jsonl"
         log = storage.project_log_path(company_id, project_id)
         project_log = hashchain.entries(log) if log.exists() else []
         deleted_log = case_delete.log_path(company_id)
         deleted_log.parent.mkdir(parents=True, exist_ok=True)  # a project with no case made none
-        record = hashchain.append(deleted_log, {
-            "action": "project_deleted", "actor": actor, "company_id": company_id,
-            "project_id": project_id, "project_name": project["name"],
-            "created_at": project.get("created_at"), "status": storage.project_status(project),
-            "question": project.get("question"), "cases": cases, "project_log": project_log,
-        })
+        payload = {
+            "action": "project_deleted",
+            "reason": reason,
+            "actor": actor,
+            "company_id": company_id,
+            "project_id": project_id,
+            "project_name": project["name"],
+            "created_at": project.get("created_at"),
+            "closed_at": project.get("closed_at"),
+            "status": storage.project_status(project),
+            "question": project.get("question"),
+            "cases": cases,
+            "reports_removed": reports_removed,
+            "project_log": project_log,
+        }
+        if retention_meta:
+            payload["retention"] = retention_meta
+        record = hashchain.append(deleted_log, payload)
+        if reports_dir.exists() and reports_dir.is_dir():
+            shutil.rmtree(reports_dir, ignore_errors=True)
+        copilot_log.unlink(missing_ok=True)
         storage.project_path(company_id, project_id).unlink(missing_ok=True)
         log.unlink(missing_ok=True)
         return record

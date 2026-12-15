@@ -81,3 +81,14 @@ keys" (API keys were cut - every datum comes from an upload).
 deny by default, an unknown role, the analyst's own-finding rules; the routes answer 403 (upload,
 companies and analyze included); an account change writes a chained audit line;
 `check_workflow` / `check_ingest` / `check_mcp` run with accounts of the roles they need.
+
+## Revision 2026-12-15 — 4-Role Separation of Duties (`superadmin`, `admin`, `manager`, `analyst`)
+
+Approved by the user on 2026-12-15 (restoring NIST SP 800-53 AC-5 / AC-6(2) separation of duties between system administration and customer forensic data, gotcha #107):
+
+| Role | Access scope |
+|---|---|
+| `superadmin` | Full access to all 19 permissions (every customer/task/investigation action + accounts, LLM profiles, report skeletons, global retention policy & on-demand sweep). Only `superadmin` may create, promote to, modify, reset, or remove `superadmin` accounts; last enabled `superadmin` cannot be demoted/disabled/removed. |
+| `admin` | `account:manage` ONLY — Users, LLM profiles, report skeletons, threat-enrichment API keys, global data retention policy, and operational metrics. **Zero access to any customer data** (`403` on all customer/case/task/report/finding routes; UI restricted to `LLM` and `Settings`; sweep audit entries redact customer/project IDs). Cannot manage `superadmin` accounts. |
+| `manager` | All customer, task, and investigation permissions (`data:read`, `case:upload`, `project:create`, `customer:manage`, `customer:delete`, `case:delete`, `case:merge`, `finding:*` including `close`/`reopen`, per-task retention & Legal Hold). **Only non-superadmin role that may Close and Reopen Incident Tasks.** Cannot manage accounts or system settings (`403` on `/api/users`, `/api/llm`, `/api/settings/*`). |
+| `analyst` | Investigation work only: `data:read`, `case:upload`, `project:create` (may create tasks under existing customers), `evidence:provenance`, `evidence:verify`, `case:reprocess`, `case:analyze`, `finding:review`, `finding:lifecycle` (own/unassigned up to Contained). Cannot create/delete customers, close/reopen/delete tasks, or change system settings. |

@@ -130,6 +130,30 @@ def accept_many(case_id: str, keys: list[str], actor: str, ai: dict[str, dict | 
     } for k in keys])
 
 
+def reject_many(case_id: str, keys: list[str], actor: str, reason_code: str,
+                note: str = "", ai: dict[str, dict | None] | None = None) -> list[dict]:
+    """Reject several suggestions at once with one shared structured reason (FR-4.6):
+    one hash-chained line per key, identical to record_review(action="reject")."""
+    if reason_code not in REASON_CODES:
+        raise ValueError(
+            "rejecting a finding requires a reason_code, one of "
+            f"{sorted(REASON_CODES)}"
+        )
+    storage.require_owner(case_id)
+    ai = ai or {}
+    trimmed_note = (note or "")[:1000]
+    return hashchain.append_many(review_path(case_id), [{
+        "kind": "review",
+        "finding_key": k,
+        "action": "reject",
+        "status": ACTIONS["reject"],
+        "actor": actor or "unknown",
+        "reason_code": reason_code,
+        "note": trimmed_note,
+        **({"ai": ai[k]} if ai.get(k) else {}),
+    } for k in keys])
+
+
 def summary(case_id: str, keys: list[str]) -> dict[str, int]:
     """Counts per review status over the findings that currently exist.
 

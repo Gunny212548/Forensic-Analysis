@@ -17,6 +17,7 @@ export default function Tasks({ openNew = false }) {
   const [companies, setCompanies] = useState([])
   const [companyId, setCompanyId] = useState('')
   const [filter, setFilter] = useState('open')
+  const [query, setQuery] = useState('')
   const [error, setError] = useState('')
   const [panel, setPanel] = useState(openNew)
 
@@ -31,9 +32,13 @@ export default function Tasks({ openNew = false }) {
     }
   }, [])
 
-  const shown = (rows || []).filter((r) => (filter === 'all' || r.status === filter) && (!companyId || r.company_id === companyId))
-  const count = (st) => (rows || []).filter((r) => r.status === st && (!companyId || r.company_id === companyId)).length
-  const mayCreate = can('customer:manage')
+  const needle = query.trim().toLowerCase()
+  const matches = (r) =>
+    (!companyId || r.company_id === companyId) &&
+    (!needle || [r.name, r.project_id, r.company_name].filter(Boolean).join(' ').toLowerCase().includes(needle))
+  const shown = (rows || []).filter((r) => (filter === 'all' || r.status === filter) && matches(r))
+  const count = (st) => (rows || []).filter((r) => r.status === st && matches(r)).length
+  const mayCreate = can('project:create')
 
   function closePanel() {
     setPanel(false)
@@ -44,13 +49,13 @@ export default function Tasks({ openNew = false }) {
     <section className="page ov">
       <div className="top-bar">
         <div>
-          <h1>Tasks</h1>
+          <h1>Incident Tasks</h1>
           <div className="subtitle">
             One task is one investigation of a customer: its evidence files, the analyst&apos;s decisions and
             its report.
           </div>
         </div>
-        <button type="button" className="btn-primary" disabled={!mayCreate} title={why('customer:manage') || undefined}
+        <button type="button" className="btn-primary" disabled={!mayCreate} title={why('project:create') || undefined}
                 onClick={() => setPanel(true)}>
           + New task
         </button>
@@ -73,6 +78,20 @@ export default function Tasks({ openNew = false }) {
               <option key={c.company_id} value={c.company_id}>{c.name}</option>
             ))}
           </select>
+          <input
+            type="search"
+            className="fd-search"
+            maxLength={200}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search tasks..."
+            aria-label="Search tasks"
+          />
+          {(companyId || needle) && (
+            <button type="button" className="secondary" onClick={() => { setCompanyId(''); setQuery('') }}>
+              Clear
+            </button>
+          )}
         </div>
         {error && <Empty>{error}</Empty>}
         {!error && !rows && <Empty>Loading...</Empty>}
@@ -109,6 +128,15 @@ export default function Tasks({ openNew = false }) {
                         <span className={`chip ${r.status === 'open' ? 'chip-info' : 'chip-ok'}`}>
                           {r.status === 'open' ? 'Open' : 'Closed'}
                         </span>
+                        {r.retention?.state === 'legal_hold' && (
+                          <div className="cell-sub">Legal hold</div>
+                        )}
+                        {r.retention?.state === 'scheduled' && (
+                          <div className="cell-sub">Auto-delete in {r.retention.days_remaining}d</div>
+                        )}
+                        {r.retention?.state === 'due' && (
+                          <div className="cell-sub">Auto-delete due</div>
+                        )}
                       </td>
                       <td className="num">
                         {fmtNum(r.cases)}

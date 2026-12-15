@@ -7,7 +7,17 @@ so DuckDB and LLM I/O never block the event loop.
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from ..services.access import authz
-from ..services.ai import cluster_triage, command_analyzer, copilot, enrichment, parser_gen, peer_review, rule_optimizer
+from ..services.ai import (
+    cluster_triage,
+    command_analyzer,
+    copilot,
+    enrichment,
+    llm,
+    parser_gen,
+    peer_review,
+    rule_optimizer,
+    triage,
+)
 from ..services.case import projects
 from ..services.ingest import custom_profiles, mapping_actions
 from ..services.store import custody, jobs, storage
@@ -41,6 +51,31 @@ def post_peer_review(company_id: str, project_id: str, request: Request, body: d
         raise HTTPException(409, str(exc))
 
 
+@router.get("/ai/queue")
+def get_ai_queue(request: Request):
+    """Live snapshot of the centralized LLM priority queue, background AI review queue, and ingest queue."""
+    _authorize(request, authz.READ)
+    triage_snap = triage.queue_status()
+    scoped = (request.state.user or {}).get("companies")
+    if scoped is not None:
+        allowed = set(scoped)
+        def _visible(cid: str | None) -> bool:
+            if not cid:
+                return False
+            m = storage.load_manifest(cid)
+            return bool(m and m.get("company_id") in allowed)
+        triage_snap = {
+            "running_case": triage_snap["running_case"] if _visible(triage_snap["running_case"]) else None,
+            "queued": triage_snap["queued"],
+            "queued_cases": [cid for cid in triage_snap["queued_cases"] if _visible(cid)],
+        }
+    return {
+        "llm": llm.queue_status(),
+        "triage": triage_snap,
+        "ingest": jobs.stats(),
+    }
+
+
 @router.post("/companies/{company_id}/projects/{project_id}/ai/commands")
 def post_rare_commands(company_id: str, project_id: str, request: Request, body: dict = Body(default={})):
     """Extract, deduplicate, decode and semantically tag rare commands across a task (#2)."""
@@ -55,6 +90,19 @@ def post_rare_commands(company_id: str, project_id: str, request: Request, body:
         return command_analyzer.analyze_task_commands(company_id, project_id, limit=limit, use_llm=use_llm)
     except LookupError:
         raise HTTPException(404, "Task not found")
+
+
+@router.post("/companies/{company_id}/projects/{project_id}/ai/commands/tag")
+def post_tag_command_batch(company_id: str, project_id: str, request: Request, body: dict = Body(...)):
+    """Semantically tag one small batch (1..15) of already-extracted rare commands without re-scanning DuckDB."""
+    _authorize(request, authz.ANALYZE, company_id)
+    _ensure_task(company_id, project_id)
+    commands = (body or {}).get("commands")
+    if not isinstance(commands, list) or not 1 <= len(commands) <= command_analyzer.MAX_TAG_BATCH:
+        raise HTTPException(400, f"commands must be a list of 1 to {command_analyzer.MAX_TAG_BATCH} command templates")
+    if not all(isinstance(c, dict) and str(c.get("template_id") or "").strip() for c in commands):
+        raise HTTPException(400, "each command entry must be an object with a non-empty template_id")
+    return command_analyzer.tag_command_batch(commands)
 
 
 @router.post("/cases/{case_id}/ai/explain-command")

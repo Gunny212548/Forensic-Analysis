@@ -61,6 +61,15 @@ export async function acceptReviewBatch(caseId, keys) {
   )
 }
 
+export async function rejectReviewBatch(caseId, keys, { reasonCode, note = '' }) {
+  return sendJson(
+    `/api/cases/${encodeURIComponent(caseId)}/review/batch`,
+    'POST',
+    { finding_keys: keys, action: 'reject', reason_code: reasonCode, note },
+    'Could not reject the selected suggestions',
+  )
+}
+
 export async function getLeads(companyId, projectId, { start, direction = 'forward', side = 'all' }) {
   return sendJson(
     projectUrl(companyId, projectId, '/leads'),

@@ -326,15 +326,34 @@ def _coverage_row(company_id, customer, product, agg) -> dict:
             "gap_days": sum(g["days"] for g in gaps), "longest_gap": gaps[0] if gaps else None}
 
 
-def build(company_id: str | None = None, project_id: str | None = None, *, company_allowed=None) -> dict:
+def build(
+    company_id: str | None = None,
+    project_id: str | None = None,
+    *,
+    scope: str | None = None,
+    company_allowed=None,
+) -> dict:
     """The Overview page - of one customer when `company_id` is given (each
     read from that customer's own store), otherwise of all of them; with
-    `project_id` too, of that one investigation (docs/specs/projects.md P2)."""
+    `project_id` too, of that one investigation (docs/specs/projects.md P2).
+    `scope` ('open' | 'all' | 'auto') optionally narrows a customer's dashboard
+    to its Open tasks only so closed historical investigations do not mix in."""
     manifests = storage.list_manifests(company_id)
     if company_allowed is not None:
         manifests = [m for m in manifests if company_allowed(m.get("company_id"))]
+    active_scope = "all"
     if project_id is not None:
+        active_scope = "task"
         manifests = [m for m in manifests if m.get("project_id") == project_id]
+    elif company_id is not None and scope in ("open", "auto"):
+        open_ids = {
+            p["project_id"]
+            for p in storage.list_projects(company_id)
+            if storage.project_status(p) != storage.PROJECT_CLOSED
+        }
+        if scope == "open" or (scope == "auto" and open_ids):
+            active_scope = "open"
+            manifests = [m for m in manifests if m.get("project_id") in open_ids]
     all_companies = storage.list_companies()
     if company_allowed is not None:
         all_companies = [c for c in all_companies if company_allowed(c.get("company_id"))]
@@ -370,7 +389,8 @@ def build(company_id: str | None = None, project_id: str | None = None, *, compa
         return by_customer.setdefault(cid, {"company_id": cid, "name": name, "cases": 0, "ready": 0,
                                             "unreviewed": 0, "reviewable": 0, "open_cases": 0,
                                             "open_max_lvl": None, "areas": Counter(), "confirmed": 0,
-                                            "last_upload": None})
+                                            "last_upload": None, "failed_cases": 0,
+                                            "inferred_files": 0, "attention_count": 0})
 
     for c in companies:
         customer_row(c["company_id"], c["name"])
@@ -415,8 +435,10 @@ def build(company_id: str | None = None, project_id: str | None = None, *, compa
                            "customer": customer,
                            "text": f"{m.get('original_filename')} uploaded"})
 
-        if m.get("status") == "failed" and failed_case is None:
-            failed_case = m["case_id"]
+        if m.get("status") == "failed":
+            crow["failed_cases"] += 1
+            if failed_case is None:
+                failed_case = m["case_id"]
         if not case_views.holds_findings(m):
             continue
         facts = _case_facts(m["case_id"])
@@ -435,6 +457,7 @@ def build(company_id: str | None = None, project_id: str | None = None, *, compa
             created_days[(day, lvl)] += 1
         for reason in (facts["custody_issue"], facts["review_issue"]):
             if reason:
+                crow["attention_count"] += 1
                 attention.append({"case_id": m["case_id"], "file": m.get("original_filename"),
                                   "customer": customer, "reason": reason})
         if facts["wf_unreviewed"] and (review_case is None or facts["wf_unreviewed"] > review_case[1]):
@@ -475,11 +498,19 @@ def build(company_id: str | None = None, project_id: str | None = None, *, compa
                 agg["last"] = max(agg["last"], cov["last"])
                 agg["days"].update(cov["days"])
         items = m.get("members") or [{"name": m.get("original_filename"), "mapping": m.get("mapping")}]
+        from ..ingest import universal
         for item in items:
-            reason = attention_reason(item.get("mapping"))
+            mp = item.get("mapping")
+            reason = attention_reason(mp)
             if reason:
+                is_inferred = (universal.item_basis(mp) == universal.BASIS_INFERRED
+                               or (mp or {}).get("method") == "inferred")
+                if is_inferred:
+                    crow["inferred_files"] += 1
+                    totals["inferred_files"] += 1
                 attention_files.append({"case_id": m["case_id"], "customer": customer,
-                                        "file": item.get("name"), "reason": reason})
+                                        "file": item.get("name"), "reason": reason,
+                                        "inferred": is_inferred})
         for t, n in facts["tactics"].items():
             tactic_agg[t] += n
             tactic_customers.setdefault(t, set()).add(customer)
@@ -684,6 +715,11 @@ def build(company_id: str | None = None, project_id: str | None = None, *, compa
     # Where each task stands, the Dashboard's "Tasks by stage" (2026-11-24; "open cases by
     # stage" of a SOC dashboard): from what the Tasks page already counts, not the task
     # page's six steps - build_task reads every finding of every case, too slow for every task.
+    visible_projects = (
+        [p for p in project_rows if p["status"] != "closed"]
+        if (project_id is None and active_scope == "open")
+        else project_rows
+    )
     if project_id is not None:
         task_rows = []
     elif company_id is not None:
@@ -691,7 +727,8 @@ def build(company_id: str | None = None, project_id: str | None = None, *, compa
     else:
         from . import projects as projects_mod
         task_rows = [r for c in companies for r in projects_mod.summary(c["company_id"])]
-    stage_count = Counter(task_stage(r) for r in task_rows)
+    stage_source = visible_projects if (company_id is not None and project_id is None) else task_rows
+    stage_count = Counter(task_stage(r) for r in stage_source)
     # Each customer's own tasks, for its card on the Dashboard's customer list (2026-11-24) -
     # one customer's figures beside another's, never added together.
     for r in customer_rows:
@@ -706,9 +743,13 @@ def build(company_id: str | None = None, project_id: str | None = None, *, compa
         # What the page is scoped to, and what it can be scoped to.
         "company_id": company_id,
         "project_id": project_id,
+        "task_scope": active_scope,
         "customer_options": [{"company_id": c["company_id"], "name": c["name"]} for c in all_companies],
-        "project_options": [{k: p[k] for k in ("project_id", "name", "status")} for p in project_rows],
-        "by_project": project_rows if project_id is None else [],
+        "project_options": [
+            {k: p.get(k) for k in ("project_id", "name", "status", "unreviewed", "highest")}
+            for p in project_rows
+        ],
+        "by_project": visible_projects if project_id is None else [],
         "unfiled_cases": sum(1 for m in manifests if not m.get("project_id")) if project_id is None else 0,
         "totals": {
             "cases": totals["cases"], "ready": totals["ready"],
@@ -726,6 +767,8 @@ def build(company_id: str | None = None, project_id: str | None = None, *, compa
             "mttc_target_hours": config.MTTC_TARGET_HOURS,
             "critical_undecided": critical_undecided,
             "failed_cases": totals["failed"],
+            "inferred_files": totals["inferred_files"],
+            "attention_files": len(attention_files),
             "awaiting_review": totals["awaiting_review"],
             "tasks": len(task_rows), "open_tasks": sum(1 for r in task_rows if r["status"] != "closed"),
             "confirmed": decisions["accepted"] + decisions["modified"],

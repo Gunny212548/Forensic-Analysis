@@ -55,8 +55,8 @@ export default function Llm() {
       <div>
         <h1>LLM</h1>
         <div className="subtitle">
-          The model that explains every suggestion and writes the report&apos;s Thai summary. It explains and never
-          decides. Click a card to edit it; the starred card is the one in use.
+          The model that explains suggestions, assists forensic analysis, and drafts report summaries (TH / EN).
+          It explains and never decides. Click a card to edit it; the starred card is the one in use.
         </div>
       </div>
       {isAdmin && (
@@ -463,7 +463,9 @@ function ProfileSheet({ profile, kinds, active, onClose, onSaved, onTested }) {
                   })}>
             {busy === 'test' ? 'Testing...' : 'Test connection'}
           </button>
-          <button type="submit" className="btn-primary" disabled={!!busy}>{busy === 'save' ? 'Saving...' : 'Save'}</button>
+          <button type="submit" className="btn-primary" disabled={!!busy || !f.model.trim()}>
+            {busy === 'save' ? 'Saving...' : 'Save'}
+          </button>
         </footer>
       </form>
     </div>

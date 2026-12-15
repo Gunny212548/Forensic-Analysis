@@ -4,29 +4,38 @@ Roles and what each may do (IAI-14, docs/specs/IAI-14_rbac.md, approved Q56-Q60)
 NIST SP 800-53 Rev. 5 AC-3 (enforced in the server), AC-5 (separation of duties)
 and AC-6 (least privilege):
 
-- **analyst** works cases: uploads evidence into existing customers, records
-  provenance, reviews findings, works the findings assigned to them up to
-  Contained, makes the report draft.
-- **manager** does all of that, and decides: creates customers and projects,
-  sets the investigation's question, merges cases, assigns anyone, and is
-  the only role that closes (resolves) or reopens a finding (Q57).
-- **admin** may do everything the other roles may, and manages accounts
-  (the user, 2026-10-22 - replacing Q56's "accounts and read only", which had
-  followed AC-6(2)'s separation of the account administrator from case work;
-  the user chose one all-powerful role instead).
+- **analyst** handles investigation work only: creates tasks under existing
+  customers, uploads evidence into open tasks, records provenance, verifies
+  evidence, reprocesses, reviews findings, follows leads, works the findings
+  assigned to them up to Contained, and drafts/uploads reports.
+- **manager** does all of that, and is the ONLY role that manages customers
+  and tasks: creates/deletes customers, renames/moves/closes/reopens/deletes
+  incident tasks, sets the investigation's question, merges cases, deletes
+  evidence, assigns/works any finding, and closes (resolves) or reopens a
+  finding (Q57). Cannot manage user accounts or system settings.
+- **superadmin** has full access to everything: every customer-data,
+  investigation, task/customer management, and system/account administration
+  action. Only a superadmin may create, modify, reset, or remove superadmin
+  accounts.
+- **admin** manages accounts and system configuration ONLY (`account:manage`:
+  Users, LLM profiles, report skeletons, threat-enrichment API keys, operational
+  metrics). Admin has NO access to any customer data (strict separation of
+  duties per NIST SP 800-53 AC-5 / AC-6(2)) and cannot touch superadmin
+  accounts.
 
 Deny by default: an account with any other role may do nothing, not even read.
 Every customer is open to every role for now (Q58); `company_id` is passed so
 a per-customer rule can be added here without touching the routes (ADR-003).
 """
 
-ADMIN, MANAGER, ANALYST = "admin", "manager", "analyst"
-ROLES = (ADMIN, MANAGER, ANALYST)
+SUPERADMIN, ADMIN, MANAGER, ANALYST = "superadmin", "admin", "manager", "analyst"
+ROLES = (SUPERADMIN, ADMIN, MANAGER, ANALYST)
 
 # Actions a route may ask about.
 READ = "data:read"
 UPLOAD = "case:upload"
-CUSTOMERS = "customer:manage"      # create a customer or a project
+CREATE_PROJECT = "project:create"   # create a task under an existing customer
+CUSTOMERS = "customer:manage"      # create a customer; rename / close / reopen / move a task
 QUESTION = "investigation:question"
 PROVENANCE = "evidence:provenance"
 VERIFY = "evidence:verify"
@@ -45,13 +54,14 @@ ACCOUNTS = "account:manage"
 # that ask about "the lifecycle" as a whole.
 LIFECYCLE = "finding:lifecycle"
 
-_CASE_WORK = {READ, UPLOAD, PROVENANCE, VERIFY, REPROCESS, ANALYZE, REVIEW, LIFECYCLE}
+_CASE_WORK = {READ, UPLOAD, CREATE_PROJECT, PROVENANCE, VERIFY, REPROCESS, ANALYZE, REVIEW, LIFECYCLE}
+_MANAGER_WORK = _CASE_WORK | {CUSTOMERS, QUESTION, MERGE, ASSIGN, WORK, CLOSE, REOPEN,
+                              DELETE_CASE, DELETE_CUSTOMER}
 PERMISSIONS = {
     ANALYST: frozenset(_CASE_WORK),
-    MANAGER: frozenset(_CASE_WORK | {CUSTOMERS, QUESTION, MERGE, ASSIGN, WORK, CLOSE, REOPEN,
-                                     DELETE_CASE, DELETE_CUSTOMER}),
-    ADMIN: frozenset(_CASE_WORK | {CUSTOMERS, QUESTION, MERGE, ASSIGN, WORK, CLOSE, REOPEN,
-                                   DELETE_CASE, DELETE_CUSTOMER, ACCOUNTS}),
+    MANAGER: frozenset(_MANAGER_WORK),
+    ADMIN: frozenset({ACCOUNTS}),
+    SUPERADMIN: frozenset(_MANAGER_WORK | {ACCOUNTS}),
 }
 # What a role that lacks an action is told it needs - the page shows it beside
 # the disabled control.
@@ -88,7 +98,7 @@ def require_lifecycle(user: dict | None, action: str, current: dict | None, body
     may take an unassigned finding for themself and investigate / contain the
     findings assigned to them; resolving and reopening are a manager's (Q57)."""
     require(user, LIFECYCLE, company_id)
-    if role(user) in (MANAGER, ADMIN):
+    if role(user) in (SUPERADMIN, MANAGER):
         return
     me = (user or {}).get("email")
     assignee = (current or {}).get("assignee")

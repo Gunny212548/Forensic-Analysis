@@ -17,7 +17,7 @@ from collections import Counter
 from ..detection import rule_meta, rules
 from ..findings import finding_queries, review
 from ..store import db, storage
-from . import json_call
+from . import json_call, llm
 
 ALLOWED_FIELDS = ("srcip", "dstip", "dstport", "username", "hostname", "image", "command", "program")
 ALLOWED_OPS = ("equals", "in", "startswith", "contains")
@@ -262,12 +262,13 @@ def optimize_rule(company_id: str, rid: str, use_llm: bool = True) -> dict:
                 for g in noise_groups[:15]
             ],
         }
-        parsed, ai_meta = json_call.call_json(
-            _SYSTEM,
-            "Propose safe exclusion filters and return JSON:\n" + json.dumps(payload, ensure_ascii=False),
-            _SCHEMA,
-            max_tokens=1400,
-        )
+        with llm.call_priority(llm.PRIORITY_INTERACTIVE, "Rule optimizer"):
+            parsed, ai_meta = json_call.call_json(
+                _SYSTEM,
+                "Propose safe exclusion filters and return JSON:\n" + json.dumps(payload, ensure_ascii=False),
+                _SCHEMA,
+                max_tokens=1400,
+            )
         if parsed is not None:
             ai_analysis = str(parsed.get("analysis") or "").strip()[:600]
             seen_sigs = {(p["field"], p["op"], tuple(sorted(v.lower() for v in p["values"]))) for p in proposals}

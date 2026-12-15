@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 from ..case import case_views, projects, tracking
 from ..store import hashchain, storage
-from . import enrichment, json_call
+from . import enrichment, json_call, llm
 
 MAX_STEPS_DEFAULT = 6
 MAX_STEPS_CAP = 8
@@ -438,7 +438,8 @@ def investigate(company_id: str, project_id: str, start: dict, actor: str,
                     "start_events": start_events[:5],
                     "observations": history[-4:],
                 }, ensure_ascii=False)
-                parsed, ai_meta = json_call.call_json(_SYSTEM, prompt, _STEP_SCHEMA, max_tokens=1600)
+                with llm.call_priority(llm.PRIORITY_URGENT, "Forensic Copilot"):
+                    parsed, ai_meta = json_call.call_json(_SYSTEM, prompt, _STEP_SCHEMA, max_tokens=1600)
                 if parsed is None:
                     break
                 if parsed.get("decision") == "call_tool" and step < max_steps:
