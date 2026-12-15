@@ -45,7 +45,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
   const [taskNames, setTaskNames] = useState([])
   const [name, setName] = useState('')
   const [retentionDays, setRetentionDays] = useState('30')
-  const [retentionTouched, setRetentionTouched] = useState(false)
+  const retentionTouchedRef = useRef(false)
   const [note, setNote] = useState('')
   const [files, setFiles] = useState([]) // {id, file, pct, state: waiting|uploading|done|refused, msg}
   const [limits, setLimits] = useState(null)
@@ -75,7 +75,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
       .then((info) => {
         if (!ac.signal.aborted) {
           setLimits(info)
-          if (info?.default_retention_days != null && !retentionTouched) {
+          if (info?.default_retention_days != null && !retentionTouchedRef.current) {
             setRetentionDays(String(info.default_retention_days))
           }
         }
@@ -271,7 +271,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
                     step={1}
                     value={retentionDays}
                     disabled={busy}
-                    onChange={(e) => { setRetentionTouched(true); setRetentionDays(e.target.value) }}
+                    onChange={(e) => { retentionTouchedRef.current = true; setRetentionDays(e.target.value) }}
                     style={{ width: 88 }}
                   />
                   {RETENTION_PRESETS.map((p) => (
@@ -280,7 +280,7 @@ export default function UploadPanel({ mode, task, onClose, onDone }) {
                       type="button"
                       className="rv-btn"
                       disabled={busy}
-                      onClick={() => { setRetentionTouched(true); setRetentionDays(String(p)) }}
+                      onClick={() => { retentionTouchedRef.current = true; setRetentionDays(String(p)) }}
                     >
                       {p}d
                     </button>

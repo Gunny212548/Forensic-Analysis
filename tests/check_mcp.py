@@ -53,16 +53,17 @@ def setup(repo: Path, usecase_dir: Path, scratch: Path) -> tuple[dict, str, Path
                     "--name", "MCP check", "--role", "manager", "--password-stdin"],
                    input=PASSWORD + "\n", text=True, env=env, capture_output=True, check=True)
     code = (
-        "import sys; sys.path.insert(0, sys.argv[1])\n"
+        "import sys, time; sys.path.insert(0, sys.argv[1])\n"
         "from fastapi.testclient import TestClient\nfrom app.main import app\n"
-        "c = TestClient(app)\n"
-        f"c.post('/api/auth/login', json={{'email': '{EMAIL}', 'password': '{PASSWORD}'}})\n"
-        "with open(sys.argv[2], 'rb') as fh:\n"
-        "    m = c.post('/api/upload', files={'file': ('nightfall.zip', fh)}, data={'company_name': 'MCP check', 'project_name': 'MCP check'}).json()\n"
-        "import time\n"
-        "for _ in range(1200):\n"
-        "    if c.get('/api/cases/' + m['case_id']).json()['status'] in ('ready', 'failed'): break\n"
-        "    time.sleep(0.25)\n"
+        "from app.services.store import jobs\n"
+        "with TestClient(app) as c:\n"
+        f"    c.post('/api/auth/login', json={{'email': '{EMAIL}', 'password': '{PASSWORD}'}})\n"
+        "    with open(sys.argv[2], 'rb') as fh:\n"
+        "        m = c.post('/api/upload', files={'file': ('nightfall.zip', fh)}, data={'company_name': 'MCP check', 'project_name': 'MCP check'}).json()\n"
+        "    for _ in range(1200):\n"
+        "        if c.get('/api/cases/' + m['case_id']).json()['status'] in ('ready', 'failed'): break\n"
+        "        time.sleep(0.25)\n"
+        "    jobs.wait_idle(30)\n"
         "print(m['case_id'])\n"
     )
     out = subprocess.run([sys.executable, "-c", code, str(repo), str(zpath)], env=env,

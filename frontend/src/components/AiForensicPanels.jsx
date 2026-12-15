@@ -15,7 +15,6 @@ import {
 } from '../api.js'
 import { LEVEL_EN, fmtNum } from '../format.js'
 import { useAccess } from '../permissions.js'
-import { MitreTags } from './common.jsx'
 import { EnrichmentResultCard } from './EnrichmentPanel.jsx'
 
 /** Live elapsed-seconds counter while an AI request is in flight. */
