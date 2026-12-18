@@ -1,10 +1,12 @@
 # Production Operations Runbook
 
-Operational guide for running **Forensic Analyzer** for an internal SOC / IR team behind a corporate HTTPS reverse proxy.
+Operational guide for running **SENTRY-IR (Forensic Analyzer)** for an internal SOC / IR team behind a corporate HTTPS reverse proxy.
+
+> See also: [README.md](../README.md) · [คู่มือการติดตั้งและใช้งานภาษาไทย (USER_GUIDE_TH.md)](USER_GUIDE_TH.md) · [CLAUDE.md](../CLAUDE.md)
 
 ## 1. Architecture & Network Placement
 
-- The container binds to `${BIND_HOST:-127.0.0.1}:8091:8000` by default (`docker-compose.yml`).
+- `docker-compose.yml` binds `${BIND_HOST:-0.0.0.0}:8091:8000`. For production deployments behind a host reverse proxy, set `BIND_HOST=127.0.0.1` in `.env` (matching `.env.example`) so port `8091` is only reachable via loopback.
 - Place an HTTPS reverse proxy (Nginx, Caddy, Envoy, or corporate load balancer) in front of `127.0.0.1:8091` to terminate TLS.
 - Persistent volumes are split by security boundary:
   - `forensic-data` (`/data`): customer evidence, DuckDB case databases, per-customer SQLite WAL index (`index.sqlite`), threat-intel feeds, and custody logs.
@@ -111,6 +113,14 @@ docker exec forensic-analyzer-forensic-analyzer-1 python tools/refresh_intel.py
 ```
 
 Recommended cadence: daily or weekly cron on the Docker host (alert threshold controlled by `INTEL_STALE_DAYS`, default `14`).
+
+### Report Skeleton Templates (TH / EN) (`tools/build_report_templates.py`)
+
+Generates standalone, upload-ready Thai (`forensic-report-template-th.docx`) and English (`forensic-report-template-en.docx`) Word report skeletons under `report-templates/` covering all 34 tags in `app/services/report/report_skeleton.py`. Upload the generated `.docx` files via **Manage → Settings** (`admin`/`superadmin`):
+
+```bash
+docker exec forensic-analyzer-forensic-analyzer-1 python tools/build_report_templates.py
+```
 
 ### Duplicate Case Pruning (`tools/prune_cases.py`)
 

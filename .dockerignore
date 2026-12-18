@@ -19,6 +19,8 @@ data/
 .env.example
 docker-compose*.yml
 *.pdf
+*.pptx
+SENTRY-IR_Analysis_Time_Comparison.*
 /*.md
 __pycache__/
 **/__pycache__/

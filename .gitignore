@@ -14,8 +14,10 @@ metabase/
 # Synthetic demo logs (regenerate with the gen_* scripts) - data, not source.
 logtest/
 
-# Functional-spec PDFs are external reference, kept out of the code repo.
+# Functional-spec PDFs and local defense presentations are kept out of the code repo.
 *.pdf
+*.pptx
+SENTRY-IR_Analysis_Time_Comparison.*
 # Saved copies of vendor web pages that were read (docs/standards/SOURCES.md
 # names each with its SHA-256) - kept beside it like the PDFs, not in git.
 docs/standards/files/*.htm
