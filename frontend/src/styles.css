@@ -17,32 +17,37 @@
    amber as before, so they never read as the action. */
 :root {
     color-scheme: light;
-    --bg: #EEF0F3;
+    --bg: #F5F6F8;
     --panel: #FFFFFF;
-    --subtle: #EEF0F4;          /* active menu row, secondary button */
-    --panel-border: #E1E4EA;
-    --line: #EBEDF1;            /* table rows, dividers */
-    --text: #12151C;
-    --text-2: #5B6472;
-    --muted: #8890A0;
-    --placeholder: #B0B5C0;
-    --accent: #E11D48;
-    --accent-strong: #E11D48;
-    --accent-tint: #FDE8EC;
+    --subtle: #F2F4F7;          /* active menu row, inset surface */
+    --panel-border: #E3E7EE;
+    --line: #ECEFF4;            /* table rows, delicate dividers */
+    --text: #0F172A;
+    --text-2: #475569;
+    --muted: #7B8798;
+    --placeholder: #9AA4B2;
+    --accent: #C81E45;
+    --accent-strong: #BE123C;
+    --accent-hover: #A61437;
+    --accent-tint: rgba(200, 30, 69, .085);
     --on-accent: #FFFFFF;
     --on-solid: #FFFFFF;        /* text on an ok / danger fill */
-    --ok: #1C9A5B;
-    --ok-tint: rgba(28,154,91,.1);
-    --warn: #B36B00;
-    --warn-tint: rgba(179,107,0,.1);
-    --high: #C2570C;
-    --low: #6E7891;
-    --danger: #D92D3D;
-    --danger-border: #F2B7BE;
-    --danger-tint: #FDEEF0;
-    --info: #2A5FC1;
-    --info-tint: #DCE6F7;
-    --shadow: rgba(18,21,28,.09);
+    --ok: #15803D;
+    --ok-tint: rgba(21, 128, 61, .095);
+    --warn: #B45309;
+    --warn-tint: rgba(180, 83, 9, .095);
+    --high: #C2410C;
+    --low: #64748B;
+    --danger: #DC2626;
+    --danger-border: rgba(220, 38, 38, .28);
+    --danger-tint: rgba(220, 38, 38, .085);
+    --info: #1D4ED8;
+    --info-tint: rgba(29, 78, 216, .09);
+    --shadow: rgba(15, 23, 42, .08);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .04), 0 1px 1px rgba(15, 23, 42, .02);
+    --shadow-md: 0 2px 5px rgba(15, 23, 42, .035), 0 10px 24px -8px rgba(15, 23, 42, .085);
+    --shadow-lg: 0 16px 38px -10px rgba(15, 23, 42, .16), 0 4px 12px -4px rgba(15, 23, 42, .06);
+    --focus-ring: 0 0 0 3px rgba(200, 30, 69, .18);
     --sans: "IBM Plex Sans", "IBM Plex Sans Thai", -apple-system, "Segoe UI", Roboto, sans-serif;
     --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
   }
@@ -50,32 +55,37 @@
      change, lighter on a dark page so text keeps 4.5:1. */
   :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #0B0F16;
-    --panel: #121823;
-    --subtle: #1A2232;
-    --panel-border: #252F40;
-    --line: #1D2533;
-    --text: #E7EAF0;
-    --text-2: #B0B8C6;
-    --muted: #8E97A8;
-    --placeholder: #5F687A;
-    --accent: #FF4D6A;
-    --accent-strong: #FF4D6A;
-    --accent-tint: rgba(255,77,106,.14);
-    --on-accent: #1A0509;
-    --on-solid: #0B0F16;
-    --ok: #45D693;
-    --ok-tint: rgba(69,214,147,.13);
-    --warn: #F0A63A;
-    --warn-tint: rgba(240,166,58,.13);
-    --high: #FF8B42;
-    --low: #8E97A8;
-    --danger: #FF6170;
-    --danger-border: rgba(255,97,112,.45);
-    --danger-tint: rgba(255,97,112,.13);
-    --info: #7AA3FF;
-    --info-tint: rgba(122,163,255,.14);
-    --shadow: rgba(0,0,0,.45);
+    --bg: #090C11;
+    --panel: #111620;
+    --subtle: #161D2B;
+    --panel-border: #1F2A3C;
+    --line: #192231;
+    --text: #EEF2F7;
+    --text-2: #A6B2C4;
+    --muted: #7E8B9E;
+    --placeholder: #5B677B;
+    --accent: #F43F5E;
+    --accent-strong: #E11D48;
+    --accent-hover: #FB5A78;
+    --accent-tint: rgba(244, 63, 94, .14);
+    --on-accent: #FFFFFF;
+    --on-solid: #090C11;
+    --ok: #34D399;
+    --ok-tint: rgba(52, 211, 153, .13);
+    --warn: #F59E0B;
+    --warn-tint: rgba(245, 158, 11, .13);
+    --high: #FB923C;
+    --low: #94A3B8;
+    --danger: #F87171;
+    --danger-border: rgba(248, 113, 113, .38);
+    --danger-tint: rgba(248, 113, 113, .13);
+    --info: #60A5FA;
+    --info-tint: rgba(96, 165, 250, .14);
+    --shadow: rgba(0, 0, 0, .45);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .32), inset 0 1px 0 rgba(255, 255, 255, .03);
+    --shadow-md: 0 6px 20px -4px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .04);
+    --shadow-lg: 0 20px 48px -10px rgba(0, 0, 0, .68), inset 0 1px 0 rgba(255, 255, 255, .05);
+    --focus-ring: 0 0 0 3px rgba(244, 63, 94, .24);
   }
   * { box-sizing: border-box; }
   body {
@@ -83,19 +93,23 @@
     background: var(--bg);
     color: var(--text);
     font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
-  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; overflow-wrap: break-word; }
-  .subtitle { color: var(--text-2); margin-bottom: 4px; font-size: 13px; overflow-wrap: break-word; }
-  .layout { max-width: 1480px; margin: 0; display: flex; flex-direction: column; gap: 24px; padding: 22px 28px 80px; min-width: 0; }
+  h1 { font-size: 22px; font-weight: 600; letter-spacing: -.022em; line-height: 1.25; margin: 0 0 4px; overflow-wrap: break-word; }
+  .subtitle { color: var(--text-2); margin-bottom: 4px; font-size: 13px; line-height: 1.45; overflow-wrap: break-word; }
+  .layout { max-width: 1480px; margin: 0; display: flex; flex-direction: column; gap: 22px; padding: 24px 30px 80px; min-width: 0; }
   .panel {
     background: var(--panel);
     border: 1px solid var(--panel-border);
-    border-radius: 14px;
-    padding: 20px 24px;
+    border-radius: 16px;
+    padding: 22px 26px;
     min-width: 0;
     overflow-wrap: break-word;
+    box-shadow: var(--shadow-sm);
   }
-  .panel h2 { font-size: 14px; font-weight: 600; margin: 0 0 16px; color: var(--text); overflow-wrap: break-word; }
+  .panel h2 { font-size: 14.5px; font-weight: 600; letter-spacing: -.014em; margin: 0 0 16px; color: var(--text); overflow-wrap: break-word; }
   form { display: flex; flex-direction: column; gap: 14px; }
   label { font-size: 11px; color: var(--muted); display: block; margin-bottom: 6px; text-transform: uppercase; letter-spacing: .03em; }
   .dropzone {
@@ -1705,6 +1719,324 @@ button.ui-stat-btn:focus-visible { outline: 2px solid var(--accent); outline-off
 .ioc-files { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
 .ioc-row-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .ioc-enrich-row td { padding-top: 0; background: var(--subtle); }
+
+/* ---------------------------------------------------------------------------
+   Swiss Executive Design System Refinement (System-Wide Light & Dark Polish)
+   Disciplined radii (9px controls / 12px cards / 16px panels), subtle elevation,
+   tabular numerals, refined crimson accent, crisp focus rings & calm whitespace.
+   Virtual-scroll row heights (.vlist) are deliberately untouched.
+   --------------------------------------------------------------------------- */
+
+/* Tabular figures across KPIs, counts, and numeric table columns */
+.mono,
+.ov-table .num,
+.ov-task-strip-val,
+.cust-open,
+.ov-tactic-n,
+.seg-n,
+.ui-stat-val {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Refined scrollbars */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--panel-border);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+/* Unified tactile buttons & links */
+button,
+.btn-primary,
+.btn-secondary {
+  border-radius: 9px;
+  transition: background .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease, transform .08s ease;
+}
+button {
+  padding: 9px 16px;
+}
+.btn-primary {
+  padding: 9px 17px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .12), inset 0 1px 0 rgba(255, 255, 255, .14);
+}
+button:not(.secondary):not(.rv-btn):not(.chip-btn):not(.theme-toggle):not(.link-button):not(.rv-tool-btn):not(.rv-rid-btn):not(.ai-more-btn):not(.tw-step-btn):not(.ioc-seg-btn):not(.ioc-kind-chip):not(.ioc-val-btn):not(.ioc-vt-link):not(.tp-manage-item):not(.up-close):hover:not(:disabled),
+.btn-primary:hover {
+  background: var(--accent-hover);
+  box-shadow: 0 4px 12px -2px rgba(200, 30, 69, .32), inset 0 1px 0 rgba(255, 255, 255, .16);
+}
+button:active:not(:disabled),
+.btn-primary:active,
+.btn-secondary:active {
+  transform: translateY(.5px);
+}
+button.secondary,
+.btn-secondary {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+button.secondary:hover:not(:disabled),
+.btn-secondary:hover {
+  background: var(--subtle);
+  border-color: var(--muted);
+}
+button:focus-visible,
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Refined inputs, selects, textareas & dropzones */
+textarea,
+input[type=text],
+input[type=email],
+input[type=password],
+input[type=number],
+input[type=search],
+select,
+.time-window input[type=datetime-local] {
+  border-radius: 9px;
+  padding: 9px 12px;
+  transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+}
+textarea:focus,
+input:focus,
+select:focus {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+.dropzone {
+  border-radius: 12px;
+  background: var(--subtle);
+  border: 1.5px dashed var(--panel-border);
+}
+.dropzone:hover {
+  border-color: var(--muted);
+}
+code {
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
+/* Sleek Swiss segmented controls (.seg) */
+.seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+.seg button {
+  background: transparent;
+  color: var(--text-2);
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 11px;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: none;
+}
+.seg button:hover:not(.on) {
+  background: rgba(127, 139, 158, .1);
+  color: var(--text);
+  box-shadow: none;
+}
+.seg button.on {
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.seg-n {
+  margin-left: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* Executive Sidebar Shell */
+.sidebar {
+  flex: 0 0 244px;
+  padding: 20px 14px 16px;
+  border-right: 1px solid var(--panel-border);
+  box-shadow: 1px 0 0 var(--line);
+}
+.sidebar-brand {
+  padding: 2px 4px 22px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--accent) 0%, #9F1239 100%);
+  box-shadow: 0 3px 10px -2px rgba(200, 30, 69, .4), inset 0 1px 0 rgba(255, 255, 255, .22);
+}
+.brand-name {
+  letter-spacing: .04em;
+  font-size: 13.5px;
+}
+.theme-toggle {
+  border-radius: 9px;
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+.sidebar-nav {
+  padding-top: 14px;
+  gap: 18px;
+}
+.sidebar-nav a {
+  position: relative;
+  min-height: 38px;
+  padding: 0 11px;
+  border-radius: 9px;
+  transition: background .14s ease, color .14s ease;
+}
+.sidebar-nav a.active {
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-weight: 600;
+}
+.sidebar-nav a.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.sidebar-user {
+  margin-top: 12px;
+  padding: 12px;
+  border-top: 0;
+  border-radius: 12px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+.avatar {
+  width: 32px;
+  height: 32px;
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+/* Tables (non-virtual tables only so .vlist 37px/27px stays pixel-exact) */
+.ov-table th {
+  background: transparent;
+  border-bottom: 1px solid var(--panel-border);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .07em;
+  color: var(--muted);
+  padding: 10px 10px;
+}
+.ov-table:not(.vlist) td {
+  padding: 11px 10px;
+}
+.ov-table:not(.vlist) tbody tr {
+  transition: background .12s ease;
+}
+.ov-table:not(.vlist) tbody tr:hover {
+  background: var(--subtle);
+}
+
+/* Dashboard cards & elevated surfaces */
+.ov-card {
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+  transition: border-color .16s ease, box-shadow .16s ease, transform .14s ease;
+}
+a.ov-card:hover,
+button.ov-card:hover {
+  border-color: var(--muted);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+.ov-task-strip {
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Refined Login Screen */
+.login-page {
+  background:
+    radial-gradient(640px 360px at 50% 0%, var(--accent-tint), transparent 72%),
+    var(--bg);
+}
+.login-col {
+  max-width: 430px;
+  padding: 36px 34px 32px;
+  margin: auto 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 20px;
+  box-shadow: var(--shadow-lg);
+}
+.login-col h1 {
+  font-size: 23px;
+  letter-spacing: -.025em;
+}
+
+/* Side-sheet drawers (Upload / Profile / Follow) */
+.up-scrim {
+  backdrop-filter: blur(4px);
+}
+.up-sheet {
+  box-shadow: var(--shadow-lg);
+  border-left: 1px solid var(--panel-border);
+}
+
+/* Finding cards & StepBar luxury polish */
+.rv-item {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-left: 3.5px solid var(--panel-border);
+  padding: 13px 16px;
+  margin-bottom: 10px;
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+  transition: border-color .15s ease, box-shadow .15s ease, opacity .15s ease;
+}
+.rv-area-body .rv-item { border-radius: 12px; }
+.rv-item:hover {
+  border-top-color: var(--panel-border);
+  border-right-color: var(--panel-border);
+  border-bottom-color: var(--panel-border);
+  box-shadow: var(--shadow-md);
+}
+.rv-item.rv-unreviewed {
+  border-left-color: var(--warn);
+}
+.rv-item.rv-accepted {
+  border-left-color: var(--ok);
+}
+.rv-item.rv-rejected {
+  border-left-color: var(--danger);
+}
+.rv-btn {
+  border-radius: 7px;
+  transition: background .13s ease, border-color .13s ease, color .13s ease;
+}
+.stepbar .step a {
+  box-shadow: var(--shadow-sm);
+  transition: border-color .15s ease, background .15s ease, box-shadow .15s ease;
+}
+.stepbar .step.current a {
+  box-shadow: 0 2px 10px -3px rgba(200, 30, 69, .24);
+}
+.ui-section {
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
 
 /* ---------------------------------------------------------------------------
    Investigation Workspace UX Polish (StepBar, ReviewPanel, AiReview, Timeline)
